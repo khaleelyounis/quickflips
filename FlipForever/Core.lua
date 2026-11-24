@@ -1,0 +1,317 @@
+local _, ns = ...
+local C = {}
+ns.Core = C
+
+-- Money and time
+function C.floorSilver(c) return c - c % 100 end
+function C.day(t) return math.floor(t / 86400) end
+
+-- Item keys
+local function split(s)
+  local t, i = {}, 1
+  while true do
+    local j = s:find(":", i, true)
+    if not j then t[#t + 1] = s:sub(i); return t end
+    t[#t + 1] = s:sub(i, j - 1)
+    i = j + 1
+  end
+end
+
+function C.keyFromLink(link)
+  if type(link) ~= "string" then return nil end
+  local pet = link:match("battlepet:(%d+)")
+  if pet then return "p:" .. tonumber(pet) end
+  local body = link:match("item:([^|]*)")
+  if not body then return nil end
+  local f = split(body)
+  if not f[1]:match("^%d+$") then return nil end
+  local key = tostring(tonumber(f[1]))
+  local sfx = tonumber(f[7])
+  if sfx and sfx ~= 0 then key = key .. ":s" .. sfx end
+  local n = tonumber(f[13]) or 0
+  local b = {}
+  for i = 1, math.min(n, #f - 13) do -- never trust the count past the fields present
+    local v = tonumber(f[13 + i])
+    if v then b[#b + 1] = v end
+  end
+  if #b > 0 then
+    table.sort(b)
+    key = key .. ":b" .. table.concat(b, ".")
+  end
+  return key
+end
+
+function C.itemIDFromKey(key)
+  return tonumber(key:match("^(%d+)"))
+end
+
+function C.itemKeyString(k)
+  return (k.itemID or 0) .. ":" .. (k.itemLevel or 0) .. ":" .. (k.itemSuffix or 0) .. ":" .. (k.battlePetSpeciesID or 0)
+end
+
+-- Daily history codec
+local FMT = "%.0f:%.0f:%.0f:%.0f:%.0f:%.0f:%.0f:%.0f" -- %d saturates at 2^31 on Windows Lua
+
+function C.decode(str)
+  local out = {}
+  if not str or str == "" then return out end
+  for pt in str:gmatch("[^;]+") do
+    local v = { pt:match("^(%-?%d+):(%-?%d+):(%-?%d+):(%-?%d+):(%-?%d+):(%-?%d+):(%-?%d+):(%-?%d+)$") }
+    if #v == 8 then
+      out[#out + 1] = { d = tonumber(v[1]), min = tonumber(v[2]), med = tonumber(v[3]), n = tonumber(v[4]),
+        s = tonumber(v[5]), early = tonumber(v[6]), late = tonumber(v[7]), new = tonumber(v[8]) }
+    end
+  end
+  return out
+end
+
+function C.encode(points)
+  local parts = {}
+  for i, p in ipairs(points) do
+    parts[i] = FMT:format(p.d, p.min, p.med, p.n, p.s, p.early, p.late, p.new)
+  end
+  return table.concat(parts, ";")
+end
+
+-- lower of two values, ignoring nil/0; 0 if neither counts
+local function lowest(a, b)
+  local ga, gb = a and a > 0, b and b > 0
+  if ga and gb then return math.min(a, b) end
+  if ga then return a end
+  if gb then return b end
+  return 0
+end
+
+function C.commitDay(str, pt, today, keepDays)
+  local pts = C.decode(str)
+  local last = pts[#pts]
+  if last and last.d == today then
+    last.min = lowest(last.min, pt.min)
+    last.med = pt.med or 0
+    last.n = pt.n or 0
+    last.s = pt.s or 0
+    last.early = last.early + (pt.early or 0)
+    last.late = last.late + (pt.late or 0)
+    last.new = last.new + (pt.new or 0)
+  else
+    pts[#pts + 1] = { d = today, min = lowest(nil, pt.min), med = pt.med or 0, n = pt.n or 0, s = pt.s or 0,
+      early = pt.early or 0, late = pt.late or 0, new = pt.new or 0 }
+  end
+  local cutoff = today - keepDays + 1
+  local kept = {}
+  for _, p in ipairs(pts) do
+    if p.d >= cutoff then kept[#kept + 1] = p end
+  end
+  return C.encode(kept)
+end
+
+function C.prune(h, today, keepDays)
+  local cutoff, deleted = today - keepDays + 1, 0
+  for k, v in pairs(h) do
+    local kept = {}
+    for _, p in ipairs(C.decode(v)) do
+      if p.d >= cutoff then kept[#kept + 1] = p end
+    end
+    if #kept == 0 then
+      h[k] = nil
+      deleted = deleted + 1
+    else
+      h[k] = C.encode(kept)
+    end
+  end
+  return deleted
+end
+
+-- Statistics
+local function sortedCopy(list)
+  local t = {}
+  for i = 1, #list do t[i] = list[i] end
+  table.sort(t)
+  return t
+end
+
+function C.median(list)
+  local n = #list
+  if n == 0 then return nil end
+  local t = sortedCopy(list)
+  if n % 2 == 1 then return t[(n + 1) / 2] end
+  return math.floor((t[n / 2] + t[n / 2 + 1]) / 2)
+end
+
+function C.quantile(list, q)
+  local n = #list
+  if n == 0 then return nil end
+  return sortedCopy(list)[math.max(1, math.ceil(q * n))]
+end
+
+function C.str(early, late)
+  return (early + 1) / (early + late + 2)
+end
+
+function C.stats(str, today)
+  local pts, mins14, mins7 = {}, {}, {}
+  local early, late = 0, 0
+  for _, p in ipairs(C.decode(str)) do
+    if p.d > today - 14 then
+      pts[#pts + 1] = p
+      mins14[#mins14 + 1] = p.min
+      early, late = early + p.early, late + p.late
+      if p.d > today - 7 then mins7[#mins7 + 1] = p.min end
+    end
+  end
+  local r = { days = #pts, str = C.str(early, late) }
+  if r.days > 0 then
+    r.salesPerDay = early / r.days
+    r.listings = pts[r.days].n
+  end
+  local m14 = C.median(mins14)
+  if #mins7 >= 3 and #mins14 >= 3 and m14 ~= 0 then
+    r.trend = C.median(mins7) / m14 - 1
+  end
+  if #mins14 >= 4 and m14 ~= 0 then
+    r.volatility = (C.quantile(mins14, 0.75) - C.quantile(mins14, 0.25)) / m14
+  end
+  return r
+end
+
+function C.daysToSell(cheaper, salesPerDay)
+  if not salesPerDay or salesPerDay == 0 then return nil end
+  return (cheaper + 1) / salesPerDay
+end
+
+-- Market value
+function C.soldList(str)
+  local out = {}
+  if not str then return out end
+  for v in str:gmatch("[^,]+") do
+    local n = tonumber(v)
+    if n then out[#out + 1] = n end
+  end
+  return out
+end
+
+function C.pushSold(str, price, keep)
+  local list = C.soldList(str)
+  list[#list + 1] = price
+  local first = math.max(1, #list - (keep or 10) + 1)
+  local parts = {}
+  for i = first, #list do parts[#parts + 1] = ("%.0f"):format(list[i]) end
+  return table.concat(parts, ",")
+end
+
+function C.marketValue(a)
+  if a.sold and #a.sold >= 3 then return C.median(a.sold), "E", #a.sold end
+  local mins = {}
+  for _, p in ipairs(C.decode(a.hist)) do
+    if p.d > a.today - 7 then mins[#mins + 1] = p.min end
+  end
+  if #mins > 0 and #mins >= (a.minDays or 3) then return C.median(mins), "M", #mins end
+  if a.lastSale then return a.lastSale, "S", 1 end
+  return nil
+end
+
+-- Deal maths
+local function netOf(o)
+  local S = o.copperOK and o.market or C.floorSilver(o.market)
+  local posts = math.min(1 / (o.str or 0.5), 3)
+  local net = math.floor(S * (1 - (o.cut or 0.05))) - math.floor((o.deposit or 0) * posts + 0.5)
+  return net, posts
+end
+
+function C.deal(p, o)
+  local net, posts = netOf(o)
+  local profit = net - p
+  local confidence = math.min(1, (o.samples or 0) / 5)
+  local vendor = o.vendor
+  local flip = vendor ~= nil and vendor > p
+  return {
+    profit = profit,
+    roi = p ~= 0 and profit / p or nil,
+    net = net,
+    posts = posts,
+    confidence = confidence,
+    score = profit * confidence,
+    vendorFlip = flip,
+    vendorProfit = flip and vendor - p or nil,
+  }
+end
+
+function C.maxBuy(R, o)
+  return math.floor((netOf(o)) / (1 + R))
+end
+
+function C.isHit(p, d, rule)
+  if d.vendorFlip then return true end
+  if d.profit < (rule.minProfit or 0) then return false end
+  if rule.maxPct and p > rule.market * rule.maxPct then return false end
+  return d.confidence >= (rule.minConfidence or 0.4)
+end
+
+function C.depositEstimate(vendor, dur, k, goblin, copperOK)
+  local est = math.floor((vendor or 0) * k[dur] * (goblin and 5 or 1))
+  return math.max(copperOK and 1 or 100, est)
+end
+
+-- Sniper
+function C.browseDiff(prev, rows)
+  local nextMap, flagged = {}, {}
+  for _, r in ipairs(rows) do
+    nextMap[r.key] = ("%.0f:%.0f"):format(r.min, r.qty)
+    local old = prev and prev[r.key]
+    local oMin, oQty
+    if old then oMin, oQty = old:match("^(%-?%d+):(%-?%d+)$") end
+    local why
+    if not oMin then
+      why = "new"
+    elseif r.min < tonumber(oMin) then
+      why = "cheaper"
+    elseif r.qty > tonumber(oQty) then
+      why = "more"
+    end
+    if why then flagged[#flagged + 1] = { key = r.key, why = why } end
+  end
+  return nextMap, flagged
+end
+
+function C.pressNext(st, ahOpen, ready, n)
+  if not ahOpen then return "closed" end
+  if n == 0 then return "none" end
+  if not ready then return "busy" end
+  st.i = st.i % n + 1
+  return "query", st.i
+end
+
+-- Full-scan diff
+function C.fingerprint(key, seller, buyout, count)
+  return key .. "|" .. seller .. "|" .. buyout .. "|" .. count
+end
+
+function C.scanDiff(prev, cur)
+  local byKey, relisted = {}, {}
+  local function slot(key)
+    local s = byKey[key]
+    if not s then
+      s = { new = 0, early = 0, late = 0, earlyPrices = {} }
+      byKey[key] = s
+    end
+    return s
+  end
+  for fp, e in pairs(cur) do
+    if not prev[fp] then
+      slot(e.key).new = slot(e.key).new + 1
+      relisted[e.key .. "|" .. e.seller] = true
+    end
+  end
+  for fp, e in pairs(prev) do
+    if not cur[fp] and not relisted[e.key .. "|" .. e.seller] then
+      local s = slot(e.key)
+      if e.bucket == 1 then
+        s.late = s.late + 1
+      else
+        s.early = s.early + 1
+        s.earlyPrices[#s.earlyPrices + 1] = e.buyout
+      end
+    end
+  end
+  return byKey
+end

@@ -1,0 +1,462 @@
+local C = ns.Core
+
+local function pt(d, min, med, n, s, e, l, nw)
+  return { d = d, min = min, med = med, n = n, s = s, early = e or 0, late = l or 0, new = nw or 0 }
+end
+
+T("floorSilver / day", function()
+  eq(C.floorSilver(12399), 12300)
+  eq(C.floorSilver(12300), 12300)
+  eq(C.floorSilver(99), 0)
+  eq(C.day(86399), 0)
+  eq(C.day(86400), 1)
+  eq(C.day(1700000000), math.floor(1700000000 / 86400))
+end)
+
+T("keyFromLink examples", function()
+  eq(C.keyFromLink("item:10259::::::::14:1485::1:1:12753"), "10259:b12753")
+  eq(C.keyFromLink("item:15420:0:0:0:0:0:1017:12345:30:0:0:0:0"), "15420:s1017")
+  eq(C.keyFromLink("|cff0070dd|Hitem:10259::::::::14:1485::1:1:12753|h[Thing]|h|r"), "10259:b12753")
+  eq(C.keyFromLink("item:19019"), "19019")
+  eq(C.keyFromLink("item:19019:0:0:0:0:0:0:0:60:0:0:0:0"), "19019")
+end)
+
+T("keyFromLink invariance and bonus sorting", function()
+  local a = C.keyFromLink("item:15420:0:0:0:0:0:1017:111:30:0:0:0:0")
+  local b = C.keyFromLink("item:15420:5:6:7:8:9:1017:999:70:12:34:56:0")
+  eq(a, b)
+  eq(C.keyFromLink("item:100::::::::1:2::3:3:9000:12:500"), "100:b12.500.9000")
+  eq(C.keyFromLink("item:100:::::::5:1:2:3:0:2:20:10:777:888"), "100:b10.20")
+  eq(C.keyFromLink("item:100::::::-55:1:::::0"), "100:s-55")
+  -- numeric, not string, order: "10" < "9" as strings
+  eq(C.keyFromLink("item:100::::::::::::2:10:9"), "100:b9.10")
+end)
+
+T("keyFromLink pets and junk", function()
+  eq(C.keyFromLink("|cff0070dd|Hbattlepet:1234:25:3:1200:300:300:0000000000000000|h[Pet]|h|r"), "p:1234")
+  eq(C.keyFromLink("battlepet:42:1:1"), "p:42")
+  eq(C.keyFromLink(nil), nil)
+  eq(C.keyFromLink(""), nil)
+  eq(C.keyFromLink("hello"), nil)
+  eq(C.keyFromLink("item:"), nil)
+  eq(C.keyFromLink("item:abc"), nil)
+  eq(C.keyFromLink(42), nil)
+end)
+
+T("itemIDFromKey / itemKeyString", function()
+  eq(C.itemIDFromKey("10259:b12753"), 10259)
+  eq(C.itemIDFromKey("15420:s1017"), 15420)
+  eq(C.itemIDFromKey("777"), 777)
+  eq(C.itemIDFromKey("p:1234"), nil)
+  eq(C.itemKeyString({ itemID = 5, itemLevel = 10, itemSuffix = 3, battlePetSpeciesID = 0 }), "5:10:3:0")
+  eq(C.itemKeyString({ itemID = 5 }), "5:0:0:0")
+  eq(C.itemKeyString({ battlePetSpeciesID = 9 }), "0:0:0:9")
+end)
+
+T("decode / encode round trip", function()
+  eq(#C.decode(""), 0)
+  eq(#C.decode(nil), 0)
+  eq(C.encode({}), "")
+  local x = "10:100:120:5:3:2:1:4;11:90:110:6:4:0:0:1"
+  local pts = C.decode(x)
+  eq(#pts, 2)
+  eq(pts[1].d, 10); eq(pts[1].min, 100); eq(pts[1].med, 120); eq(pts[1].n, 5)
+  eq(pts[1].s, 3); eq(pts[1].early, 2); eq(pts[1].late, 1); eq(pts[1].new, 4)
+  eq(pts[2].d, 11); eq(pts[2].new, 1)
+  eq(C.encode(pts), x)
+  eq(C.encode(C.decode("5:1:2:3:4:5:6:7")), "5:1:2:3:4:5:6:7")
+  -- copper at or above 2^31 must survive (%d saturates there on Windows)
+  local big = "20000:3000000000:3000000000:1:1:0:0:0"
+  eq(C.encode(C.decode(big)), big)
+  eq(C.commitDay("", { min = 2500000000, med = 2500000000, n = 1, s = 1 }, 20000, 30), "20000:2500000000:2500000000:1:1:0:0:0")
+end)
+
+T("commitDay same day merges", function()
+  local s = C.commitDay("", { min = 100, med = 120, n = 5, s = 3, early = 2, late = 1, new = 4 }, 10, 30)
+  eq(s, "10:100:120:5:3:2:1:4")
+  s = C.commitDay(s, { min = 90, med = 110, n = 6, s = 4, early = 1, late = 0, new = 2 }, 10, 30)
+  eq(s, "10:90:110:6:4:3:1:6")
+  -- higher min does not raise it; 0 min is ignored
+  s = C.commitDay(s, { min = 500, med = 111, n = 7, s = 4, early = 0, late = 0, new = 0 }, 10, 30)
+  eq(s, "10:90:111:7:4:3:1:6")
+  s = C.commitDay(s, { min = 0, med = 111, n = 7, s = 4 }, 10, 30)
+  eq(s, "10:90:111:7:4:3:1:6")
+  -- nil/0 old min takes the new one
+  local z = C.commitDay("10:0:0:1:1:0:0:0", { min = 70, med = 70, n = 1, s = 1 }, 10, 30)
+  eq(z, "10:70:70:1:1:0:0:0")
+end)
+
+T("commitDay appends a new day", function()
+  local s = C.commitDay("10:100:120:5:3:2:1:4", { min = 80, med = 85, n = 2, s = 1, early = 1, late = 0, new = 0 }, 11, 30)
+  eq(s, "10:100:120:5:3:2:1:4;11:80:85:2:1:1:0:0")
+end)
+
+T("commitDay trims old days", function()
+  local s = ""
+  for d = 1, 10 do s = C.commitDay(s, { min = d, med = d, n = 1, s = 1 }, d, 3) end
+  local pts = C.decode(s)
+  eq(#pts, 3)
+  eq(pts[1].d, 8)
+  eq(pts[3].d, 10)
+  -- keepDays = 1 keeps only today
+  eq(#C.decode(C.commitDay("1:1:1:1:1:0:0:0", { min = 2, med = 2, n = 1, s = 1 }, 5, 1)), 1)
+end)
+
+T("prune deletes empty keys", function()
+  local h = {
+    old = "1:1:1:1:1:0:0:0;2:1:1:1:1:0:0:0",
+    mixed = "1:1:1:1:1:0:0:0;9:5:5:1:1:0:0:0",
+    fresh = "10:7:7:1:1:0:0:0",
+    empty = "",
+  }
+  local n = C.prune(h, 10, 3)
+  eq(n, 2)
+  eq(h.old, nil)
+  eq(h.empty, nil)
+  eq(h.mixed, "9:5:5:1:1:0:0:0")
+  eq(h.fresh, "10:7:7:1:1:0:0:0")
+  eq(C.prune({}, 10, 3), 0)
+end)
+
+T("median", function()
+  eq(C.median({}), nil)
+  eq(C.median({ 5 }), 5)
+  eq(C.median({ 9, 1, 5 }), 5)
+  eq(C.median({ 4, 1, 3, 2 }), 2) -- floor(2.5)
+  eq(C.median({ 1, 4 }), 2)
+  local l = { 3, 1, 2 }
+  C.median(l)
+  eq(l[1], 3, "input not mutated")
+end)
+
+T("quantile", function()
+  eq(C.quantile({}, 0.5), nil)
+  eq(C.quantile({ 40, 10, 30, 20 }, 0.25), 10)
+  eq(C.quantile({ 40, 10, 30, 20 }, 0.75), 30)
+  eq(C.quantile({ 40, 10, 30, 20 }, 1), 40)
+  eq(C.quantile({ 40, 10, 30, 20 }, 0), 10)
+  eq(C.quantile({ 7 }, 0.9), 7)
+  eq(C.quantile({ 1, 2, 3, 4, 5 }, 0.5), 3)
+end)
+
+T("str", function()
+  near(C.str(0, 0), 0.5)
+  near(C.str(9, 0), 10 / 11)
+  near(C.str(1, 3), 2 / 6)
+end)
+
+T("stats", function()
+  local e = C.stats("", 100)
+  eq(e.days, 0)
+  eq(e.salesPerDay, nil)
+  eq(e.trend, nil)
+  eq(e.volatility, nil)
+  eq(e.listings, nil)
+  near(e.str, 0.5)
+
+  -- days 90..100 (11 points); window is d > 86, so all 11; d > 93 gives 94..100 = 7
+  local pts = {}
+  for d = 90, 100 do pts[#pts + 1] = pt(d, 100 + (d - 90), 100, d - 80, 2, 1, 0, 0) end
+  pts[#pts].late = 3
+  local s = C.stats(C.encode(pts), 100)
+  eq(s.days, 11)
+  near(s.salesPerDay, 1)
+  near(s.str, 12 / (11 + 3 + 2))
+  eq(s.listings, 20)
+  -- 14-day mins 100..110 median 105; last 7 days (94..100) mins 104..110 median 107
+  near(s.trend, 107 / 105 - 1)
+  -- quantile(.75)=ceil(8.25)=9th -> 108, quantile(.25)=ceil(2.75)=3rd -> 102
+  near(s.volatility, (108 - 102) / 105)
+
+  -- old points excluded
+  local old = C.stats(C.encode({ pt(80, 5, 5, 1, 1, 9, 9, 0), pt(100, 50, 50, 2, 1, 4, 0, 0) }), 100)
+  eq(old.days, 1)
+  near(old.salesPerDay, 4)
+  eq(old.trend, nil, "needs 3 points")
+  eq(old.volatility, nil, "needs 4 points")
+  -- boundary: d == today-14 excluded, d == today-13 included
+  eq(C.stats(C.encode({ pt(86, 1, 1, 1, 1, 0, 0, 0), pt(87, 1, 1, 1, 1, 0, 0, 0) }), 100).days, 1)
+
+  -- trend needs 3 points in the 7-day window
+  local few = {}
+  for d = 90, 93 do few[#few + 1] = pt(d, 100, 100, 1, 1, 0, 0, 0) end
+  few[#few + 1] = pt(99, 200, 200, 1, 1, 0, 0, 0)
+  few[#few + 1] = pt(100, 200, 200, 1, 1, 0, 0, 0)
+  local f = C.stats(C.encode(few), 100)
+  eq(f.trend, nil)
+  eq(f.days, 6)
+end)
+
+T("daysToSell", function()
+  near(C.daysToSell(4, 2), 2.5)
+  eq(C.daysToSell(4, nil), nil)
+  eq(C.daysToSell(4, 0), nil)
+end)
+
+T("pushSold / soldList", function()
+  eq(C.pushSold(nil, 100), "100")
+  eq(C.pushSold("", 100), "100")
+  eq(C.pushSold("100,200", 300), "100,200,300")
+  eq(C.pushSold("1,2,3", 4, 3), "2,3,4")
+  local s
+  for i = 1, 15 do s = C.pushSold(s, i * 100) end
+  local l = C.soldList(s)
+  eq(#l, 10)
+  eq(l[1], 600)
+  eq(l[10], 1500)
+  eq(#C.soldList(nil), 0)
+  eq(#C.soldList(""), 0)
+  eq(C.soldList("5,10")[2], 10)
+  eq(C.pushSold("", 3000000000), "3000000000", "2^31+ copper")
+end)
+
+T("marketValue sources", function()
+  local hist = C.encode({ pt(95, 300, 0, 1, 1), pt(97, 100, 0, 1, 1), pt(98, 200, 0, 1, 1), pt(99, 400, 0, 1, 1) })
+  -- E: three or more sold prices
+  local v, src, n = C.marketValue({ sold = { 300, 100, 200 }, hist = hist, lastSale = 50, today = 100 })
+  eq(v, 200); eq(src, "E"); eq(n, 3)
+  -- fewer than 3 sold falls through to M (days 97,98,99 within d > 93; 95 also qualifies)
+  v, src, n = C.marketValue({ sold = { 1, 2 }, hist = hist, lastSale = 50, today = 100, minDays = 3 })
+  eq(src, "M"); eq(n, 4); eq(v, 250) -- median of 300,100,200,400 = floor(250)
+  -- M respects the 7 day window and minDays
+  v, src, n = C.marketValue({ hist = hist, lastSale = 50, today = 105, minDays = 3 })
+  eq(src, "S"); eq(v, 50); eq(n, 1) -- only day 99 is within d > 98
+  -- S
+  v, src, n = C.marketValue({ hist = "", lastSale = 77, today = 100, minDays = 3 })
+  eq(v, 77); eq(src, "S"); eq(n, 1)
+  -- nil
+  eq(C.marketValue({ today = 100, minDays = 3 }), nil)
+  eq(C.marketValue({ sold = { 1 }, hist = "", today = 100, minDays = 3 }), nil)
+end)
+
+T("marketValue M with exactly minDays points", function()
+  local hist = C.encode({ pt(97, 100, 0, 1, 1), pt(98, 200, 0, 1, 1), pt(99, 300, 0, 1, 1) })
+  local v, src, n = C.marketValue({ hist = hist, today = 100, minDays = 3 })
+  eq(v, 200); eq(src, "M"); eq(n, 3)
+  local _, s2 = C.marketValue({ hist = hist, today = 100, minDays = 4 })
+  eq(s2, nil)
+end)
+
+T("deal basics", function()
+  -- market 100000, 5% cut, deposit 200, str 0.5 -> posts 2, copperOK
+  local d = C.deal(50000, { market = 100000, cut = 0.05, deposit = 200, str = 0.5, samples = 5, copperOK = true })
+  eq(d.posts, 2)
+  eq(d.net, 95000 - 400)
+  eq(d.profit, 94600 - 50000)
+  near(d.roi, 44600 / 50000)
+  eq(d.confidence, 1)
+  eq(d.score, d.profit)
+  eq(d.vendorFlip, false)
+  eq(d.vendorProfit, nil)
+end)
+
+T("deal str nil, posts cap, floorSilver, confidence", function()
+  local d = C.deal(1000, { market = 20099, cut = 0.05, deposit = 100, samples = 2 })
+  eq(d.posts, 2, "str nil means 0.5")
+  eq(d.net, math.floor(20000 * 0.95) - 200, "market floored to silver")
+  near(d.confidence, 0.4)
+  near(d.score, d.profit * 0.4)
+  local c = C.deal(1000, { market = 20099, cut = 0.05, deposit = 100, samples = 2, copperOK = true })
+  eq(c.net, math.floor(20099 * 0.95) - 200)
+  local cap = C.deal(1000, { market = 20000, cut = 0.05, deposit = 1000, str = 0.1, samples = 9 })
+  eq(cap.posts, 3, "posts capped at 3")
+  eq(cap.net, 19000 - 3000)
+  eq(cap.confidence, 1)
+  local lo = C.deal(1000, { market = 20000, cut = 0.05, deposit = 1000, str = 1, samples = 9 })
+  eq(lo.posts, 1)
+  eq(C.deal(1000, { market = 20000, cut = 0.05, deposit = 100 }).confidence, 0, "samples nil")
+  local z = C.deal(0, { market = 10000, cut = 0.15, deposit = 0, samples = 5 })
+  eq(z.roi, nil)
+  eq(z.net, 8500)
+  -- goblin cut
+  eq(C.deal(0, { market = 10000, cut = 0.15, deposit = 0, samples = 5, copperOK = true }).net, 8500)
+end)
+
+T("deal vendor flip", function()
+  local d = C.deal(500, { market = 100, cut = 0.05, deposit = 0, vendor = 800, samples = 0 })
+  eq(d.vendorFlip, true)
+  eq(d.vendorProfit, 300)
+  local e = C.deal(800, { market = 100, cut = 0.05, deposit = 0, vendor = 800 })
+  eq(e.vendorFlip, false, "equal is not a flip")
+  eq(e.vendorProfit, nil)
+  eq(C.deal(800, { market = 100, cut = 0.05, deposit = 0 }).vendorFlip, false)
+end)
+
+T("maxBuy", function()
+  local o = { market = 100000, cut = 0.05, deposit = 200, str = 0.5, copperOK = true }
+  eq(C.maxBuy(0.25, o), math.floor(94600 / 1.25))
+  eq(C.maxBuy(0, o), 94600)
+  eq(C.maxBuy(1, o), 47300)
+  -- buying at maxBuy meets the roi target
+  local p = C.maxBuy(0.25, o)
+  local d = C.deal(p, { market = 100000, cut = 0.05, deposit = 200, str = 0.5, samples = 5, copperOK = true })
+  eq(d.roi >= 0.25 - 1e-4, true)
+  -- silver floor applies
+  eq(C.maxBuy(0, { market = 10099, cut = 0, deposit = 0 }), 10000)
+end)
+
+T("isHit", function()
+  local rule = { minProfit = 1000, maxPct = 0.6, minConfidence = 0.4, market = 10000 }
+  local good = { profit = 2000, confidence = 1, vendorFlip = false }
+  eq(C.isHit(5000, good, rule), true)
+  eq(C.isHit(6000, good, rule), true, "p == market*maxPct passes")
+  eq(C.isHit(6001, good, rule), false, "too pricey vs market")
+  eq(C.isHit(5000, { profit = 999, confidence = 1, vendorFlip = false }, rule), false)
+  eq(C.isHit(5000, { profit = 1000, confidence = 1, vendorFlip = false }, rule), true)
+  eq(C.isHit(5000, { profit = 2000, confidence = 0.39, vendorFlip = false }, rule), false)
+  eq(C.isHit(5000, { profit = 2000, confidence = 0.4, vendorFlip = false }, rule), true)
+  -- no maxPct means no price cap
+  eq(C.isHit(9999, good, { minProfit = 1000, market = 10000 }), true)
+  -- confidence default 0.4
+  eq(C.isHit(5000, { profit = 2000, confidence = 0.3 }, { minProfit = 1000, market = 10000 }), false)
+  -- vendor flip always hits
+  eq(C.isHit(9999999, { profit = -5, confidence = 0, vendorFlip = true }, rule), true)
+end)
+
+T("depositEstimate", function()
+  local k = { 0.15, 0.30, 0.60 }
+  eq(C.depositEstimate(10000, 1, k, false, false), 1500)
+  eq(C.depositEstimate(10000, 3, k, false, false), 6000)
+  eq(C.depositEstimate(10000, 2, k, true, false), 15000)
+  eq(C.depositEstimate(10, 1, k, false, false), 100, "min 100")
+  eq(C.depositEstimate(10, 1, k, false, true), 1, "min 1 with copperOK")
+  eq(C.depositEstimate(nil, 2, k, true, false), 100)
+  eq(C.depositEstimate(nil, 2, k, false, true), 1)
+  eq(C.depositEstimate(1999, 1, k, false, true), 299)
+end)
+
+T("browseDiff new / cheaper / more / unchanged", function()
+  local rows = { { key = "a", min = 100, qty = 5 }, { key = "b", min = 200, qty = 1 } }
+  local nextMap, flagged = C.browseDiff(nil, rows)
+  eq(nextMap.a, "100:5")
+  eq(nextMap.b, "200:1")
+  eq(#flagged, 2)
+  eq(flagged[1].key, "a"); eq(flagged[1].why, "new")
+  eq(flagged[2].key, "b"); eq(flagged[2].why, "new")
+
+  -- unchanged second pass flags nothing
+  local n2, f2 = C.browseDiff(nextMap, rows)
+  eq(#f2, 0)
+  eq(n2.a, "100:5")
+
+  local changed = {
+    { key = "a", min = 90, qty = 9 },   -- cheaper wins over more
+    { key = "b", min = 200, qty = 2 },  -- more
+    { key = "c", min = 5, qty = 1 },    -- new
+  }
+  local n3, f3 = C.browseDiff(n2, changed)
+  eq(#f3, 3)
+  eq(f3[1].why, "cheaper")
+  eq(f3[2].why, "more")
+  eq(f3[3].why, "new"); eq(f3[3].key, "c")
+  eq(n3.a, "90:9")
+
+  -- higher price or fewer qty is not flagged
+  local _, f4 = C.browseDiff(n3, { { key = "a", min = 150, qty = 1 }, { key = "b", min = 200, qty = 1 } })
+  eq(#f4, 0)
+
+  local _, f5 = C.browseDiff({}, {})
+  eq(#f5, 0)
+
+  -- 2^31+ copper: map string stays exact so a later drop reads as cheaper
+  local bm = C.browseDiff(nil, { { key = "a", min = 3000000000, qty = 1 } })
+  eq(bm.a, "3000000000:1")
+  local _, f6 = C.browseDiff(bm, { { key = "a", min = 2900000000, qty = 1 } })
+  eq(#f6, 1); eq(f6[1].why, "cheaper")
+end)
+
+T("pressNext", function()
+  local st = { i = 0 }
+  eq(C.pressNext(st, false, true, 3), "closed")
+  eq(st.i, 0)
+  eq(C.pressNext(st, true, true, 0), "none")
+  eq(C.pressNext(st, true, false, 3), "busy")
+  eq(st.i, 0, "busy leaves state unchanged")
+  local r, i = C.pressNext(st, true, true, 3)
+  eq(r, "query"); eq(i, 1); eq(st.i, 1)
+  r, i = C.pressNext(st, true, true, 3)
+  eq(i, 2)
+  r, i = C.pressNext(st, true, true, 3)
+  eq(i, 3)
+  r, i = C.pressNext(st, true, true, 3)
+  eq(r, "query"); eq(i, 1, "wraps around"); eq(st.i, 1)
+  eq(C.pressNext(st, true, false, 3), "busy")
+  eq(st.i, 1)
+  -- closed wins over none and busy
+  eq(C.pressNext(st, false, false, 0), "closed")
+  eq(C.pressNext(st, true, false, 0), "none")
+end)
+
+T("fingerprint", function()
+  eq(C.fingerprint("10259:b1", "Bob-Realm", 5000, 2), "10259:b1|Bob-Realm|5000|2")
+end)
+
+local function entry(key, seller, buyout, bucket)
+  return { key = key, seller = seller, buyout = buyout, bucket = bucket }
+end
+
+local function scan(list)
+  local m = {}
+  for _, x in ipairs(list) do m[C.fingerprint(x[1].key, x[1].seller, x[1].buyout, x[2])] = x[1] end
+  return m
+end
+
+T("scanDiff new", function()
+  local cur = scan({ { entry("A", "s1", 100, 3), 1 }, { entry("A", "s2", 110, 2), 1 }, { entry("B", "s1", 50, 4), 1 } })
+  local r = C.scanDiff({}, cur)
+  eq(r.A.new, 2); eq(r.A.early, 0); eq(r.A.late, 0); eq(#r.A.earlyPrices, 0)
+  eq(r.B.new, 1)
+  eq(next(C.scanDiff(cur, cur)), nil, "identical scans give nothing")
+end)
+
+T("scanDiff early / late", function()
+  local prev = scan({
+    { entry("A", "s1", 100, 3), 1 }, -- vanishes with time left: early
+    { entry("A", "s2", 120, 1), 1 }, -- vanishes near expiry: late
+    { entry("A", "s3", 130, 4), 1 }, -- stays
+    { entry("B", "s1", 500, 2), 1 }, -- early
+  })
+  local cur = scan({ { entry("A", "s3", 130, 4), 1 } })
+  local r = C.scanDiff(prev, cur)
+  eq(r.A.early, 1); eq(r.A.late, 1); eq(r.A.new, 0)
+  eq(r.A.earlyPrices[1], 100)
+  eq(#r.A.earlyPrices, 1)
+  eq(r.B.early, 1); eq(r.B.earlyPrices[1], 500)
+  eq(r.B.late, 0)
+end)
+
+T("scanDiff relist not counted as early/late", function()
+  local prev = scan({ { entry("A", "s1", 100, 3), 1 }, { entry("A", "s2", 100, 1), 1 } })
+  -- s1 relists at a lower price (same key + seller), s2 relist too even though it was bucket 1
+  local cur = scan({ { entry("A", "s1", 90, 4), 1 }, { entry("A", "s2", 95, 4), 1 } })
+  local r = C.scanDiff(prev, cur)
+  eq(r.A.early, 0)
+  eq(r.A.late, 0)
+  eq(#r.A.earlyPrices, 0)
+  eq(r.A.new, 2, "relisted fingerprints still count as new")
+  -- a different seller's new listing does not excuse the vanished one
+  local prev2 = scan({ { entry("A", "s1", 100, 3), 1 } })
+  local cur2 = scan({ { entry("A", "s9", 90, 4), 1 } })
+  local r2 = C.scanDiff(prev2, cur2)
+  eq(r2.A.early, 1); eq(r2.A.new, 1)
+  -- a different key from the same seller does not excuse it either
+  local cur3 = scan({ { entry("B", "s1", 90, 4), 1 } })
+  local r3 = C.scanDiff(prev2, cur3)
+  eq(r3.A.early, 1); eq(r3.B.new, 1)
+end)
+
+T("boundaries from verification", function()
+  local C = ns.Core
+  local function pts(days)
+    local p = {}
+    for i, d in ipairs(days) do p[i] = { d = d, min = 100 + i * 10, med = 100, n = 1, s = 1, early = 0, late = 0, new = 0 } end
+    return C.encode(p)
+  end
+  eq(C.stats(pts({ 95, 96, 97 }), 100).volatility, nil, "volatility needs 4 points")
+  assert(C.stats(pts({ 95, 96, 97, 98 }), 100).volatility ~= nil, "volatility with 4 points")
+  eq(C.marketValue({ hist = pts({ 93, 95, 96 }), today = 100, minDays = 3 }), nil, "day today-7 is outside the window")
+  local _, src = C.marketValue({ hist = pts({ 94, 95, 96 }), today = 100, minDays = 3 })
+  eq(src, "M", "day today-6 is inside the window")
+  eq(C.deal(100, { market = 10000, cut = 0, deposit = 101, str = 0.4, copperOK = true }).net, 9747, "deposit*posts rounds half up")
+  eq(C.keyFromLink("item:1::::::::::::5000000"), "1", "bonus count capped at fields present")
+end)

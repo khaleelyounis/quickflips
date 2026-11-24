@@ -1,0 +1,40 @@
+# FlipProbe checklist (phase 0)
+
+FlipProbe is a throwaway addon. For each check it prints a short line to chat and saves the details for the developer to read. It never buys, posts or searches on its own. The only purchase or post happens when **you** click its button, and buying is capped at 1 gold by default.
+
+## Before you start
+1. **Fully restart WoW Forever**, because new addon folders only appear after a restart.
+2. On the character screen, open **AddOns**:
+   - tick **FlipProbe**;
+   - **untick Auctionator** and any other auction-house addon for this session, because their own searches would mix into the results;
+   - ignore FlipForever (it's still an empty folder).
+3. Log in. Chat should say `FlipProbe P1 boot #1`.
+4. Type `/console scriptErrors 1` once, so Lua errors pop up.
+
+FlipProbe's button appears near the bottom-middle of the screen. Move it with a **right-click drag**. A left click is what buys or posts.
+
+## Checks (about 30–45 minutes)
+| # | Where | Do this | Looks right if |
+|---|---|---|---|
+| P1 | anywhere | `/reload`, then log out to the character screen and back in, then fully exit and restart the game | the boot number goes up by one each time (#2, #3, #4) and "filler 1024 rows" stays |
+| P2 | anywhere | `/fp env` | prints build, realm, map |
+| P3 | **at the AH, with it open** | `/fp api` | prints `copperValues=…` and a list of missing functions (may say none) |
+| P4 | at the AH | Click Blizzard's **Search** button about 15 times quickly | nothing to see; it's logged |
+| P5 | at the AH | `/fp rep` **once**, then wait about 20 s (it refuses a second run for 15 minutes) | "N rows after Xs …" |
+| P6/P7 | at the AH | Post a cheap **non-stacking gear item** (not cloth/herbs) with Blizzard's Sell tab, priced **at or below** the current lowest. Then in the Buy tab, search for that item and open it again every ~5 seconds for a minute | chat says "your auction id … created" |
+| P8 buy | at the AH | In the Buy tab, open a **cheap gear item** (under 1g). Type `/fp arm`, then click FlipProbe's button **once**. Allow more with `/fp arm 500` (500 silver) | you buy exactly one item; the button disappears |
+| P8 post | at the AH | `/fp bags` lists postable items with bag/slot. Pick a cheap non-stacking gear item: `/fp post <bag> <slot> <silver>`, then click FlipProbe's button. If it changes to "Confirm post", click it again. **If Blizzard's own confirm box pops up, press Cancel on it** and use FlipProbe's button | the item is posted at the shortest duration |
+| P9 | anywhere, after opening in the Buy tab a gear item whose look you **don't** own yet (no `/reload` in between) | `/fp tmog` | prints appearance and collected values |
+| P10 | **at a mailbox**, ideally with sold / won / expired / cancelled auction mail waiting. **Don't open those mails first** | `/fp mail` | "N mails shown of M" |
+| P11 | anywhere, ideally carrying an "of the Bear"-style item | `/fp links` | "logged N bag links" |
+| P12 | **at the AH** | `/fp dep <bag> <slot>` for one gear item | prints the deposit for each of the three durations |
+
+## When you're done
+1. `/fp status` shows the counts for each check.
+2. **`/reload`**, which writes the file to disk.
+3. Tell the developer it's done. The developer reads `_forever_\WTF\Account\<account>\SavedVariables\FlipProbe.lua` read-only.
+
+You can do this over several sittings:
+- The last 20 results of each check are kept until `/fp clear`.
+- The passive search and throttle log keeps only the last 4000 entries.
+- Auction-house mail (P10) only becomes useful once something you posted has sold, expired, or been cancelled. Doing P10 a day later is fine.

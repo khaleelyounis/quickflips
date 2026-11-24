@@ -299,11 +299,12 @@ function C.scanDiff(prev, cur)
   for fp, e in pairs(cur) do
     if not prev[fp] then
       slot(e.key).new = slot(e.key).new + 1
-      relisted[e.key .. "|" .. e.seller] = true
+      -- Forever hides sellers in full scans (owner is nil): an unknown seller can't prove a relist
+      if e.seller and e.seller ~= "" then relisted[e.key .. "|" .. e.seller] = true end
     end
   end
   for fp, e in pairs(prev) do
-    if not cur[fp] and not relisted[e.key .. "|" .. e.seller] then
+    if not cur[fp] and not (e.seller and relisted[e.key .. "|" .. e.seller]) then
       local s = slot(e.key)
       if e.bucket == 1 then
         s.late = s.late + 1

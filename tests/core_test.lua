@@ -470,3 +470,15 @@ T("keyFromLink on real Forever links (probe 2026-11-24)", function()
   -- a different suffix bonus is a different key
   eq(C.keyFromLink("|cnIQ2:|Hitem:10128::::::::1:1491:::1:12754::::::|h[Revenant Chestplate of the Defender]|h|r"), "10128:b12754")
 end)
+
+T("scanDiff with unknown sellers (Forever hides owners)", function()
+  local C = ns.Core
+  local function e(key, buyout, bucket) return { key = key, seller = "", buyout = buyout, bucket = bucket } end
+  local prev = { a1 = e("A", 100, 3), a2 = e("A", 120, 1) }
+  local cur = { a3 = e("A", 90, 4) }
+  local r = C.scanDiff(prev, cur)
+  eq(r.A.new, 1); eq(r.A.early, 1, "unknown seller never counts as relist"); eq(r.A.late, 1)
+  eq(r.A.earlyPrices[1], 100)
+  local r2 = C.scanDiff({ x = { key = "B", buyout = 5, bucket = 2 } }, {}) -- seller nil must not error
+  eq(r2.B.early, 1)
+end)

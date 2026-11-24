@@ -116,7 +116,7 @@ Functions:
   - Returns `byKey`, a table mapping key to `{new=0, early=0, late=0, earlyPrices={}}`:
     - **New:** a fingerprint in `cur` and not in `prev` adds 1 to `new`.
     - **Vanished:** a fingerprint in `prev` and not in `cur` is one of these:
-      - **relist:** if the same `key` and `seller` has a fingerprint in `cur` that isn't in `prev`, it is not counted at all;
+      - **relist:** if the same `key` and `seller` has a fingerprint in `cur` that isn't in `prev`, it is not counted at all. An empty or nil `seller` (Forever hides owners) never counts as a relist;
       - **late:** otherwise, if `bucket == 1`, it adds 1 to `late`;
       - **early:** otherwise it adds 1 to `early`, and the unit buyout (`buyout`) is appended to `earlyPrices`.
   - The caller only calls this when the two scans are at most 30 minutes apart.

@@ -2,7 +2,8 @@
 -- Every check prints one line to chat and appends to QuickFlipsProbeDB.log; the developer reads
 -- WTF\Account\*\SavedVariables\QuickFlipsProbe.lua after a /reload.
 -- Rules: nothing here runs an AH action without a click. Searches are passive (we only
--- listen while the user uses Blizzard's UI); /qfp rep is the only query we send.
+-- listen while the user uses Blizzard's UI); the only queries we send are /qfp rep and /qfp owned,
+-- one per typed command.
 local ADDON = ...
 local P = { ahOpen = false, last = nil, repEvents = 0, repSeq = 0 }
 local MAXLOG = 4000    -- rolling log for passive listeners (searches, throttle events)
@@ -274,6 +275,7 @@ function cmd.arm(maxSilver)
     return say(("cheapest is %s, above the cap %s. Use /qfp arm <maxSilver>"):format(money(best.buy), money(cap)))
   end
   if GetMoney() < best.buy then return say("not enough gold") end
+  P.bareDone() -- never two armed buttons at once
   P.armed = { kind = "buy", click = function()
     log("P8:placeBid", { id = best.id, buy = best.buy, link = best.link })
     C_AuctionHouse.PlaceBid(best.id, best.buy)
@@ -302,6 +304,7 @@ function cmd.post(bag, slot, silver)
     if loc:IsValid() and C_Item.GetItemGUID(loc) == guid then return true end
     disarm("item moved since arming; nothing posted")
   end
+  P.bareDone() -- never two armed buttons at once
   P.armed = { kind = "post", click = function()
     if not sameItem() then return end
     local a = P.armed
@@ -419,8 +422,181 @@ end
 
 function cmd.clear() db.log, db.results = {}, {}; say("log cleared (boot count kept)") end
 
+---------------------------------------------------------------- P13: clean retest of direct AH calls
+-- P8's button disabled itself, logged, and ran the call inside pcall before PlaceBid/PostItem; Forever is
+-- reported to block that. Here the restricted call is the only thing OnClick does ("bare"); bookkeeping
+-- runs in PostClick. The "disable", "pcall" and "log" variants each add back exactly one of P8's suspects.
+local bare = CreateFrame("Button", nil, UIParent, "UIPanelButtonTemplate")
+bare:SetSize(460, 32)
+bare:SetFrameStrata("HIGH")
+bare:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, 260)
+bare:SetMovable(true)
+bare:RegisterForClicks("LeftButtonUp")
+bare:RegisterForDrag("RightButton")
+bare:SetScript("OnDragStart", bare.StartMoving)
+bare:SetScript("OnDragStop", bare.StopMovingOrSizing)
+bare:Hide()
+
+function P.bareDone(msg)
+  if not P.bare then return end
+  P.bare = nil
+  bare:SetScript("OnClick", nil)
+  bare:SetScript("PostClick", nil)
+  bare:Enable()
+  bare:Hide()
+  if msg then say(msg) end
+end
+
+-- Bookkeeping runs in PostClick (after OnClick), so OnClick holds nothing but the call under test.
+local function bareAfter(extra)
+  local t = P.bare
+  log("P13:clicked", { kind = t and t.kind, variant = t and t.variant, extra = extra })
+  if not t then return end -- already resolved (e.g. blocked) during the call
+  t.clicked = true
+  bare:Disable()
+  C_Timer.After(10, function()
+    if P.bare == t then log("P13:timeout", { kind = t.kind, variant = t.variant }); P.bareDone("P13 no result after 10s (logged)") end
+  end)
+end
+
+local function bareArm(kind, variant, id, text, onClick, postClick)
+  if P.armed then disarm() end -- never two armed buttons at once
+  local t = { kind = kind, variant = variant, id = id }
+  P.bare = t
+  log("P13:armed", { kind = kind, variant = variant, id = id, text = text })
+  bare:SetScript("OnClick", onClick)
+  bare:SetScript("PostClick", postClick or function() bareAfter() end)
+  bare:SetText(text)
+  bare:Enable()
+  bare:Show()
+  say("P13 armed (" .. kind .. ", " .. variant .. "): left-click the new button once")
+  C_Timer.After(120, function()
+    if P.bare == t and not t.clicked then P.bareDone("P13 disarmed after 2 minutes unused") end
+  end)
+end
+
+function cmd.arm13(maxSilver, variant)
+  if not P.ahOpen then return say("open the auction house first") end
+  if maxSilver and not tonumber(maxSilver) then return say("usage: /qfp arm13 <maxSilver> [bare|disable|pcall|log]") end
+  variant = variant or "bare"
+  if not ({ bare = true, disable = true, pcall = true, log = true })[variant] then
+    return say("variant must be bare, disable, pcall or log")
+  end
+  local cap = (tonumber(maxSilver) or 100) * 100
+  local last = P.last
+  if not last or #last.rows == 0 then return say("open an item in Blizzard's Buy tab first") end
+  local best
+  for _, r in ipairs(last.rows) do
+    if r.buy and r.buy > 0 and not r.own and not r.acct and (not best or r.buy < best.buy) then best = r end
+  end
+  if not best then return say("no buyout rows in the last search") end
+  if best.buy > cap then
+    return say(("cheapest is %s, above the cap %s. Use /qfp arm13 <maxSilver>"):format(money(best.buy), money(cap)))
+  end
+  if GetMoney() < best.buy then return say("not enough gold") end
+  local id, buy = best.id, best.buy
+  local onClick, postClick
+  if variant == "bare" then
+    onClick = function() C_AuctionHouse.PlaceBid(id, buy) end
+  elseif variant == "disable" then -- P8 suspect 1: button disabled before the call
+    onClick = function(self) self:Disable(); C_AuctionHouse.PlaceBid(id, buy) end
+  elseif variant == "log" then -- P8 suspect 3: addon work (logging) before the call
+    onClick = function() log("P13:beforeCall", { id = id }); C_AuctionHouse.PlaceBid(id, buy) end
+  else -- P8 suspect 2: the call wrapped in pcall, the way P8 did it
+    local err
+    onClick = function()
+      local ok, e = pcall(function() C_AuctionHouse.PlaceBid(id, buy) end)
+      err = not ok and tostring(e) or nil
+    end
+    postClick = function() bareAfter(err) end
+  end
+  bareArm("buy", variant, id, ("[P13 %s] Buy %s for %s"):format(variant, best.link or "?", money(buy)), onClick, postClick)
+end
+
+function cmd.post13(bag, slot, silver)
+  if not P.ahOpen then return say("open the auction house first") end
+  local loc, err = bagLoc(bag, slot)
+  if not loc then return say(err) end
+  local buyout = (tonumber(silver) or 0) * 100
+  if buyout <= 0 then return say("usage: /qfp post13 <bag> <slot> <silver>") end
+  if not C_AuctionHouse.IsSellItemValid(loc, false) then return say("item can't be auctioned") end
+  if C_AuctionHouse.GetItemCommodityStatus(loc) == Enum.ItemCommodityStatus.Commodity then
+    return say("that's a commodity; pick gear or another non-stacking item")
+  end
+  local link, guid = C_Item.GetItemLink(loc), C_Item.GetItemGUID(loc)
+  -- OnClick: a pure read (is it still the same item?) then the call. Everything else waits for PostClick.
+  -- The check result is recorded instead of re-read later, because a successful post removes the item from the bag.
+  local stage, moved, needs = "post", false, nil
+  local function onClick()
+    if not (loc:IsValid() and C_Item.GetItemGUID(loc) == guid) then moved = true; return end
+    if stage == "post" then
+      needs = C_AuctionHouse.PostItem(loc, 1, 1, nil, buyout)
+    else
+      C_AuctionHouse.ConfirmPostItem(loc, 1, 1, nil, buyout)
+    end
+  end
+  local function postClick()
+    if moved then return P.bareDone("item moved; nothing posted") end
+    if stage == "post" then
+      log("P13:postReturned", { needs = needs })
+      if needs and P.bare then
+        stage = "confirm"
+        bare:SetText("[P13] Confirm post of " .. (link or "?"))
+        bare:Disable() -- a beat before the confirm click, so a double-click can't confirm unread
+        local t = P.bare
+        C_Timer.After(1, function() if P.bare == t then bare:Enable() end end)
+        return
+      end
+    end
+    bareAfter(stage)
+  end
+  bareArm("post", "bare", nil, ("[P13] Post %s for %s (%s)"):format(link or "?", money(buyout), durLabel(1)), onClick, postClick)
+end
+
+-- Lists your own auctions (one query per command) so /qfp cancel13 can pick one.
+function cmd.owned()
+  if not P.ahOpen then return say("open the auction house first") end
+  P.wantOwned = true
+  C_AuctionHouse.QueryOwnedAuctions({ { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } })
+end
+
+-- Only our own /qfp owned query rebuilds the numbered list; Blizzard's Auctions tab re-queries in a
+-- different order, and rebuilding then would make /qfp cancel13 <n> point at a different auction.
+function P.OWNED_AUCTIONS_UPDATED()
+  if not P.wantOwned then return end
+  P.wantOwned = nil
+  P.owned = {}
+  for i, a in ipairs(C_AuctionHouse.GetOwnedAuctions()) do
+    P.owned[i] = { id = a.auctionID, link = a.itemLink, buyout = a.buyoutAmount, status = a.status, left = a.timeLeft }
+  end
+  log("P13:owned", { n = #P.owned, rows = P.owned })
+  for i, a in ipairs(P.owned) do
+    say(("%d: %s buyout %s%s"):format(i, a.link or "?", money(a.buyout), a.status == 1 and " (sold)" or ""))
+  end
+  if #P.owned == 0 then say("you have no auctions up") end
+end
+
+function cmd.cancel13(n)
+  if not P.ahOpen then return say("open the auction house first") end
+  local a = P.owned and P.owned[tonumber(n) or 0]
+  if not a then return say("run /qfp owned first, then /qfp cancel13 <number>") end
+  if a.status == 1 then return say("that one already sold") end
+  local id = a.id
+  local cost = C_AuctionHouse.GetCancelCost(id)
+  bareArm("cancel", "bare", id, ("[P13] Cancel %s (costs %s)"):format(a.link or "?", money(cost)), function()
+    C_AuctionHouse.CancelAuction(id)
+  end)
+end
+
+-- Forever reportedly passes the AH's id here, not the auction's, so success = our cancel was clicked.
+function P.AUCTION_CANCELED(id)
+  log("P13:canceled", { id = id, expected = P.bare and P.bare.id })
+  if P.bare and P.bare.kind == "cancel" and P.bare.clicked then P.bareDone("P13 cancel completed") end
+end
+
 function cmd.help()
   say("/qfp sv | env | api | rep | arm [maxSilver] | post <bag> <slot> <silver> | bags | tmog | mail | links | dep <bag> <slot> | status | clear")
+  say("P13: /qfp arm13 [maxSilver] [bare|disable|pcall|log] | post13 <bag> <slot> <silver> | owned | cancel13 <number>")
 end
 
 SLASH_QUICKFLIPSPROBE1 = "/qfp"
@@ -445,12 +621,14 @@ function P.AUCTION_HOUSE_CLOSED()
   P.ahOpen, P.last = false, nil
   log("ah:closed", {})
   if P.armed then disarm("AH closed, disarmed") end
+  P.bareDone("AH closed, P13 disarmed")
 end
 
 function P.AUCTION_HOUSE_POST_WARNING(...) log("P8:postWarning", pack(...)) end
 function P.AUCTION_HOUSE_POST_ERROR(...)
   log("P8:postError", pack(...))
   if P.armed and P.armed.kind == "post" then disarm("P8 post error (logged)") end
+  if P.bare and P.bare.kind == "post" then P.bareDone("P13 post error (logged)") end
 end
 
 function P.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
@@ -485,24 +663,34 @@ function P.AUCTION_HOUSE_AUCTION_CREATED(auctionID)
   log("P6:created", { id = auctionID })
   say("P6 your auction id " .. tostring(auctionID) .. " created")
   if P.armed and P.armed.kind == "post" then disarm("P8 post completed") end
+  if P.bare and P.bare.kind == "post" and P.bare.clicked then P.bareDone("P13 post completed") end
 end
 
 function P.AUCTION_HOUSE_PURCHASE_COMPLETED(auctionID)
   log("P8:purchaseCompleted", { id = auctionID })
   if P.armed then disarm("P8 purchase completed") end
+  -- only our own click on the auction we armed counts; a buy made in Blizzard's UI meanwhile does not
+  if P.bare and P.bare.kind == "buy" and P.bare.clicked and auctionID == P.bare.id then P.bareDone("P13 purchase completed") end
 end
 
 function P.AUCTION_HOUSE_SHOW_ERROR(err)
   log("P8:showError", { err = err })
   if P.armed then disarm("P8 AH error " .. tostring(err) .. " (logged)") end
+  if P.bare and P.bare.clicked then P.bareDone("P13 AH error " .. tostring(err) .. " (logged)") end
 end
 
 function P.UI_ERROR_MESSAGE(errType, msg)
-  if P.armed then log("P8:uiError", { type = errType, msg = msg }) end
+  if P.armed or P.bare then log("P8:uiError", { type = errType, msg = msg }) end
 end
 
-function P.ADDON_ACTION_FORBIDDEN(addon, func) log("P8:forbidden", { addon = addon, func = func }) end
-function P.ADDON_ACTION_BLOCKED(addon, func) log("P8:blocked", { addon = addon, func = func }) end
+function P.ADDON_ACTION_FORBIDDEN(addon, func)
+  log("P8:forbidden", { addon = addon, func = func, p13 = P.bare and (P.bare.kind .. "/" .. P.bare.variant) })
+  if addon == ADDON then P.bareDone("P13 FORBIDDEN by the game (logged)") end
+end
+function P.ADDON_ACTION_BLOCKED(addon, func)
+  log("P8:blocked", { addon = addon, func = func, p13 = P.bare and (P.bare.kind .. "/" .. P.bare.variant) })
+  if addon == ADDON then P.bareDone("P13 BLOCKED by the game (logged)") end
+end
 
 function P.CHAT_MSG_SYSTEM(msg)
   if type(msg) == "string" and msg:lower():find("auction") then log("P10:systemMsg", { msg = msg }) end
@@ -524,7 +712,7 @@ function P.ADDON_LOADED(name)
   for _, e in ipairs({ "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED",
     "ITEM_SEARCH_RESULTS_UPDATED", "AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_HOUSE_PURCHASE_COMPLETED",
     "AUCTION_HOUSE_SHOW_ERROR", "UI_ERROR_MESSAGE", "ADDON_ACTION_FORBIDDEN", "ADDON_ACTION_BLOCKED",
-    "AUCTION_HOUSE_POST_WARNING", "AUCTION_HOUSE_POST_ERROR",
+    "AUCTION_HOUSE_POST_WARNING", "AUCTION_HOUSE_POST_ERROR", "AUCTION_CANCELED", "OWNED_AUCTIONS_UPDATED",
     "CHAT_MSG_SYSTEM", unpack(THROTTLE) }) do
     if not pcall(f.RegisterEvent, f, e) then log("P3:unknownEvent", { event = e }) end
   end

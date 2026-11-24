@@ -38,3 +38,15 @@ You can do this over several sittings:
 - The last 20 results of each check are kept until `/qfp clear`.
 - The passive search and throttle log keeps only the last 4000 entries.
 - Auction-house mail (P10) only becomes useful once something you posted has sold, expired, or been cancelled. Doing P10 a day later is fine.
+
+## P13: clean retest of buy, post and cancel (added after P8 was blocked)
+P8's button greyed itself out and wrapped the purchase in an error catcher before buying, and Forever is reported to block both. P13 uses a second button (a little above the first) whose click makes the purchase call first, before anything else.
+
+| # | Where | Do this | What it tells us |
+|---|---|---|---|
+| P13 buy | at the AH, Buy tab | Open a cheap gear item (under 1g, not yours). `/qfp arm13`, then left-click the **[P13 bare]** button once | "purchase completed" = QuickFlips can have its own Buy button. "BLOCKED" = it can't |
+| P13b | same | Open another cheap item, `/qfp arm13 100 disable`, then click once | blocked here but not in P13 = greying the button first was the culprit |
+| P13c | same | Open another cheap item, `/qfp arm13 100 pcall`, then click once | blocked here but not in P13 = the error catcher was the culprit |
+| P13d | same | Open another cheap item, `/qfp arm13 100 log`, then click once | blocked here but not in P13 = writing a log entry before the purchase was the culprit |
+| P13 post | at the AH | `/qfp bags`, then `/qfp post13 <bag> <slot> <silver>` for a cheap gear item. Click once, and again if it says "Confirm" (it unlocks after 1 second). **If Blizzard's own confirm box pops up, press Cancel on it** | "post completed" = QuickFlips can have its own Post button |
+| P13 cancel | at the AH | `/qfp owned` lists your auctions with numbers. `/qfp cancel13 <number>` on a cheap one, click once | "cancel completed" = QuickFlips can have its own Cancel button |

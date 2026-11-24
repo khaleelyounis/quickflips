@@ -1,0 +1,8 @@
+## Interface: 16001
+## Title: QuickFlipsProbe
+## Notes: One-off API checks for QuickFlips on WoW Forever. Not for release.
+## Author: Khaleel
+## Version: 0.0.1
+## SavedVariables: QuickFlipsProbeDB
+
+QuickFlipsProbe.lua

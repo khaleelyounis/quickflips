@@ -1,8 +1,0 @@
-## Interface: 16001
-## Title: FlipProbe
-## Notes: One-off API checks for FlipForever on WoW Forever. Not for release.
-## Author: Khaleel
-## Version: 0.0.1
-## SavedVariables: FlipProbeDB
-
-FlipProbe.lua

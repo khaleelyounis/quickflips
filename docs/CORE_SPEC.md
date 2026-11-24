@@ -1,6 +1,6 @@
-# FlipForever pure core: spec
+# QuickFlips pure core: spec
 
-`FlipForever/Core.lua` and `FlipForever/Ledger.lua` are **pure Lua 5.1**. They run unchanged inside WoW and under `lua5.1 tests/run.lua`.
+`QuickFlips/Core.lua` and `QuickFlips/Ledger.lua` are **pure Lua 5.1**. They run unchanged inside WoW and under `lua5.1 tests/run.lua`.
 
 ## Rules for both files
 - First line: `local _, ns = ...`. Each file exports one table: `ns.Core = C` or `ns.Ledger = L`.

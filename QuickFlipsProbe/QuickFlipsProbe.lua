@@ -1,8 +1,8 @@
--- FlipProbe: one-off checks of the WoW Forever client for FlipForever. Never shipped.
--- Every check prints one line to chat and appends to FlipProbeDB.log; the developer reads
--- WTF\Account\*\SavedVariables\FlipProbe.lua after a /reload.
+-- QuickFlipsProbe: one-off checks of the WoW Forever client for QuickFlips. Never shipped.
+-- Every check prints one line to chat and appends to QuickFlipsProbeDB.log; the developer reads
+-- WTF\Account\*\SavedVariables\QuickFlipsProbe.lua after a /reload.
 -- Rules: nothing here runs an AH action without a click. Searches are passive (we only
--- listen while the user uses Blizzard's UI); /fp rep is the only query we send.
+-- listen while the user uses Blizzard's UI); /qfp rep is the only query we send.
 local ADDON = ...
 local P = { ahOpen = false, last = nil, repEvents = 0, repSeq = 0 }
 local MAXLOG = 4000    -- rolling log for passive listeners (searches, throttle events)
@@ -13,7 +13,7 @@ local db
 
 local f = CreateFrame("Frame")
 
-local function say(msg) print("|cff33ff99FlipProbe|r " .. tostring(msg)) end
+local function say(msg) print("|cff33ff99QuickFlipsProbe|r " .. tostring(msg)) end
 
 local function log(tag, data)
   local e = { t = GetServerTime(), p = GetTimePreciseSec(), tag = tag, d = data }
@@ -68,7 +68,7 @@ end
 
 local function bagLoc(bag, slot)
   bag, slot = tonumber(bag), tonumber(slot)
-  if not bag or not slot then return nil, "usage: <bag> <slot> (see /fp bags)" end
+  if not bag or not slot then return nil, "usage: <bag> <slot> (see /qfp bags)" end
   local loc = ItemLocation:CreateFromBagAndSlot(bag, slot)
   if not loc:IsValid() then return nil, "no item in bag " .. bag .. " slot " .. slot end
   return loc
@@ -242,7 +242,7 @@ function P.REPLICATE_ITEM_LIST_UPDATE()
     end
   end
   local readMs = debugprofilestop() - t0
-  -- scope estimate for FlipForever: quality >= uncommon, counted by item class
+  -- scope estimate for QuickFlips: quality >= uncommon, counted by item class
   local byClass, kept = {}, 0
   for i = 0, n - 1 do
     local _, _, _, quality, _, _, _, _, _, _, _, _, _, _, _, _, itemID = C_AuctionHouse.GetReplicateItemInfo(i)
@@ -271,7 +271,7 @@ function cmd.arm(maxSilver)
   end
   if not best then return say("no buyout rows in the last search") end
   if best.buy > cap then
-    return say(("cheapest is %s, above the cap %s. Use /fp arm <maxSilver>"):format(money(best.buy), money(cap)))
+    return say(("cheapest is %s, above the cap %s. Use /qfp arm <maxSilver>"):format(money(best.buy), money(cap)))
   end
   if GetMoney() < best.buy then return say("not enough gold") end
   P.armed = { kind = "buy", click = function()
@@ -289,7 +289,7 @@ function cmd.post(bag, slot, silver)
   local loc, err = bagLoc(bag, slot)
   if not loc then return say(err) end
   local buyout = (tonumber(silver) or 0) * 100
-  if buyout <= 0 then return say("usage: /fp post <bag> <slot> <silver>") end
+  if buyout <= 0 then return say("usage: /qfp post <bag> <slot> <silver>") end
   if not C_AuctionHouse.IsSellItemValid(loc, false) then return say("item can't be auctioned") end
   if C_AuctionHouse.GetItemCommodityStatus(loc) == Enum.ItemCommodityStatus.Commodity then
     return say("that's a commodity; pick gear or another non-stacking item")
@@ -415,11 +415,11 @@ end
 function cmd.clear() db.log, db.results = {}, {}; say("log cleared (boot count kept)") end
 
 function cmd.help()
-  say("/fp sv | env | api | rep | arm [maxSilver] | post <bag> <slot> <silver> | bags | tmog | mail | links | dep <bag> <slot> | status | clear")
+  say("/qfp sv | env | api | rep | arm [maxSilver] | post <bag> <slot> <silver> | bags | tmog | mail | links | dep <bag> <slot> | status | clear")
 end
 
-SLASH_FLIPPROBE1 = "/fp"
-SlashCmdList.FLIPPROBE = function(msg)
+SLASH_QUICKFLIPSPROBE1 = "/qfp"
+SlashCmdList.QUICKFLIPSPROBE = function(msg)
   local name, a, b, c = strsplit(" ", strtrim(msg or ""))
   local fn = cmd[(name or ""):lower()] or cmd.help
   safe("cmd:" .. tostring(name), fn, a, b, c)
@@ -505,8 +505,8 @@ end
 
 function P.ADDON_LOADED(name)
   if name ~= ADDON then return end
-  FlipProbeDB = FlipProbeDB or {}
-  db = FlipProbeDB
+  QuickFlipsProbeDB = QuickFlipsProbeDB or {}
+  db = QuickFlipsProbeDB
   db.log = db.log or {}
   db.results = db.results or {}
   db.boots = (db.boots or 0) + 1
@@ -515,7 +515,7 @@ function P.ADDON_LOADED(name)
     for i = 1, 1024 do db.filler[i] = string.rep("x", 1024) end -- ~1 MB, checks large files reload
   end
   log("P1:boot", { boots = db.boots, filler = #db.filler, build = select(2, GetBuildInfo()) })
-  say(("P1 boot #%d, filler %d rows. /fp help"):format(db.boots, #db.filler))
+  say(("P1 boot #%d, filler %d rows. /qfp help"):format(db.boots, #db.filler))
   for _, e in ipairs({ "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED",
     "ITEM_SEARCH_RESULTS_UPDATED", "AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_HOUSE_PURCHASE_COMPLETED",
     "AUCTION_HOUSE_SHOW_ERROR", "UI_ERROR_MESSAGE", "ADDON_ACTION_FORBIDDEN", "ADDON_ACTION_BLOCKED",

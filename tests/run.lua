@@ -1,8 +1,8 @@
--- FlipForever test runner (Lua 5.1): lua5.1 tests/run.lua
--- Loads the pure files the way WoW does (chunk("FlipForever", ns)) inside a strict sandbox,
+-- QuickFlips test runner (Lua 5.1): lua5.1 tests/run.lua
+-- Loads the pure files the way WoW does (chunk("QuickFlips", ns)) inside a strict sandbox,
 -- checks they touch nothing WoW-specific, then runs the test files. Exit code 1 on any failure.
 local root = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\]run%.lua$") or "."
-local ADDON = root .. "/FlipForever/"
+local ADDON = root .. "/QuickFlips/"
 local PURE = { "Core.lua", "Ledger.lua" }
 local TESTS = { "core_test.lua", "ledger_test.lua" }
 local BANNED = {
@@ -53,7 +53,7 @@ for _, f in ipairs(PURE) do
       fail(f .. " does not compile: " .. tostring(err))
     else
       setfenv(chunk, strict(baseEnv(), f))
-      local ok, lerr = pcall(chunk, "FlipForever", ns)
+      local ok, lerr = pcall(chunk, "QuickFlips", ns)
       if not ok then fail(f .. " failed to load: " .. tostring(lerr)) end
     end
   end

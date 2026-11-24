@@ -324,16 +324,21 @@ function cmd.post(bag, slot, silver)
   say("P8 armed: click the button once")
 end
 
+-- Blizzard only answers "can this be auctioned?" while the AH window is open, so say so instead of printing nothing.
 function cmd.bags()
+  if not P.ahOpen then return say("open the auction house first, then /qfp bags") end
   local first, last = bagRange()
+  local found = 0
   for bag = first, last do
     for slot = 1, C_Container.GetContainerNumSlots(bag) do
       local loc = ItemLocation:CreateFromBagAndSlot(bag, slot)
       if loc:IsValid() and C_AuctionHouse.IsSellItemValid(loc, false) then
+        found = found + 1
         say(("bag %d slot %d: %s"):format(bag, slot, C_Item.GetItemLink(loc) or "?"))
       end
     end
   end
+  say(found > 0 and (found .. " postable items listed above") or "no postable items in your bags (soulbound items can't be auctioned)")
 end
 
 local function tmog(link)

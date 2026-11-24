@@ -7,7 +7,7 @@ QuickFlipsProbe is a throwaway addon. For each check it prints a short line to c
 2. On the character screen, open **AddOns**:
    - tick **QuickFlipsProbe**;
    - **untick Auctionator** and any other auction-house addon for this session, because their own searches would mix into the results;
-   - ignore QuickFlips (it's still an empty folder).
+   - ignore QuickFlips if it is listed (it does nothing yet).
 3. Log in. Chat should say `QuickFlipsProbe P1 boot #1`.
 4. Type `/console scriptErrors 1` once, so Lua errors pop up.
 

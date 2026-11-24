@@ -460,3 +460,13 @@ T("boundaries from verification", function()
   eq(C.deal(100, { market = 10000, cut = 0, deposit = 101, str = 0.4, copperOK = true }).net, 9747, "deposit*posts rounds half up")
   eq(C.keyFromLink("item:1::::::::::::5000000"), "1", "bonus count capped at fields present")
 end)
+
+T("keyFromLink on real Forever links (probe 2026-11-24)", function()
+  local C = ns.Core
+  -- same item and suffix, different modifier / context fields: one key
+  eq(C.keyFromLink("|cnIQ2:|Hitem:10129::::::::1:1491::1:1:12755:1:28:5252:::::|h[Revenant Gauntlets of the Knight]|h|r"), "10129:b12755")
+  eq(C.keyFromLink("|cnIQ2:|Hitem:10129::::::::1:1491::11:1:12755::::::|h[Revenant Gauntlets of the Knight]|h|r"), "10129:b12755")
+  eq(C.keyFromLink("|cnIQ2:|Hitem:10129::::::::1:1491:::1:12755::::::|h[Revenant Gauntlets of the Knight]|h|r"), "10129:b12755")
+  -- a different suffix bonus is a different key
+  eq(C.keyFromLink("|cnIQ2:|Hitem:10128::::::::1:1491:::1:12754::::::|h[Revenant Chestplate of the Defender]|h|r"), "10128:b12754")
+end)

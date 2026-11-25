@@ -111,7 +111,11 @@ function L.parseSubject(subject, fmts)
   for _, kind in ipairs({ "sold", "expired", "won", "removed" }) do
     if fmts[kind] then
       local name = subject:match(L.subjectPattern(fmts[kind]))
-      if name then return kind, name end
+      if name then
+        local base, n = name:match("^(.-) %((%d+)%)$") -- stacks read "Iron Ore (35)" (AUCTION_MAIL_ITEM_STACK)
+        if base then return kind, base, tonumber(n) end
+        return kind, name, 1
+      end
     end
   end
 end

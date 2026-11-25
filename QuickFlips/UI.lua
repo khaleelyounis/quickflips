@@ -6,12 +6,23 @@ local TPL = "BasicFrameTemplateWithInset" -- present on Forever (Blizzard_UIPane
 local STATUS = { closed = "AH closed", busy = "busy, press again", none = "no saved searches yet", query = "searching...",
   opening = "loading listing...", target = "listing ready", nolisting = "no buyable listing",
   gone = "price went up, no longer a deal" }
+local GREEN, RED, GREY, GOLD, PURPLE = "|cff1eff00", "|cffff4a3a", "|cff808080", "|cffffd100", "|cffd9a8ff"
+local MONEY = 82 -- a money column: "999g 99s 99c" in a small font, coin offsets included
 
-local panel, toggle, editor, confirm, buy, scanBtn, editBtn, delBtn
-local houseText, countdown, statusText, hint, searchList, dealList
-local selected, editing, pending, ticker
+local panel, toggle, editor, confirm, buy, scanBtn, editBtn, delBtn, nextBtn
+local houseText, countdown, statusText, hint, searchList, dealList, dealTitle
+local pages, tabs = {}, {}
+local shown = "snipe"
+local selected, editing, pending, ticker, docked, floating
 
+-- Builders ------------------------------------------------------------------
 local function money(c) return GetMoneyString(c, true) end
+-- Table cells and totals: 100g or more shows whole gold, so "12,345g 67s 89c" fits its column. Buy shows it all.
+local function cash(c) return money(c >= 1000000 and c - c % 10000 or c) end
+-- GetMoneyString takes no negatives: the sign goes before the coins, green for 0 or more, red below 0.
+local function signed(c) return (c < 0 and RED .. "-" or GREEN .. "+") .. cash(math.abs(c)) .. "|r" end
+local function plural(n, word) return n .. " " .. word .. (n == 1 and "" or "s") end
+local function badge(text, color) return " " .. color .. text .. "|r" end
 
 local function label(parent, text, font)
   local fs = parent:CreateFontString(nil, "OVERLAY", font or "GameFontNormal")
@@ -19,86 +30,195 @@ local function label(parent, text, font)
   return fs
 end
 
-local function button(parent, text, w, onClick)
+-- One line that ends in "..." when the text is longer than its width (set here, or by two anchors).
+local function line(parent, font, w, justify)
+  local fs = label(parent, "", font)
+  if w then fs:SetWidth(w) end
+  fs:SetJustifyH(justify or "LEFT")
+  fs:SetWordWrap(false)
+  return fs
+end
+
+local function button(parent, text, w, onClick, h)
   local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-  b:SetSize(w, 22)
+  b:SetSize(w, h or 22)
   b:SetText(text)
   b:SetScript("OnClick", onClick)
   return b
 end
 
--- A fixed pool of row buttons over items(), scrolled with the mouse wheel.
-local function makeList(parent, n, h, items, fill, onClick)
-  local list = CreateFrame("Frame", nil, parent)
-  list:SetHeight(n * h)
-  list.rows, list.offset = {}, 0
-  for i = 1, n do
-    local r = CreateFrame("Button", nil, list)
-    r:SetHeight(h)
-    r:SetPoint("TOPLEFT", 0, -(i - 1) * h)
-    r:SetPoint("TOPRIGHT", 0, -(i - 1) * h)
-    r:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-    r.text = label(r, "")
-    r.text:SetPoint("TOPLEFT", 4, -3)
-    r.text:SetPoint("TOPRIGHT", -4, -3)
-    r.sub = label(r, "", "GameFontHighlightSmall")
-    r.sub:SetPoint("BOTTOMLEFT", 4, 3)
-    r.sub:SetPoint("BOTTOMRIGHT", -4, 3)
-    for _, fs in ipairs({ r.text, r.sub }) do
-      fs:SetJustifyH("LEFT")
-      fs:SetWordWrap(false)
-    end
-    r:SetScript("OnClick", function(self) onClick(self.item, self.index) end)
-    list.rows[i] = r
+-- The selected button keeps its highlight; the others are dimmed.
+local function pick(buttons, key)
+  for k, b in pairs(buttons) do
+    if k == key then b:LockHighlight() else b:UnlockHighlight() end
+    b:SetAlpha(k == key and 1 or 0.7)
   end
-  function list.refresh()
-    local all = items()
-    list.offset = math.max(0, math.min(list.offset, #all - n))
-    for i, r in ipairs(list.rows) do
-      local k = list.offset + i
+end
+
+-- An inset box with a darker well, like the lists and cards in the mockups.
+local function inset(parent)
+  local box = CreateFrame("Frame", nil, parent, "InsetFrameTemplate")
+  local well = box:CreateTexture(nil, "ARTWORK", nil, -8)
+  well:SetPoint("TOPLEFT", 2, -2)
+  well:SetPoint("BOTTOMRIGHT", -2, 2)
+  well:SetColorTexture(0, 0, 0, 0.35)
+  return box
+end
+
+-- Item cell: the icon with a border in the quality colour, then the name in that colour (white without one).
+local function setItem(r, name, q, icon, suffix)
+  local c = q and ITEM_QUALITY_COLORS[q]
+  r.name:SetText((c and c.hex or "|cffffffff") .. name .. "|r" .. (suffix or ""))
+  r.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark") -- no link or not cached yet
+  r.border:SetVertexColor(c and c.r or 1, c and c.g or 1, c and c.b or 1)
+end
+
+-- An inset table over t.items(): a header strip of gold column labels (when the columns have labels), then a
+-- fixed pool of t.rows row buttons, t.h high, scrolled with the mouse wheel. Column 1 is the item cell (an icon
+-- of t.icon px, the name); the others are right-aligned cells { label, width }, packed from the right edge.
+-- t.two: two-line rows, the name and r.tags on top, the grey r.meta line and the cells below.
+local function makeTable(parent, t)
+  local box = inset(parent)
+  local head = t.cols[1][1] and 20 or 3
+  box:SetHeight(head + t.rows * t.h + 3)
+  box.rows, box.offset = {}, 0
+  local x, right = {}, 4 -- each cell's right edge, from the row's right edge
+  for k = #t.cols, 2, -1 do
+    x[k], right = right, right + t.cols[k][2] + 4
+  end
+  if head > 3 then
+    local strip = box:CreateTexture(nil, "ARTWORK")
+    strip:SetPoint("TOPLEFT", 3, -3)
+    strip:SetPoint("TOPRIGHT", -3, -3)
+    strip:SetHeight(head - 3)
+    strip:SetColorTexture(0, 0, 0, 0.5)
+    for k, c in ipairs(t.cols) do
+      local fs = label(box, c[1], "GameFontNormalSmall")
+      if k == 1 then fs:SetPoint("TOPLEFT", 8, -7) else fs:SetPoint("TOPRIGHT", -3 - x[k], -7) end
+    end
+  end
+  local left, dy = t.icon and t.icon + 8 or 4, t.two and math.floor(t.h / 4) or 0
+  for i = 1, t.rows do
+    local r = CreateFrame("Button", nil, box)
+    r:SetPoint("TOPLEFT", 3, -head - (i - 1) * t.h)
+    r:SetPoint("TOPRIGHT", -3, -head - (i - 1) * t.h)
+    r:SetHeight(t.h)
+    r:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+    if i % 2 == 0 then
+      local stripe = r:CreateTexture(nil, "BACKGROUND")
+      stripe:SetAllPoints()
+      stripe:SetColorTexture(1, 1, 1, 0.035)
+    end
+    if t.icon then
+      r.icon = r:CreateTexture(nil, "ARTWORK")
+      r.icon:SetSize(t.icon, t.icon)
+      r.icon:SetPoint("LEFT", 4, 0)
+      r.border = r:CreateTexture(nil, "OVERLAY")
+      r.border:SetTexture("Interface\\Common\\WhiteIconFrame")
+      r.border:SetAllPoints(r.icon)
+    end
+    r.name = line(r, "GameFontHighlight")
+    r.name:SetPoint("LEFT", left, dy)
+    if t.two then
+      r.tags = label(r, "", "GameFontHighlightSmall")
+      r.tags:SetPoint("RIGHT", -4, dy)
+      r.name:SetPoint("RIGHT", r.tags, "LEFT", -6, 0)
+      r.meta = line(r, "GameFontDisableSmall")
+      r.meta:SetPoint("LEFT", left, -dy)
+      r.meta:SetPoint("RIGHT", -right, -dy)
+    else
+      r.name:SetPoint("RIGHT", -right, 0)
+    end
+    r.cells = {}
+    for k = 2, #t.cols do
+      r.cells[k] = line(r, "GameFontHighlightSmall", t.cols[k][2], "RIGHT")
+      r.cells[k]:SetPoint("RIGHT", -x[k], -dy)
+    end
+    if t.click then r:SetScript("OnClick", function(self) t.click(self.item, self.index) end) end
+    if t.tip then
+      r:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        if t.tip(self.item) then GameTooltip:Show() else GameTooltip:Hide() end
+      end)
+      r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+    box.rows[i] = r
+  end
+  if t.empty then
+    box.empty = label(box, t.empty, "GameFontDisableSmall")
+    box.empty:SetPoint("CENTER", 0, -head / 2)
+  end
+  function box.refresh()
+    local all = t.items()
+    box.offset = math.max(0, math.min(box.offset, #all - t.rows))
+    for i, r in ipairs(box.rows) do
+      local k = box.offset + i
       r.item, r.index = all[k], k
       if all[k] then
-        fill(r, all[k], k)
+        t.fill(r, all[k], k)
         r:Show()
       else
         r:Hide()
       end
+      if t.tip and GameTooltip:IsOwned(r) then r:GetScript(all[k] and "OnEnter" or "OnLeave")(r) end -- the row's new item
     end
+    if box.empty then box.empty:SetShown(#all == 0) end
   end
-  list:EnableMouseWheel(true)
-  list:SetScript("OnMouseWheel", function(_, delta)
-    list.offset = list.offset - delta
-    list.refresh()
+  box:EnableMouseWheel(true)
+  box:SetScript("OnMouseWheel", function(_, delta)
+    box.offset = box.offset - delta
+    box.refresh()
   end)
-  return list
+  return box
 end
 
+-- Snipe tab --------------------------------------------------------------------
 local function fillSearch(r, s, i)
-  r.text:SetText(s.name .. (s.rotate and "" or " |cff808080(off)|r"))
+  local st = QF.snipe
+  r.name:SetText(s.name)
+  r.meta:SetText(not s.rotate and "off" or s == st.current and plural(#st.deals, "deal") or "")
   if i == selected then r:LockHighlight() else r:UnlockHighlight() end
 end
 
 local function fillDeal(r, d)
-  local c = d.quality and ITEM_QUALITY_COLORS[d.quality]
-  r.text:SetText((c and c.hex or "|cffffffff") .. d.name .. "|r"
-    .. (d.isNew and "  |cff40ff40NEW|r" or "")
-    .. (d.deal.vendorFlip and "  |cffffff00VENDOR|r" or "")
-    .. (d.uncollected and "  |cffff80ffUNCOLLECTED|r" or ""))
-  local profit = math.max(d.deal.profit or 0, d.deal.vendorProfit or 0)
-  local marketROI = d.market and d.deal.roi and d.deal.profit >= (d.deal.vendorProfit or 0) -- ROI of the profit shown
-  r.sub:SetText(money(d.row.min)
-    .. (d.market and ("   mkt " .. money(d.market) .. " (" .. (d.source or "?") .. ")") or "")
-    .. "   +" .. money(profit)
-    .. (marketROI and ("   %d%%"):format(d.deal.roi * 100) or "")) -- vendor flips show no ROI
+  local k, deal = d.row.itemKey, d.deal
+  setItem(r, d.name, d.quality, C_Item.GetItemIconByID(k.itemID))
+  r.tags:SetText((d.isNew and badge("NEW", GOLD) or "") .. (deal.vendorFlip and badge("VENDOR", GREEN) or "")
+    .. (d.uncollected and badge("UNCOLLECTED", PURPLE) or ""))
+  r.meta:SetText((k.itemLevel or 0) > 0 and ("ilvl " .. k.itemLevel) or "")
+  local profit = math.max(deal.profit, deal.vendorProfit or deal.profit)
+  local roi = d.market and deal.profit == profit and deal.roi -- the ROI of the profit shown; vendor flips show none
+  r.cells[2]:SetText(cash(d.row.min))
+  r.cells[3]:SetText(d.market and (cash(d.market) .. " " .. GREY .. (d.source or "?") .. "|r") or GREY .. "-|r")
+  r.cells[4]:SetText(signed(profit))
+  r.cells[5]:SetText(roi and ((roi < 0 and RED or GREEN) .. ("%d%%"):format(roi * 100) .. "|r") or "")
+  if QF.snipe.opened == d then r:LockHighlight() else r:UnlockHighlight() end
+end
+
+local function dealTip(d)
+  local k = d.row.itemKey
+  GameTooltip:SetItemKey(k.itemID, k.itemLevel or 0, k.itemSuffix or 0)
+  return true
 end
 
 -- AuctionHouseFrame loads on demand, so it may not exist yet during the first AUCTION_HOUSE_SHOW.
-local docked
 local function dock()
-  if docked or not AuctionHouseFrame then return end
-  docked = true
+  if docked or not QF.ahOpen or not AuctionHouseFrame then return end
+  docked, floating = true, false
+  panel:ClearAllPoints()
   panel:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 4, 0)
   toggle:SetPoint("BOTTOMRIGHT", AuctionHouseFrame, "TOPRIGHT", 0, 2)
+  tabs.snipe:Enable()
+  tabs.snipe.tooltipText = nil
+end
+
+-- Away from the AH the panel is a centered window, dragged by its title, with Snipe greyed out.
+local function float()
+  docked, floating = false, true
+  panel:ClearAllPoints()
+  panel:SetPoint("CENTER")
+  tabs.snipe:Disable()
+  tabs.snipe.tooltipText = "Open the auction house" -- UIPanelButtonMixin:OnEnter shows it
 end
 
 -- Header, Buy state and key hint; runs every second while the panel is shown.
@@ -108,46 +228,59 @@ local function tick()
   local sc = QF.scanState()
   local left = sc.nextIn or 0
   countdown:SetText(sc.running and "Scanning..." or left > 0 and ("Next scan in %d:%02d"):format(math.floor(left / 60), left % 60) or "Scan ready")
-  scanBtn:SetEnabled(not sc.running and left <= 0)
+  scanBtn:SetEnabled(QF.ahOpen and not sc.running and left <= 0)
   local key = GetBindingKey("QUICKFLIPS_NEXT")
-  hint:SetText(key and ("Next search key: " .. key) or "Set a key in Key Bindings > QuickFlips")
+  nextBtn:SetText(key and ("Next search (" .. key .. ")") or "Next search")
+  nextBtn:FitToText()
+  hint:SetText(key and "" or "Set a key in Key Bindings > QuickFlips")
   local t = QF.snipe.target
   local fresh = t and GetTime() - t.t <= 120
   buy:SetEnabled((fresh and not pending and QF.ahOpen and GetMoney() >= t.buyout) and true or false)
   buy:SetText(pending and "Buying..." or fresh and ("Buy " .. t.name .. " for " .. money(t.buyout)) or "Buy")
+  if QF.ui.onTick then QF.ui.onTick() end
 end
 
 local function refresh()
   if not panel then return end
   searchList.refresh()
   dealList.refresh()
-  local st = QF.snipe
-  statusText:SetText((st.current and st.current.name or "No search yet") .. " · " .. (STATUS[st.status] or (#st.deals .. " deals")))
+  local st, n = QF.snipe, 0
+  for _, s in ipairs(QF.db.searches) do
+    if s.rotate then n = n + 1 end
+  end
+  dealTitle:SetText(st.current and ('Deals in "' .. st.current.name .. '"') or "Deals")
+  statusText:SetText((st.current and (GREY .. "Search " .. st.i .. " of " .. n .. ":|r " .. st.current.name) or "No search yet")
+    .. GREY .. " · " .. (STATUS[st.status] or plural(#st.deals, "deal")) .. "|r")
   editBtn:SetEnabled(selected ~= nil)
-  delBtn:SetEnabled(selected ~= nil)
   tick()
 end
 QF.onDeals[#QF.onDeals + 1] = refresh
 QF.onTarget[#QF.onTarget + 1] = refresh
 
 -- Search editor ------------------------------------------------------------
-local FIELDS = { -- key, label, x, y, width
-  { "name", "Name", 110, -34, 240 },
-  { "text", "Search text", 110, -60, 240 },
-  { "minLevel", "Min level", 110, -86, 40 },
-  { "maxLevel", "Max level", 290, -86, 40 },
-  { "ilvlMin", "Min item lvl", 110, -112, 40 },
-  { "ilvlMax", "Max item lvl", 290, -112, 40 },
-  { "maxPct", "Max % market", 110, -138, 40 },
-  { "minProfit", "Min profit (g)", 290, -138, 60 },
-  { "suffixes", "Suffixes", 110, -164, 240 },
+local FIELDS = { -- key, name (for errors), x, y, width; Tab order is this order: top to bottom, left to right
+  { "name", "Name", 21, -48, 396 },
+  { "text", "Search text", 121, -102, 296 },
+  { "minLevel", "Min level", 121, -128, 40 }, { "maxLevel", "Max level", 191, -128, 40 },
+  { "maxPct", "Max % market", 121, -262, 40 }, { "minProfit", "Min profit (g)", 311, -262, 60 },
+  { "ilvlMin", "Min item lvl", 121, -288, 40 }, { "ilvlMax", "Max item lvl", 191, -288, 40 },
+  { "suffixes", "Suffixes", 121, -314, 296 },
 }
+local LABELS = { -- text, x, y, font: each sits left of its input
+  { "Name", 16, -34, "GameFontNormalSmall" },
+  { "Search text", 20, -106 }, { "Required level", 20, -132 }, { "to", 168, -132 },
+  { "Max % market", 20, -266 }, { "Min profit (g)", 210, -266 },
+  { "Item level", 20, -292 }, { "to", 168, -292 },
+  { "Suffixes", 20, -318 },
+  { "Separate suffixes with commas, e.g. of the Monkey, of the Bear", 20, -338, "GameFontDisableSmall" },
+}
+local Q = ITEM_QUALITY_COLORS
 local CHECKS = { -- key, label, x, y
-  { "q2", "Uncommon", 14, -218 }, { "q3", "Rare", 124, -218 }, { "q4", "Epic", 234, -218 },
-  { "c" .. Enum.ItemClass.Armor, "Armor", 14, -260 }, { "c" .. Enum.ItemClass.Weapon, "Weapon", 104, -260 },
-  { "c" .. Enum.ItemClass.Recipe, "Recipe", 194, -260 }, { "c" .. Enum.ItemClass.Miscellaneous, "Misc", 284, -260 },
-  { "uncollected", "Uncollected only", 14, -302 }, { "vendor", "Flag vendor flips", 184, -302 },
-  { "sound", "Sound", 14, -326 }, { "rotate", "Include in rotation", 184, -326 },
+  { "q2", Q[2].hex .. "Uncommon|r", 16, -148 }, { "q3", Q[3].hex .. "Rare|r", 116, -148 }, { "q4", Q[4].hex .. "Epic|r", 196, -148 },
+  { "c" .. Enum.ItemClass.Armor, "Armor", 16, -172 }, { "c" .. Enum.ItemClass.Weapon, "Weapon", 106, -172 },
+  { "c" .. Enum.ItemClass.Recipe, "Recipe", 196, -172 }, { "c" .. Enum.ItemClass.Miscellaneous, "Misc", 286, -172 },
+  { "uncollected", "Uncollected only", 16, -196 }, { "vendor", "Flag vendor flips", 16, -352 },
+  { "sound", "Play sound on a NEW deal", 16, -392 }, { "rotate", "Include in the Next rotation", 216, -392 },
 }
 local QUALITIES = { 2, 3, 4 }
 local CLASSES = { Enum.ItemClass.Armor, Enum.ItemClass.Weapon, Enum.ItemClass.Recipe, Enum.ItemClass.Miscellaneous }
@@ -160,7 +293,9 @@ local function openEditor(i)
   local s = i and QF.db.searches[i] or { name = "", text = "", classes = {}, qualities = { 2, 3, 4 }, minLevel = 0,
     maxLevel = 0, ilvlMin = 0, ilvlMax = 0, maxPct = o.defaultMaxPct, minProfit = o.defaultMinProfit, suffixes = {},
     uncollected = false, vendor = true, sound = true, rotate = true }
-  editing = i and s -- the table, not the index: Delete stays clickable while the editor is open
+  editing = i and s -- the table, not the index: the list may change while the editor is open
+  editor.title:SetText(i and "Edit saved search" or "New saved search")
+  delBtn:SetShown(i ~= nil)
   local inp, chk = editor.inputs, editor.checks
   for _, f in ipairs(FIELDS) do inp[f[1]]:SetText(tostring(s[f[1]])) end -- the next three overwrite
   inp.maxPct:SetText(("%g"):format(s.maxPct * 100))
@@ -214,19 +349,42 @@ local function saveEditor()
     if chk["c" .. c]:GetChecked() then s.classes[#s.classes + 1] = c end
   end
   for _, k in ipairs(FLAGS) do s[k] = chk[k]:GetChecked() and true or false end
-  at = at or #searches + 1 -- new, or the search being edited was deleted meanwhile
+  at = at or #searches + 1 -- a new search goes last
   searches[at] = s
   selected = at
   editor:Hide()
   refresh()
 end
 
+-- A dialog over the Snipe page: clicks and the mouse wheel stop here instead of reaching the lists below.
+local function dialog(w, h, strata)
+  local f = CreateFrame("Frame", nil, pages.snipe, TPL)
+  f:SetFrameStrata(strata)
+  f:SetSize(w, h)
+  f:SetPoint("CENTER")
+  f:EnableMouse(true)
+  f:EnableMouseWheel(true)
+  f:SetScript("OnMouseWheel", function() end)
+  return f
+end
+
+-- A titled inset section of the editor, with a grey note beside the title.
+local function section(title, note, y, h)
+  local box = inset(editor)
+  box:SetPoint("TOPLEFT", 10, y)
+  box:SetPoint("TOPRIGHT", -10, y)
+  box:SetHeight(h)
+  local t = label(box, title)
+  t:SetPoint("TOPLEFT", 8, -7)
+  label(box, note, "GameFontDisableSmall"):SetPoint("LEFT", t, "RIGHT", 8, 0)
+end
+
 local function createEditor()
-  editor = CreateFrame("Frame", nil, panel, TPL)
-  editor:SetFrameStrata("HIGH")
-  editor:SetPoint("TOPLEFT", 176, -26)
-  editor:SetPoint("BOTTOMRIGHT", -4, 40)
-  label(editor, "Saved search", "GameFontHighlight"):SetPoint("TOP", 0, -5)
+  editor = dialog(440, 480, "HIGH")
+  editor.title = label(editor, "")
+  editor.title:SetPoint("TOP", 0, -5)
+  section("Auction House filters", "sent with the search", -74, 152)
+  section("QuickFlips filters", "checked on each result", -234, 146)
   editor.inputs, editor.checks = {}, {}
   for i, f in ipairs(FIELDS) do
     local eb = CreateFrame("EditBox", nil, editor, "InputBoxTemplate")
@@ -236,13 +394,11 @@ local function createEditor()
     end)
     eb:SetSize(f[5], 20)
     eb:SetPoint("TOPLEFT", f[3], f[4])
-    label(editor, f[2], "GameFontNormalSmall"):SetPoint("RIGHT", eb, "LEFT", -10, 0)
     editor.inputs[f[1]] = eb
   end
-  label(editor, "Separate suffixes with commas, e.g. of the Monkey, of the Bear", "GameFontDisableSmall"):SetPoint("TOPLEFT", 14, -188)
-  label(editor, "Quality", "GameFontNormalSmall"):SetPoint("TOPLEFT", 14, -206)
-  label(editor, "Class (none = all)", "GameFontNormalSmall"):SetPoint("TOPLEFT", 14, -248)
-  label(editor, "Options", "GameFontNormalSmall"):SetPoint("TOPLEFT", 14, -290)
+  local body = CreateFrame("Frame", nil, editor) -- one level up, so the labels draw over the section insets
+  body:SetAllPoints()
+  for _, l in ipairs(LABELS) do label(body, l[1], l[4] or "GameFontHighlightSmall"):SetPoint("TOPLEFT", l[2], l[3]) end
   for _, c in ipairs(CHECKS) do
     local cb = CreateFrame("CheckButton", nil, editor, "UICheckButtonTemplate")
     cb:SetSize(24, 24)
@@ -251,24 +407,32 @@ local function createEditor()
     editor.checks[c[1]] = cb
   end
   editor.err = label(editor, "", "GameFontRedSmall")
-  editor.err:SetPoint("BOTTOMLEFT", 14, 44)
-  button(editor, "Cancel", 90, function() editor:Hide() end):SetPoint("BOTTOMRIGHT", -12, 12)
-  button(editor, "Save", 90, saveEditor):SetPoint("BOTTOMRIGHT", -108, 12)
+  editor.err:SetPoint("BOTTOMLEFT", 16, 42)
+  delBtn = button(editor, "Delete", 90, function()
+    confirm.target = editing
+    confirm.text:SetText("Delete \"" .. editing.name .. "\"?")
+    confirm:Show()
+  end)
+  delBtn:SetPoint("BOTTOMLEFT", 12, 12)
+  local save = button(editor, "Save", 90, saveEditor)
+  save:SetPoint("BOTTOMRIGHT", -12, 12)
+  button(editor, "Cancel", 90, function() editor:Hide() end):SetPoint("RIGHT", save, "LEFT", -6, 0)
   editor:Hide()
 end
 
 local function createConfirm()
-  confirm = CreateFrame("Frame", nil, panel, TPL)
-  confirm:SetFrameStrata("DIALOG")
-  confirm:SetSize(300, 110)
-  confirm:SetPoint("CENTER")
-  label(confirm, "Delete search", "GameFontHighlight"):SetPoint("TOP", 0, -5)
-  confirm.text = label(confirm, "", "GameFontHighlight")
+  confirm = dialog(300, 110, "DIALOG")
+  label(confirm, "Delete search"):SetPoint("TOP", 0, -5)
+  confirm.text = line(confirm, "GameFontHighlight", 270, "CENTER")
   confirm.text:SetPoint("TOP", 0, -40)
   button(confirm, "Delete", 100, function()
-    table.remove(QF.db.searches, confirm.index)
+    local list = QF.db.searches
+    for i = #list, 1, -1 do
+      if list[i] == confirm.target then table.remove(list, i) end
+    end
     selected = nil
     confirm:Hide()
+    editor:Hide()
     refresh()
   end):SetPoint("BOTTOMLEFT", 30, 14)
   button(confirm, "Cancel", 100, function() confirm:Hide() end):SetPoint("BOTTOMRIGHT", -30, 14)
@@ -276,13 +440,17 @@ local function createConfirm()
 end
 
 -- Buy (rule 1): OnClick holds only the restricted call; all bookkeeping lives in PostClick.
-local function createBuy()
-  buy = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+local function createBuy(p)
+  buy = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
   buy:RegisterForClicks("LeftButtonUp")
-  buy:SetSize(300, 22)
-  buy:SetPoint("BOTTOMRIGHT", -10, 12)
+  buy:SetHeight(28)
+  buy:SetPoint("BOTTOMLEFT", 10, 10)
+  buy:SetPoint("BOTTOMRIGHT", -10, 10)
+  buy:SetNormalFontObject("GameFontNormalLarge")
+  buy:SetHighlightFontObject("GameFontHighlightLarge")
+  buy:SetDisabledFontObject("GameFontDisableLarge")
   buy:SetText("Buy")
-  buy:GetFontString():SetWidth(284) -- long item names end in "..." instead of spilling out
+  buy:GetFontString():SetWidth(510) -- long item names end in "..." instead of spilling out
   buy:GetFontString():SetWordWrap(false)
   buy:SetScript("OnClick", function() local t = QF.snipe.target; if t then C_AuctionHouse.PlaceBid(t.auctionID, t.buyout) end end)
   buy:SetScript("PostClick", function(self)
@@ -301,56 +469,75 @@ local function createBuy()
   end)
 end
 
+local function createSnipe(p)
+  label(p, "Saved searches"):SetPoint("TOPLEFT", 14, -60)
+  searchList = makeTable(p, { cols = { {} }, rows = 13, h = 26, two = true, fill = fillSearch,
+    items = function() return QF.db.searches end, click = function(_, i) selected = i; refresh() end,
+    tip = function(s) GameTooltip:SetText(s.name); return true end }) -- long names end in "..."
+  searchList:SetPoint("TOPLEFT", 10, -76)
+  searchList:SetWidth(140)
+  local newBtn = button(p, "New", 68, function() openEditor(nil) end)
+  newBtn:SetPoint("TOPLEFT", searchList, "BOTTOMLEFT", 0, -4)
+  editBtn = button(p, "Edit", 68, function() if selected then openEditor(selected) end end)
+  editBtn:SetPoint("TOPRIGHT", searchList, "BOTTOMRIGHT", 0, -4)
+
+  dealTitle = line(p, "GameFontNormal", 390)
+  dealTitle:SetPoint("TOPLEFT", 160, -60)
+  dealList = makeTable(p, { cols = { { "Item" }, { "Price", MONEY }, { "Market", MONEY + 8 }, { "Profit", MONEY + 6 },
+    { "ROI", 40 } }, rows = 11, h = 30, icon = 20, two = true, fill = fillDeal, tip = dealTip,
+    items = function() return QF.snipe.deals end, click = function(d) QF.openDeal(d) end,
+    empty = "No deals yet: press your Next key or click Next search" })
+  dealList:SetPoint("TOPLEFT", 156, -76)
+  dealList:SetPoint("TOPRIGHT", -10, -76)
+
+  statusText = line(p, "GameFontHighlight", 360)
+  statusText:SetPoint("BOTTOMLEFT", 14, 58)
+  hint = label(p, "", "GameFontDisableSmall")
+  hint:SetPoint("BOTTOMLEFT", 14, 45)
+  nextBtn = button(p, "Next search", 150, QuickFlips_Next)
+  nextBtn:SetPoint("BOTTOMRIGHT", -10, 46)
+  createBuy(p)
+end
+
+local function showTab(name)
+  shown = name
+  for k, page in pairs(pages) do page:SetShown(k == name) end
+  pick(tabs, name)
+end
+
 local function create()
   panel = CreateFrame("Frame", nil, UIParent, TPL)
   QF.panel = panel
   panel:SetSize(560, 520)
   panel:SetClampedToScreen(true) -- at UI scale 1 the AH plus this panel is wider than a 16:9 screen
-  label(panel, "QuickFlips", "GameFontHighlight"):SetPoint("TOP", 0, -5)
+  panel:SetClampRectInsets(0, 0, 0, -24) -- the tabs under the bottom edge stay on screen too
+  panel:EnableMouse(true)
+  panel:SetMovable(true)
+  panel:RegisterForDrag("LeftButton")
+  panel:SetScript("OnDragStart", function(self) if floating then self:StartMoving() end end)
+  panel:SetScript("OnDragStop", panel.StopMovingOrSizing)
+  label(panel, "QuickFlips"):SetPoint("TOP", 0, -5)
 
-  houseText = label(panel, "")
-  houseText:SetPoint("TOPLEFT", 14, -34)
+  houseText = label(panel, "", "GameFontHighlightSmall")
+  houseText:SetPoint("TOPLEFT", 14, -36)
   scanBtn = button(panel, "Scan", 80, function() QF.startScan() end)
-  scanBtn:SetPoint("TOPRIGHT", -12, -29)
+  scanBtn:SetPoint("TOPRIGHT", -10, -29)
   countdown = label(panel, "", "GameFontHighlightSmall")
   countdown:SetPoint("RIGHT", scanBtn, "LEFT", -8, 0)
 
-  label(panel, "Saved searches"):SetPoint("TOPLEFT", 14, -62)
-  searchList = makeList(panel, 18, 18, function() return QF.db.searches end, fillSearch, function(_, i)
-    selected = i
-    refresh()
-  end)
-  searchList:SetPoint("TOPLEFT", 10, -78)
-  searchList:SetWidth(164)
-  local newBtn = button(panel, "New", 52, function() openEditor(nil) end)
-  newBtn:SetPoint("TOPLEFT", 10, -408)
-  editBtn = button(panel, "Edit", 52, function() if selected then openEditor(selected) end end)
-  editBtn:SetPoint("LEFT", newBtn, "RIGHT", 4, 0)
-  delBtn = button(panel, "Delete", 52, function()
-    if not selected then return end
-    confirm.index = selected
-    confirm.text:SetText("Delete \"" .. QF.db.searches[selected].name .. "\"?")
-    confirm:Show()
-  end)
-  delBtn:SetPoint("LEFT", editBtn, "RIGHT", 4, 0)
-
-  label(panel, "Deals"):SetPoint("TOPLEFT", 186, -62)
-  dealList = makeList(panel, 11, 32, function() return QF.snipe.deals end, fillDeal, function(d) QF.openDeal(d) end)
-  dealList:SetPoint("TOPLEFT", 182, -78)
-  dealList:SetWidth(366)
-
-  statusText = label(panel, "", "GameFontHighlight")
-  statusText:SetPoint("BOTTOMLEFT", 14, 44)
-  statusText:SetWidth(300) -- stays clear of the key hint on the right
-  statusText:SetJustifyH("LEFT")
-  statusText:SetWordWrap(false)
-  hint = label(panel, "", "GameFontDisableSmall")
-  hint:SetPoint("BOTTOMRIGHT", -14, 44)
-  button(panel, "Next search", 120, QuickFlips_Next):SetPoint("BOTTOMLEFT", 10, 12)
-  button(panel, "Ledger", 90, function() QF.toggleLedger() end):SetPoint("BOTTOMLEFT", 136, 12)
-  createBuy()
+  -- our own tab buttons under the panel's bottom edge (no PanelTemplates, nothing on AuctionHouseFrame)
+  for i, t in ipairs({ { "snipe", "Snipe" }, { "ledger", "Ledger" } }) do
+    pages[t[1]] = CreateFrame("Frame", nil, panel)
+    pages[t[1]]:SetAllPoints()
+    tabs[t[1]] = button(panel, t[2], 90, function() showTab(t[1]) end, 26)
+    tabs[t[1]]:SetPoint("TOPLEFT", panel, "BOTTOMLEFT", 12 + (i - 1) * 94, 2)
+    tabs[t[1]]:SetMotionScriptsWhileDisabled(true) -- a disabled button fires no OnEnter otherwise (Snipe's tooltip)
+  end
+  createSnipe(pages.snipe)
+  if QF.ui.buildLedger then QF.ui.buildLedger(pages.ledger) end -- LedgerUI.lua
   createEditor()
   createConfirm()
+  showTab("snipe")
 
   panel:SetScript("OnShow", function()
     refresh()
@@ -363,6 +550,7 @@ local function create()
   panel:Hide() -- so the first Show runs OnShow
 
   toggle = button(UIParent, "QuickFlips", 96, function() QF.togglePanel() end)
+  toggle:Hide() -- shown while the AH is open
 
   local ev = CreateFrame("Frame")
   ev:RegisterEvent("AUCTION_HOUSE_PURCHASE_COMPLETED")
@@ -390,15 +578,31 @@ function QF.togglePanel()
   panel:SetShown(not panel:IsShown())
 end
 
+-- /qf ledger: the Ledger tab. Away from the AH the panel floats, and stays until its X is clicked.
+function QF.toggleLedger()
+  if not panel then create() end
+  if panel:IsShown() and shown == "ledger" then
+    panel:Hide()
+    return
+  end
+  if not QF.ahOpen then float() end
+  showTab("ledger")
+  panel:Show()
+end
+
 QF.onAH(function(open)
   if open then
     if not panel then create() end
+    if not panel:IsShown() then showTab("snipe") end
+    dock()
     panel:Show()
     toggle:Show()
   elseif panel then
-    panel:Hide()
     toggle:Hide()
+    if not floating then panel:Hide() end
   end
 end)
 
-QF.ui = { label = label, button = button, makeList = makeList } -- for LedgerUI.lua
+-- shared with LedgerUI.lua, which fills the Ledger tab
+QF.ui = { label = label, line = line, button = button, pick = pick, inset = inset, setItem = setItem,
+  makeTable = makeTable, money = cash, signed = signed, plural = plural, MONEY = MONEY, GREY = GREY, RED = RED }

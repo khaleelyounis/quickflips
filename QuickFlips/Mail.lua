@@ -22,18 +22,22 @@ end
 
 function QF.ledger()
   QF.fixNames()
-  local r = L.replay(L.sortEvents(QF.db.log)) -- r.flips (sell order), r.open (oldest first)
+  local events = L.sortEvents(QF.db.log)
+  local r = L.replay(events) -- r.flips (sell order), r.open (oldest first)
   local now = QF.now()
   r.s7, r.s30, r.sAll = L.summary(r.flips, now, 7), L.summary(r.flips, now, 30), L.summary(r.flips, now)
   r.hold = L.openStats(r.open, now)
   r.items = L.byItem(r.flips)
   r.csv = function() return L.csv(r.flips) end
+  r.links = {} -- name -> its newest link, for the ledger's icons, colours and tooltips
+  for _, e in ipairs(events) do r.links[e.name] = e.link or r.links[e.name] end
   return r
 end
 
 -- Subjects can read "Retrieving data" until loaded: those don't parse and are read again next update.
 local function readInbox()
   local db = QF.db
+  db.mailReadAt = QF.now() -- the ledger's "Last mail read"
   QF.fixNames()
   FMTS = FMTS or { sold = AUCTION_SOLD_MAIL_SUBJECT, expired = AUCTION_EXPIRED_MAIL_SUBJECT,
     won = AUCTION_WON_MAIL_SUBJECT, removed = AUCTION_REMOVED_MAIL_SUBJECT }

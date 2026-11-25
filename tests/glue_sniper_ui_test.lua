@@ -53,6 +53,14 @@ function M.RegisterEvent(f, e) f.__events[e] = true end
 function M.UnregisterEvent(f, e) f.__events[e] = nil end
 function M.RegisterForClicks(f, ...) f.__clicks = { ... } end
 function M.SetFocus(f) S.focus = f end
+function M.SetPoint(f, ...) f.__points = f.__points or {}; f.__points[#f.__points + 1] = { ... } end
+function M.ClearAllPoints(f) f.__points = {} end
+function M.LockHighlight(f) f.__locked = true end
+function M.SetFrameStrata(f, s) f.__strata = s end
+function M.UnlockHighlight(f) f.__locked = false end
+function M.SetTexture(f, t) f.__tex = t end
+function M.SetVertexColor(f, ...) f.__vc = { ... } end
+function M.IsOwned(f, owner) return S.tipOwner == owner end
 
 local Obj, newObj = {}
 function M.GetFontString(f) f.__fs = f.__fs or newObj("FontString", nil, f); return f.__fs end
@@ -67,7 +75,7 @@ function M.CreateTexture(f, name, layer, tpl) return newObj("Texture", name, f, 
 Obj.__index = function(o, k) -- any CamelCase method exists and is recorded
   if type(k) ~= "string" or not k:match("^%u") then return nil end
   return function(self, ...)
-    calls[#calls + 1] = { name = rawget(self, "__label") .. ":" .. k, args = { ... } }
+    calls[#calls + 1] = { name = rawget(self, "__label") .. ":" .. k, args = { ... }, self = self }
     if M[k] then return M[k](self, ...) end
   end
 end
@@ -94,8 +102,10 @@ G.Enum = {
   ItemClass = { Weapon = 2, Armor = 4, Recipe = 9, Miscellaneous = 15 },
 }
 G.SOUNDKIT = { RAID_WARNING = 8959 }
-G.ITEM_QUALITY_COLORS = { [2] = { hex = "|cff1eff00" }, [3] = { hex = "|cff0070dd" }, [4] = { hex = "|cffa335ee" } }
+G.ITEM_QUALITY_COLORS = { [2] = { hex = "|cff1eff00", r = 0.1, g = 1, b = 0 }, [3] = { hex = "|cff0070dd", r = 0, g = 0.4, b = 0.9 },
+  [4] = { hex = "|cffa335ee", r = 0.6, g = 0.2, b = 0.9 } }
 G.UIParent = newObj("Frame", "UIParent", nil, nil, "UIParent")
+G.GameTooltip = newObj("Frame", "GameTooltip", nil, nil, "GameTooltip")
 G.AuctionHouseFrame = newObj("Frame", "AuctionHouseFrame", nil, nil, "AuctionHouseFrame")
 
 local API = {
@@ -115,6 +125,7 @@ local API = {
       if it then return it.name, nil, nil, nil, nil, nil, nil, nil, nil, nil, it.vendor end
     end,
     GetItemQualityByID = function() return 2 end,
+    GetItemIconByID = function(id) return 1000 + id end,
   },
   C_TransmogCollection = { PlayerHasTransmogByItemInfo = function() return S.hasTransmog end },
   C_Timer = {
@@ -445,6 +456,15 @@ T("Buy button: OnClick makes exactly one call, PlaceBid; PostClick does the book
   eq(buy.__type, "Button", "type")
   eq(buy.__clicks and #buy.__clicks, 1, "one click type")
   eq(buy.__clicks[1], "LeftButtonUp", "LeftButtonUp")
+  for k in pairs(buy.__scripts) do -- nothing else may run in the same click, before or after OnClick
+    assert(k == "OnClick" or k == "PostClick", "Buy has a " .. k .. " script")
+  end
+  local sets = 0
+  for _, c in ipairs(calls) do
+    assert(not (c.self == buy and c.name:find(":HookScript$")), "Buy script hooked")
+    if c.self == buy and c.name:find(":SetScript$") and c.args[1] == "OnClick" then sets = sets + 1 end
+  end
+  eq(sets, 1, "OnClick set once, so nothing wraps it")
   local t = QF.snipe.target
   local refresh = QF.onTarget[1]
   refresh()
@@ -472,6 +492,11 @@ T("Buy button: OnClick makes exactly one call, PlaceBid; PostClick does the book
   eq(QF.snipe.target, nil, "PostClick clears the target")
   eq(S.timers[#S.timers].sec, 10, "10 s fallback timer")
   eq(buy.__text, "Buying...", "pending text")
+  QF.snipe.target = { auctionID = 5, buyout = 100, name = "Y", key = "1:0:0:0", t = S.time } -- armed while pending
+  refresh()
+  eq(buy.__enabled, false, "no Buy while a purchase is pending")
+  QF.snipe.target = nil
+  refresh()
 
   before = #calls
   click(buy)
@@ -486,6 +511,15 @@ T("Buy button: OnClick makes exactly one call, PlaceBid; PostClick does the book
   eq(#QF.snipe.deals, 0, "bought deal removed")
   eq(buy.__text, "Buy", "no longer pending")
 
+  -- 100g and up: Buy and the Bought line still show every copper
+  QF.snipe.target = { auctionID = 8, buyout = 1502530, name = "W", key = "1:0:0:0", t = S.time }
+  refresh()
+  eq(buy.__text, "Buy W for 1502530c", "exact Buy label")
+  click(buy)
+  buy.__scripts.PostClick(buy, "LeftButton", false)
+  fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 8)
+  assert(S.printed[#S.printed]:find("Bought W for 1502530c", 1, true), "exact bought message")
+
   -- the 10 s timeout also releases the button
   QF.snipe.target = { auctionID = 6, buyout = 500, name = "X", key = "1:0:0:0", t = S.time }
   click(buy)
@@ -493,7 +527,7 @@ T("Buy button: OnClick makes exactly one call, PlaceBid; PostClick does the book
   eq(buy.__text, "Buying...", "pending again")
   S.timers[#S.timers].fn()
   eq(buy.__text, "Buy", "timer cleared pending")
-  eq(count("C_AuctionHouse.PlaceBid"), 2, "PlaceBid only ever ran from the two clicks")
+  eq(count("C_AuctionHouse.PlaceBid"), 3, "PlaceBid only ever ran from the three clicks")
 end)
 
 T("no target when the cheapest listing left is no longer a deal", function()
@@ -578,44 +612,188 @@ T("Tab / Shift-Tab move through the editor inputs and wrap", function()
   eq(tab(inp.name, true), inp.suffixes, "shift: first wraps to last")
 end)
 
-T("delete asks with our own confirm frame", function()
-  local searchList = find(function(f) return rawget(f, "rows") end)
-  click(searchList.rows[1])
-  local del = find(function(f) return f.__text == "Delete" and f.__parent == QF.panel end)
-  click(del)
-  eq(#db.searches, 1, "not deleted before confirming")
-  local yes = find(function(f) return f.__text == "Delete" and f.__parent ~= QF.panel end)
-  eq(yes.__parent.__shown, true, "confirm shown")
-  click(yes)
-  eq(#db.searches, 0, "deleted after confirming")
-end)
+local function btn(text) return find(function(f) return f.__text == text and f.__template == "UIPanelButtonTemplate" end) end
+local function names()
+  local t = {}
+  for i, s in ipairs(db.searches) do t[i] = s.name end
+  return table.concat(t, ",")
+end
 
-T("deleting a search while the editor is open does not misdirect Save", function()
-  db.searches = { search { name = "A" }, search { name = "B" }, search { name = "C" }, search { name = "D" } }
-  local panel = QF.panel
+T("Delete is in the editor: hidden for a new search, confirmed in our own box, removes the edited one", function()
+  db.searches = { search { name = "A" }, search { name = "B" }, search { name = "C" } }
   local searchList = find(function(f) return rawget(f, "rows") end)
   local editor = find(function(f) return rawget(f, "inputs") end)
-  local editBtn = find(function(f) return f.__text == "Edit" and f.__parent == panel end)
-  local del = find(function(f) return f.__text == "Delete" and f.__parent == panel end)
-  local yes = find(function(f) return f.__text == "Delete" and f.__parent ~= panel end)
-  local save = find(function(f) return f.__text == "Save" and f.__parent == editor end)
-  local function names()
-    local t = {}
-    for i, s in ipairs(db.searches) do t[i] = s.name end
-    return table.concat(t, ",")
-  end
+  local del = find(function(f) return f.__text == "Delete" and f.__parent == editor end)
+  local yes = find(function(f) return f.__text == "Delete" and f.__parent ~= editor end)
+  assert(del and yes, "Delete in the editor and in the confirm box")
+  eq(find(function(f) return f.__text == "Delete" and f.__parent ~= editor and f.__parent ~= yes.__parent end), nil,
+    "no other Delete button (the panel's one is gone)")
+  click(btn("New"))
+  eq(del.__shown, false, "no Delete for a new search")
+  eq(editor.title.__text, "New saved search", "new title")
   searchList.refresh()
-  click(searchList.rows[3]); click(editBtn)
+  click(searchList.rows[2])
+  eq(searchList.rows[2].__locked, true, "the selected search stays highlighted")
+  eq(searchList.rows[1].__locked, false, "others not")
+  eq(btn("Edit").__enabled, true, "Edit with a selection")
+  searchList.rows[1].__scripts.OnEnter(searchList.rows[1])
+  eq(lastCall("GameTooltip:SetText").args[1], "A", "the full search name on hover")
+  click(btn("Edit"))
+  eq(del.__shown, true, "Delete when editing")
+  eq(editor.title.__text, "Edit saved search", "edit title")
+  eq(yes.__parent.__strata, "DIALOG", "confirm above the HIGH editor")
+  eq(editor.__strata, "HIGH", "editor strata")
+  click(del)
+  eq(names(), "A,B,C", "not deleted before confirming")
+  eq(yes.__parent.__shown, true, "confirm shown")
+  eq(yes.__parent.text.__text, 'Delete "B"?', "asks about the edited search")
+  click(find(function(f) return f.__text == "Cancel" and f.__parent == yes.__parent end))
+  eq(names(), "A,B,C", "cancel keeps it")
+  eq(editor.__shown, true, "editor still open")
+  click(searchList.rows[3]) -- picking another row meanwhile does not change what Delete removes
+  click(del); click(yes)
+  eq(names(), "A,C", "the edited search is deleted")
+  eq(editor.__shown, false, "editor closed")
+  eq(yes.__parent.__shown, false, "confirm closed")
+  eq(btn("Edit").__enabled, false, "Edit disabled with nothing selected")
+  assert(editor.__scripts.OnMouseWheel and yes.__parent.__scripts.OnMouseWheel, "the dialogs catch the mouse wheel")
+end)
+
+T("editing saves in place by identity; a new search goes last", function()
+  local searchList = find(function(f) return rawget(f, "rows") end)
+  local editor = find(function(f) return rawget(f, "inputs") end)
+  local save = find(function(f) return f.__text == "Save" and f.__parent == editor end)
+  searchList.refresh()
+  click(searchList.rows[2]); click(btn("Edit"))
   eq(editor.inputs.name.__text, "C", "editing C")
-  click(searchList.rows[1]); click(del); click(yes) -- the list stays clickable beside the editor
+  table.insert(db.searches, 1, search { name = "Z" }) -- the list changes while the editor is open
   editor.inputs.name.__text = "C cheap"
   click(save)
-  eq(names(), "B,C cheap,D", "C edited in place, D kept")
-  click(searchList.rows[3]); click(editBtn)
-  click(searchList.rows[1]); click(del); click(yes)
+  eq(names(), "Z,A,C cheap", "C edited in place")
+  click(btn("New"))
+  editor.inputs.name.__text = "N"
   click(save)
-  eq(editor.err.__text, "", "unchanged name saves")
-  eq(names(), "C cheap,D", "D saved in place")
+  eq(names(), "Z,A,C cheap,N", "new goes last")
+end)
+
+T("deals table: icon, quality name, ilvl, badges, signed coloured profit, ROI rules, empty line, tooltip", function()
+  setAH(true)
+  local dealList = find(function(f) return rawget(f, "rows") and f.rows[1].cells[5] end)
+  local d1 = { row = { key = "100:26:0:0", itemKey = key(100, 26), min = 42000 }, deal = { profit = 51100, roi = 1.2167 },
+    market = 98000, source = "E", isNew = true, name = "Bandit Cinch", quality = 2, uncollected = true }
+  local d2 = { row = { key = "103:0:0:0", itemKey = key(103), min = 4500 },
+    deal = { profit = -4600, roi = -1.02, vendorFlip = true, vendorProfit = 1600 }, name = "Axe", quality = 3 }
+  local d3 = { row = { key = "106:38:0:0", itemKey = key(106, 38), min = 1802530 }, deal = { profit = -9500, roi = -0.0528 },
+    market = 2102530, source = "M", name = "Robe", quality = 4 }
+  QF.snipe.deals, QF.snipe.opened = { d1, d2, d3 }, d1
+  QF.onDeals[1]()
+  local r = dealList.rows
+  eq(r[1].name.__text, "|cff1eff00Bandit Cinch|r", "name in the quality colour")
+  eq(r[1].icon.__tex, 1100, "icon from GetItemIconByID")
+  eq(r[1].border.__vc[2], 1, "border tinted by quality")
+  eq(r[1].tags.__text, " |cffffd100NEW|r |cffd9a8ffUNCOLLECTED|r", "NEW gold, UNCOLLECTED purple")
+  eq(r[1].meta.__text, "ilvl 26", "item level")
+  eq(r[1].cells[2].__text, "42000c", "price")
+  eq(r[1].cells[3].__text, "98000c |cff808080E|r", "market with its source letter")
+  eq(r[1].cells[4].__text, "|cff1eff00+51100c|r", "profit green with +")
+  eq(r[1].cells[5].__text, "|cff1eff00121%|r", "ROI")
+  eq(r[1].__locked, true, "the opened deal stays highlighted")
+  eq(r[2].__locked, false, "others not")
+  eq(r[2].name.__text, "|cff0070ddAxe|r", "rare colour")
+  eq(r[2].tags.__text, " |cff1eff00VENDOR|r", "VENDOR green")
+  eq(r[2].meta.__text, "", "no item level 0")
+  eq(r[2].cells[3].__text, "|cff808080-|r", "no market")
+  eq(r[2].cells[4].__text, "|cff1eff00+1600c|r", "the larger of profit and vendor profit")
+  eq(r[2].cells[5].__text, "", "no ROI for a vendor flip")
+  eq(r[3].cells[4].__text, "|cffff4a3a-9500c|r", "loss red, sign before the coins")
+  eq(r[3].cells[5].__text, "|cffff4a3a-5%|r", "negative ROI red")
+  eq(r[3].cells[2].__text, "1800000c", "100g+ price shows whole gold")
+  eq(r[3].cells[3].__text, "2100000c |cff808080M|r", "100g+ market too")
+  eq(dealList.empty.__shown, false, "no empty line with deals")
+  eq(r[4].__shown, false, "unused rows hidden")
+  r[1].__scripts.OnEnter(r[1])
+  local tip = lastCall("GameTooltip:SetItemKey")
+  assert(tip, "SetItemKey")
+  eq(table.concat(tip.args, ","), "100,26,0", "item key as numbers")
+  eq(lastCall("GameTooltip:SetOwner").args[1], r[1], "owner")
+  eq(calls[#calls].name, "GameTooltip:Show", "shown")
+  r[1].__scripts.OnLeave(r[1])
+  eq(calls[#calls].name, "GameTooltip:Hide", "hidden on leave")
+  S.tipOwner = r[1] -- a tooltip left open over a row follows the row's new item
+  QF.snipe.deals = { d2, d3 }
+  QF.onDeals[1]()
+  eq(lastCall("GameTooltip:SetItemKey").args[1], 103, "open tooltip shows the row's new item")
+  S.tipOwner = r[3]
+  local hides = count("GameTooltip:Hide")
+  QF.onDeals[1]()
+  eq(count("GameTooltip:Hide"), hides + 1, "and hides when its row empties")
+  S.tipOwner = nil
+  local many = {}
+  for i = 1, 13 do many[i] = i % 2 == 0 and d2 or d3 end
+  QF.snipe.deals = many
+  QF.onDeals[1]()
+  dealList.__scripts.OnMouseWheel(dealList, -1)
+  eq(r[1].index, 2, "wheel down scrolls one row")
+  eq(r[1].name.__text, "|cff0070ddAxe|r", "and redraws")
+  for _ = 1, 5 do dealList.__scripts.OnMouseWheel(dealList, -1) end
+  eq(r[1].index, 3, "stops at the last row")
+  dealList.__scripts.OnMouseWheel(dealList, 1)
+  eq(r[1].index, 2, "wheel up")
+  local before = count("QF.dealFor")
+  QF.snipe.deals = {}
+  QF.onDeals[1]()
+  eq(dealList.empty.__shown, true, "empty line")
+  eq(dealList.empty.__text, "No deals yet: press your Next key or click Next search", "empty text")
+  eq(r[1].__shown, false, "rows hidden")
+  eq(count("QF.dealFor"), before, "drawing judges nothing")
+end)
+
+T("saved-search meta, deals title, status line, Next label and key hint", function()
+  db.searches = { search { name = "A" }, search { name = "B", rotate = false }, search { name = "C" } }
+  local st = QF.snipe
+  local function d() return { row = { itemKey = key(100) , min = 1 }, deal = { profit = 1 }, name = "X" } end
+  st.current, st.i, st.status, st.deals = db.searches[3], 2, "done", { d(), d(), d() }
+  local refresh = QF.onDeals[1]
+  local searchList = find(function(f) return rawget(f, "rows") end)
+  S.bindKey = "F5"
+  refresh()
+  eq(searchList.rows[1].meta.__text, "", "nothing for another search")
+  eq(searchList.rows[2].meta.__text, "off", "off when not in rotation")
+  eq(searchList.rows[3].meta.__text, "3 deals", "deal count for the current search")
+  local title = find(function(f) return type(f.__text) == "string" and f.__text:find("^Deals") end)
+  eq(title.__text, 'Deals in "C"', "deals title")
+  assert(find(function(f) return f.__text == "Faction AH · 5% cut" end), "house and cut in the header")
+  local status = find(function(f) return type(f.__text) == "string" and f.__text:find("Search %d") end)
+  eq(status.__text, "|cff808080Search 2 of 2:|r C|cff808080 · 3 deals|r", "status")
+  st.status = "busy"
+  refresh()
+  eq(status.__text, "|cff808080Search 2 of 2:|r C|cff808080 · busy, press again|r", "status words")
+  local nextBtn = find(function(f) return f.__scripts.OnClick == G.QuickFlips_Next end)
+  eq(nextBtn.__text, "Next search (F5)", "key in the label")
+  local hint = find(function(f) return f.__text == "Set a key in Key Bindings > QuickFlips" end)
+  eq(hint, nil, "no hint with a key")
+  S.bindKey = nil
+  refresh()
+  eq(nextBtn.__text, "Next search", "no key")
+  assert(find(function(f) return f.__text == "Set a key in Key Bindings > QuickFlips" end), "hint without a key")
+  local before = count("C_AuctionHouse.SendBrowseQuery")
+  click(nextBtn)
+  eq(count("C_AuctionHouse.SendBrowseQuery"), before + 1, "Next search runs one query")
+end)
+
+T("refreshes create no frames, font strings or textures", function()
+  local function created()
+    local n = 0
+    for _, c in ipairs(calls) do
+      if c.name == "CreateFrame" or c.name:find(":Create") then n = n + 1 end
+    end
+    return n
+  end
+  local n = created()
+  QF.onDeals[1]()
+  QF.onTarget[1]()
+  S.tickers[#S.tickers].fn()
+  eq(created(), n, "nothing created")
 end)
 
 T("panel follows the AH; ticker runs only while shown", function()

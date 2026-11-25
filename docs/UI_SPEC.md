@@ -4,8 +4,7 @@ The user approved a classic-WoW design on 2026-11-24 (design canvas "QuickFlips 
 
 Read first: `docs/GLUE_SPEC.md` ("Non-negotiable rules" 1-7: they all still apply), `docs/LEDGER_SPEC.md`, and the current `QuickFlips/UI.lua`, `QuickFlips/LedgerUI.lua`, `QuickFlips/Sniper.lua`, `QuickFlips/Mail.lua`.
 
-The design files are local copies (HTML mockups using CSS, with sample data):
-`<scratch>\artifact-files\af46434b-4723-4b64-91af-5e76b7d0950e\project\`
+The design files are HTML mockups (CSS, sample data) exported from the design canvas into a temporary scratch folder, not kept in the repo:
 - `Main.dc.html`: the Snipe view docked beside the AH;
 - `Ledger.dc.html`: the Ledger view;
 - `SearchEditor.dc.html`: the saved-search editor.

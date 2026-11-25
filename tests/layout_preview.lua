@@ -1,0 +1,1065 @@
+-- Layout preview (Lua 5.1), from the repo root: lua5.1 tests/layout_preview.lua <outDir>
+-- A tool, not a test suite. Loads the addon in QuickFlips.toc order into a generic mock WoW, fills sample data
+-- that mirrors the approved mockups, drives the UI through its states and renders each to <outDir>/<state>.svg,
+-- plus <outDir>/lint.txt. Geometry is resolved from anchors as the client does; text widths are estimates
+-- (characters x 0.55 x font size, a coin icon = font size), so treat a few px either way as noise.
+local root = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\][^/\\]+$") or "."
+local ADDON = root .. "/QuickFlips/"
+local OUT = arg and arg[1]
+if not OUT then
+  print("usage: lua5.1 tests/layout_preview.lua <outDir>")
+  os.exit(1)
+end
+local W, H = 1400, 700 -- viewport = UIParent
+local AH_RECT = { l = 16, t = 100, r = 816, b = 550 } -- Blizzard's AuctionHouseFrame, 800 x 450
+
+local notes = {}
+local function note(s)
+  if not notes[s] then notes[s] = true; notes[#notes + 1] = s end
+end
+
+-- mock regions and frames (mock state lives in __ fields, addon fields stay plain) ---------------
+local objects, M, Obj = {}, {}, {}
+local G -- mock globals, filled below
+local function isObj(v) return type(v) == "table" and getmetatable(v) == Obj end
+Obj.__index = function(o, k)
+  if type(k) ~= "string" then return nil end
+  if rawget(o, "__fixed") == AH_RECT and k:match("^%u") and not k:match("^Get") and not k:match("^Is") then
+    note("addon used AuctionHouseFrame:" .. k .. " (rule: no Blizzard frame touched)")
+  end
+  if M[k] then return M[k] end
+  if k:match("^%u") then return function() end end -- unknown methods exist and return nil
+end
+local function new(otype, parent, tpl, name)
+  local o = setmetatable({ __type = otype, __parent = parent, __tpl = tpl, __name = name, __points = {}, __kids = {},
+    __scripts = {}, __events = {}, __shown = true, __enabled = true, __n = #objects + 1 }, Obj)
+  objects[#objects + 1] = o
+  if parent then table.insert(parent.__kids, o) end
+  return o
+end
+local function isRegion(o) return o.__type == "FontString" or o.__type == "Texture" end
+local function visible(o)
+  if not o.__shown then return false end
+  if o.__fixed then return true end
+  return o.__parent ~= nil and visible(o.__parent)
+end
+local function cascade(o, script) -- OnShow / OnHide on o and its shown descendant frames, parent first
+  if o.__scripts[script] then o.__scripts[script](o) end
+  for _, k in ipairs(o.__kids) do
+    if k.__shown and not isRegion(k) then cascade(k, script) end
+  end
+end
+local function click(b)
+  if not b.__enabled then return end
+  if b.__type == "CheckButton" then b.__checked = not b.__checked end
+  for _, s in ipairs({ "PreClick", "OnClick", "PostClick" }) do
+    if b.__scripts[s] then b.__scripts[s](b, "LeftButton", false) end
+  end
+end
+
+function M.Show(o)
+  if o.__shown then return end
+  o.__shown = true
+  if visible(o) then cascade(o, "OnShow") end
+end
+function M.Hide(o)
+  if not o.__shown then return end
+  local was = visible(o)
+  o.__shown = false
+  if was then cascade(o, "OnHide") end
+end
+function M.SetShown(o, v) if v then M.Show(o) else M.Hide(o) end end
+function M.IsShown(o) return o.__shown end
+function M.IsVisible(o) return visible(o) end
+function M.SetScript(o, k, fn) o.__scripts[k] = fn end
+function M.GetScript(o, k) return o.__scripts[k] end
+function M.HasScript() return true end
+function M.HookScript(o, k, fn)
+  local old = o.__scripts[k]
+  o.__scripts[k] = function(...) if old then old(...) end fn(...) end
+end
+function M.RegisterEvent(o, e) o.__events[e] = true end
+M.RegisterUnitEvent = M.RegisterEvent
+function M.UnregisterEvent(o, e) o.__events[e] = nil end
+function M.UnregisterAllEvents(o) o.__events = {} end
+function M.IsEventRegistered(o, e) return o.__events[e] == true end
+function M.Enable(o) o.__enabled = true end
+function M.Disable(o) o.__enabled = false end
+function M.SetEnabled(o, v) o.__enabled = v and true or false end
+function M.IsEnabled(o) return o.__enabled end
+function M.SetChecked(o, v) o.__checked = v and true or false end
+function M.GetChecked(o) return o.__checked or false end
+function M.LockHighlight(o) o.__locked = true end
+function M.UnlockHighlight(o) o.__locked = false end
+function M.Click(o) click(o) end
+function M.SetAlpha(o, a) o.__alpha = a end
+function M.GetAlpha(o) return o.__alpha or 1 end
+function M.SetFrameStrata(o, s) o.__strata = s end
+function M.SetFrameLevel(o, l) o.__level = l end
+function M.GetName(o) return o.__name end
+function M.GetObjectType(o) return o.__type end
+function M.IsObjectType(o, t) return o.__type == t or t == "Region" or (t == "Frame" and not isRegion(o)) end
+function M.GetParent(o) return o.__parent end
+function M.SetParent(o, p)
+  local old = o.__parent
+  if old then for i, k in ipairs(old.__kids) do if k == o then table.remove(old.__kids, i) break end end end
+  o.__parent = p
+  if p then table.insert(p.__kids, o) end
+end
+function M.GetChildren(o)
+  local t = {}
+  for _, k in ipairs(o.__kids) do if not isRegion(k) then t[#t + 1] = k end end
+  return unpack(t)
+end
+function M.GetRegions(o)
+  local t = {}
+  for _, k in ipairs(o.__kids) do if isRegion(k) then t[#t + 1] = k end end
+  return unpack(t)
+end
+function M.GetEffectiveScale() return 1 end
+function M.GetScale() return 1 end
+
+-- anchors and size
+function M.SetPoint(o, point, ...)
+  local n, a, b, c, d = select("#", ...), ...
+  local rel, rp, x, y
+  if n == 0 then
+    rel, rp, x, y = o.__parent, point, 0, 0
+  elseif type(a) == "number" then
+    rel, rp, x, y = o.__parent, point, a, b or 0
+  else
+    rel = a
+    if type(rel) == "string" then rel = G[rel] end
+    if rel == nil then rel = o.__parent or G.UIParent end
+    if type(b) == "string" then rp, x, y = b, c or 0, d or 0
+    elseif type(b) == "number" then rp, x, y = point, b, c or 0
+    else rp, x, y = point, 0, 0 end
+  end
+  point = point:upper()
+  for i, p in ipairs(o.__points) do
+    if p[1] == point then table.remove(o.__points, i) break end
+  end
+  table.insert(o.__points, { point, rel, rp:upper(), x, y })
+end
+function M.SetAllPoints(o, rel)
+  if type(rel) ~= "table" then rel = o.__parent end
+  o.__points = {}
+  M.SetPoint(o, "TOPLEFT", rel, "TOPLEFT", 0, 0)
+  M.SetPoint(o, "BOTTOMRIGHT", rel, "BOTTOMRIGHT", 0, 0)
+end
+function M.ClearAllPoints(o) o.__points = {} end
+function M.GetNumPoints(o) return #o.__points end
+function M.GetPoint(o, i) local p = o.__points[i or 1]; if p then return unpack(p) end end
+function M.SetSize(o, w, h) o.__w, o.__h = w, h or w end
+function M.SetWidth(o, w) o.__w = w end
+function M.SetHeight(o, h) o.__h = h end
+
+-- text
+function M.SetText(o, t)
+  if o.__type == "Button" or o.__type == "CheckButton" then return M.SetText(M.GetFontString(o), t) end
+  o.__text = t ~= nil and tostring(t) or nil
+end
+function M.GetText(o)
+  if o.__type == "Button" or o.__type == "CheckButton" then return o.__fs and o.__fs.__text end
+  return o.__text or (o.__type == "EditBox" and "" or nil)
+end
+function M.SetFormattedText(o, fmt, ...) M.SetText(o, fmt:format(...)) end
+function M.GetNumber(o) return tonumber(o.__text) or 0 end
+function M.SetNumber(o, n) o.__text = tostring(n) end
+function M.SetFontObject(o, f) o.__font = f end
+function M.GetFontObject(o) return o.__font end
+function M.SetFont(o, path, size) o.__size = size; return true end
+function M.SetTextColor(o, r, g, b) o.__tc = { r, g, b } end
+function M.SetJustifyH(o, j) o.__jh = j:upper() end
+function M.SetJustifyV(o, j) o.__jv = j:upper() end
+function M.SetWordWrap(o, v) o.__wrap = v and true or false end
+function M.GetWordWrap(o) return o.__wrap ~= false end
+function M.SetMaxLines(o, n) o.__maxLines = n end
+function M.SetMultiLine(o, v) o.__multi = v and true or false end
+function M.CreateFontString(o, name, layer, font)
+  local fs = new("FontString", o, nil, name)
+  fs.__layer, fs.__font = layer, font
+  if name then G[name] = fs end
+  return fs
+end
+function M.GetFontString(o)
+  if not o.__fs then
+    o.__fs = M.CreateFontString(o, nil, "OVERLAY", (o.__tpl or ""):find("Tab") and "GameFontNormalSmall" or "GameFontNormal")
+    M.SetPoint(o.__fs, "CENTER")
+  end
+  return o.__fs
+end
+function M.SetFontString(o, fs) o.__fs = fs end
+function M.SetNormalFontObject(o, f) M.GetFontString(o).__font = f end
+
+-- textures
+function M.CreateTexture(o, name, layer, tpl, sub)
+  local t = new("Texture", o, tpl, name)
+  t.__layer, t.__sub = layer, sub
+  if name then G[name] = t end
+  return t
+end
+M.CreateLine, M.CreateMaskTexture = M.CreateTexture, M.CreateTexture
+function M.SetTexture(o, f) o.__file, o.__color = f, nil end
+function M.GetTexture(o) return o.__file end
+function M.SetAtlas(o, a) o.__file, o.__color = a and ("atlas:" .. a), nil end
+function M.SetColorTexture(o, r, g, b, a) o.__color, o.__file = { r, g, b, a or 1 }, nil end
+function M.SetVertexColor(o, r, g, b, a) o.__vc = { r, g, b, a or 1 } end
+function M.SetGradient(o, orient, a, b, ...)
+  if type(a) == "table" then o.__grad = { orient, a, b }
+  else local x = { ... }; o.__grad = { orient, { r = a, g = b, b = x[1] }, { r = x[2], g = x[3], b = x[4] } } end
+end
+function M.SetDrawLayer(o, layer, sub) o.__layer, o.__sub = layer, sub end
+function M.GetDrawLayer(o) return o.__layer or "ARTWORK", o.__sub or 0 end
+local function buttonTexture(kind)
+  return function(o, tex)
+    local t = isObj(tex) and tex or M.CreateTexture(o, nil, kind == "highlight" and "HIGHLIGHT" or "ARTWORK")
+    if not isObj(tex) then M.SetTexture(t, tex) end
+    M.SetAllPoints(t, o)
+    t.__special = kind ~= "normal" and kind or nil
+    o["__" .. kind] = t
+  end
+end
+for _, k in ipairs({ "Normal", "Pushed", "Disabled", "Highlight", "Checked" }) do
+  M["Set" .. k .. "Texture"] = buttonTexture(k:lower())
+  M["Get" .. k .. "Texture"] = function(o) return o["__" .. k:lower()] end
+end
+function M.SetScrollChild(o, child) o.__child = child; child.__scrollParent = o end
+function M.GetScrollChild(o) return o.__child end
+
+-- text measuring --------------------------------------------------------------------------------
+local COIN = { Gold = "ffd100", Silver = "c7c7cf", Copper = "c87533" }
+-- text -> units { ch, color, w (in font-size units) }; escape codes become colours or glyphs
+local function units(text, color)
+  local out, stack, i = {}, { color }, 1
+  text = text and tostring(text) or ""
+  while i <= #text do
+    local c, n = text:sub(i, i), text:sub(i + 1, i + 1)
+    if c == "|" and n == "c" then
+      stack[#stack + 1] = text:sub(i + 4, i + 9):lower(); i = i + 10
+    elseif c == "|" and n == "r" then
+      if #stack > 1 then stack[#stack] = nil end; i = i + 2
+    elseif c == "|" and (n == "T" or n == "A") then
+      local e = text:find("|" .. n:lower(), i + 2, true) or #text
+      local coin = text:sub(i, e):match("(%u%l+)Icon")
+      out[#out + 1] = { ch = "\226\151\143", color = COIN[coin] or "aaaaaa", w = 1 } -- U+25CF
+      i = e + 2
+    elseif c == "|" and n == "H" then
+      i = (text:find("|h", i + 2, true) or #text) + 2
+    elseif c == "|" and n == "h" then
+      i = i + 2
+    elseif (c == "|" and n == "n") or c == "\n" then
+      out[#out + 1] = { nl = true }; i = i + (c == "\n" and 1 or 2)
+    else
+      if c == "|" and n == "|" then i = i + 1 end
+      local b = c:byte()
+      local len = b < 0x80 and 1 or b < 0xE0 and 2 or b < 0xF0 and 3 or 4
+      out[#out + 1] = { ch = text:sub(i, i + len - 1), color = stack[#stack], w = 0.55 }
+      i = i + len
+    end
+  end
+  return out
+end
+local function plain(s)
+  local t = {}
+  for _, u in ipairs(units(s, "ffffff")) do t[#t + 1] = u.ch or " " end
+  return table.concat(t)
+end
+local function lineW(line, size)
+  local w = 0
+  for _, u in ipairs(line) do w = w + u.w * size end
+  return w
+end
+-- greedy word wrap within maxW, or "..." truncation when wrap is off; returns lines, truncated
+local function layout(us, size, maxW, wrap)
+  local lines, line = {}, {}
+  for _, u in ipairs(us) do
+    if u.nl then
+      lines[#lines + 1], line = line, {}
+    else
+      if wrap and maxW and #line > 0 and lineW(line, size) + u.w * size > maxW + 0.5 then
+        local sp, rest = nil, {}
+        for k = #line, 1, -1 do if line[k].ch == " " then sp = k break end end
+        if sp then
+          for k = sp + 1, #line do rest[#rest + 1] = line[k] end
+          for k = #line, sp, -1 do line[k] = nil end
+        end
+        lines[#lines + 1], line = line, rest
+      end
+      if not (u.ch == " " and #line == 0 and #lines > 0) then line[#line + 1] = u end
+    end
+  end
+  lines[#lines + 1] = line
+  local cut
+  if maxW and not wrap then
+    for i, l in ipairs(lines) do
+      if lineW(l, size) > maxW + 0.5 then
+        cut = true
+        local keep, ell = {}, 3 * 0.55 * size
+        for _, u in ipairs(l) do
+          if lineW(keep, size) + u.w * size + ell > maxW then break end
+          keep[#keep + 1] = u
+        end
+        keep[#keep + 1] = { ch = "...", color = (l[#keep] or l[1]).color, w = 1.65 }
+        lines[i] = keep
+      end
+    end
+  end
+  return lines, cut
+end
+local function fontOf(o)
+  local f = o.__font or "GameFontNormal"
+  if type(f) == "table" then f = rawget(f, "__font") or "GameFontNormal" end
+  f = tostring(f)
+  local size = o.__size or (f:find("Tiny") and 9 or f:find("Small") and 10 or f:find("Large") and 16 or f:find("Huge") and 20 or 12)
+  local color = "ffffff"
+  if f:find("^GameFont") then
+    color = f:find("Highlight") and "ffffff" or f:find("Disable") and "808080" or f:find("Red") and "ff2020"
+      or f:find("Green") and "20ff20" or f:find("White") and "ffffff" or "ffd100"
+  end
+  return size, color
+end
+local function hex3(r, g, b)
+  local function c(x) return math.max(0, math.min(255, math.floor((x or 0) * 255 + 0.5))) end
+  return ("%02x%02x%02x"):format(c(r), c(g), c(b))
+end
+local function baseColor(o)
+  local p = o.__parent
+  if p and p.__fs == o and not p.__enabled then return "808080" end
+  if o.__tc then return hex3(unpack(o.__tc)) end
+  return select(2, fontOf(o))
+end
+
+-- names for lint paths: a field of the parent, else a local (upvalue) name found from ns, else Type#i -----------
+local names = {}
+local function learnNames(start)
+  local seen, queue, qi = {}, { { start, "ns" } }, 1
+  while queue[qi] do
+    local v, key = queue[qi][1], queue[qi][2]
+    qi = qi + 1
+    if not seen[v] then
+      seen[v] = true
+      if isObj(v) and names[v] == nil then names[v] = key end
+      if type(v) == "table" then
+        for k, x in pairs(v) do
+          local skip = type(k) == "string" and k:find("^__") and k ~= "__scripts"
+          if not skip and (type(x) == "table" or type(x) == "function") then
+            queue[#queue + 1] = { x, type(k) == "string" and k or (key .. "[" .. tostring(k) .. "]") }
+          end
+        end
+      elseif debug.getinfo(v, "S").source:find("QuickFlips[/\\][^/\\]+%.lua$") then -- addon closures only, not the mock's
+        local i = 1
+        while true do
+          local n, x = debug.getupvalue(v, i)
+          if not n then break end
+          if type(x) == "table" or type(x) == "function" then queue[#queue + 1] = { x, n } end
+          i = i + 1
+        end
+      end
+    end
+  end
+end
+local function fieldKey(o)
+  local p = o.__parent
+  if not p then return end
+  for k, v in pairs(p) do
+    if type(k) == "string" and not k:find("^__") then
+      if v == o then return k end
+      if type(v) == "table" and not isObj(v) then
+        for k2, v2 in pairs(v) do
+          if v2 == o then return type(k2) == "number" and (k .. "[" .. k2 .. "]") or (k .. "." .. tostring(k2)) end
+        end
+      end
+    end
+  end
+end
+local function path(o)
+  local parts, x = {}, o
+  while x and not x.__fixed do
+    local nm = fieldKey(x) or names[x] or x.__name
+    if not nm then
+      local i = 0
+      for _, k in ipairs(x.__parent and x.__parent.__kids or {}) do
+        if k.__type == x.__type then i = i + 1 end
+        if k == x then break end
+      end
+      nm = x.__type .. "#" .. i
+    end
+    table.insert(parts, 1, nm)
+    x = x.__parent
+  end
+  local s = table.concat(parts, ">")
+  local t = o.__type == "FontString" and o.__text or (o.__fs and o.__fs.__text)
+  if not t and o.__parent and o.__parent.__fixed then -- a window: name it by its first text (its title)
+    for _, k in ipairs(o.__kids) do
+      if k.__type == "FontString" and plain(k.__text):find("%S") then t = k.__text break end
+    end
+  end
+  if t and plain(t):find("%S") then
+    t = plain(t)
+    s = s .. ' "' .. (#t > 36 and t:sub(1, 34) .. ".." or t) .. '"'
+  end
+  return s
+end
+
+-- geometry: rect in viewport pixels, y down ------------------------------------------------------
+local function span(lo, hi, c, size)
+  if lo and hi then return lo, hi, true end
+  if lo and c then return lo, 2 * c - lo, true end
+  if hi and c then return 2 * c - hi, hi, true end
+  if lo then return lo, lo + size end
+  if hi then return hi - size, hi end
+  return c - size / 2, c + size / 2
+end
+local function rectOf(o, C)
+  if C[o] ~= nil then return C[o] or nil end
+  if o.__fixed then C[o] = o.__fixed; return o.__fixed end
+  C[o] = false -- cycle guard
+  local pts = o.__points
+  if #pts == 0 and o.__scrollParent then pts = { { "TOPLEFT", o.__scrollParent, "TOPLEFT", 0, 0 } } end
+  if #pts == 0 then C.err[o] = "no anchors"; return nil end
+  local h, v = {}, {}
+  for _, p in ipairs(pts) do
+    local t = p[2] and rectOf(p[2], C)
+    if not t then
+      C.err[o] = "anchored to " .. (p[2] and (path(p[2]) .. ", which has no position") or "nothing")
+      return nil
+    end
+    local rp, pt = p[3], p[1]
+    local ax = rp:find("LEFT") and t.l or rp:find("RIGHT") and t.r or (t.l + t.r) / 2
+    local ay = rp:find("TOP") and t.t or rp:find("BOTTOM") and t.b or (t.t + t.b) / 2
+    h[pt:find("LEFT") and "l" or pt:find("RIGHT") and "r" or "c"] = ax + p[4]
+    v[pt:find("TOP") and "t" or pt:find("BOTTOM") and "b" or "c"] = ay - p[5]
+  end
+  local fs = o.__type == "FontString"
+  local size, us, est
+  if fs then
+    size = fontOf(o)
+    us = units(o.__text, baseColor(o))
+    est = 0
+    for _, l in ipairs((layout(us, size))) do est = math.max(est, lineW(l, size)) end
+  end
+  local l, r, two = span(h.l, h.r, h.c, o.__w or est or 0)
+  local cw = (two or (fs and o.__w)) and r - l or nil
+  local lines, cut, lh
+  if fs then
+    lh = size + 2
+    lines, cut = layout(us, size, cw, o.__wrap ~= false)
+    if o.__maxLines and #lines > o.__maxLines then
+      for k = #lines, o.__maxLines + 1, -1 do lines[k] = nil end
+      cut = true
+    end
+    if cut then cut = ("est. %d px wide, room for %d"):format(est, cw) end
+  end
+  local t, b, twoV = span(v.t, v.b, v.c, o.__h or (fs and #lines * lh) or 0)
+  local rect = { l = l, t = t, r = r, b = b }
+  if fs then
+    if (twoV or o.__h) and #lines * lh > b - t + 1 then
+      cut = ("%d line(s) need %d px, room for %d"):format(#lines, #lines * lh, b - t)
+      for k = #lines, math.max(1, math.floor((b - t) / lh)) + 1, -1 do lines[k] = nil end
+    end
+    local iw, ih = 0, #lines * lh
+    for _, ln in ipairs(lines) do iw = math.max(iw, lineW(ln, size)) end
+    local jh, jv = o.__jh or "CENTER", o.__jv or "MIDDLE"
+    local ix = jh == "LEFT" and l or jh == "RIGHT" and r - iw or (l + r - iw) / 2
+    local iy = jv == "TOP" and t or jv == "BOTTOM" and b - ih or (t + b - ih) / 2
+    -- unconstrained text is as wide as itself: draw it from the anchored side, the estimate may be off
+    local draw = cw and jh or (h.l and "LEFT" or h.r and "RIGHT" or "CENTER")
+    rect.lines, rect.size, rect.lh, rect.cut, rect.jh, rect.est = lines, size, lh, cut, draw, est
+    rect.ink = { l = ix, r = ix + iw, t = iy, b = iy + ih }
+  end
+  C[o] = rect
+  return rect
+end
+local function measure(o) return rectOf(o, { err = {} }) end
+function M.GetWidth(o) local r = measure(o); return r and r.r - r.l or o.__w or 0 end
+function M.GetHeight(o) local r = measure(o); return r and r.b - r.t or o.__h or 0 end
+function M.GetSize(o) return M.GetWidth(o), M.GetHeight(o) end
+function M.GetLeft(o) local r = measure(o); return r and r.l end
+function M.GetRight(o) local r = measure(o); return r and r.r end
+function M.GetTop(o) local r = measure(o); return r and H - r.t end
+function M.GetBottom(o) local r = measure(o); return r and H - r.b end
+function M.GetCenter(o) local r = measure(o); if r then return (r.l + r.r) / 2, H - (r.t + r.b) / 2 end end
+function M.GetStringWidth(o)
+  local size, w = fontOf(o), 0
+  for _, l in ipairs((layout(units(o.__text, "ffffff"), size))) do w = math.max(w, lineW(l, size)) end
+  return w
+end
+M.GetUnboundedStringWidth = M.GetStringWidth
+function M.GetStringHeight(o) local r = measure(o); return r and r.ink and r.ink.b - r.ink.t or fontOf(o) end
+
+-- templates: the children Blizzard's templates bring that addon code may reach for
+local function applyTemplate(o, tpl)
+  if not tpl then return end
+  if tpl:find("BasicFrameTemplate") then
+    local cb = new("Button", o, "UIPanelCloseButton")
+    M.SetSize(cb, 24, 24)
+    M.SetPoint(cb, "TOPRIGHT", 0, 0)
+    cb.__scripts.OnClick = function() M.Hide(o) end
+    o.CloseButton = cb
+    o.TitleText = M.CreateFontString(o, nil, "OVERLAY", "GameFontHighlight")
+    M.SetPoint(o.TitleText, "TOP", 0, -5)
+  elseif o.__type == "CheckButton" then
+    M.SetSize(o, 32, 32)
+    local t = M.CreateFontString(o, nil, "ARTWORK", "GameFontNormalSmall")
+    M.SetPoint(t, "LEFT", o, "RIGHT", -2, 1)
+    o.text, o.Text, o.__fs = t, t, t
+  elseif tpl:find("ButtonTemplate") then
+    o.Text = M.GetFontString(o)
+  end
+end
+
+-- mock WoW globals ------------------------------------------------------------------------------
+local NOW, D = 1764000000, 86400
+local HEX = { [0] = "9d9d9d", "ffffff", "1eff00", "0070dd", "a335ee", "ff8000" }
+local ITEMS = { -- id = { name, quality, item level, vendor price }
+  [9101] = { "Bandit Cinch of the Monkey", 2, 26, 1250 },
+  [9102] = { "Cutthroat's Pants of the Eagle", 2, 32, 2100 },
+  [9103] = { "Glimmering Mithril Insignia", 3, 44, 5000 },
+  [9104] = { "Nightblade", 4, 55, 40000 },
+  [9105] = { "Heavy Copper Broadaxe", 2, 13, 6100 },
+  [9106] = { "Robe of Power", 3, 38, 3000 },
+  [9107] = { "Pattern: Red Woolen Bag", 2, 0, 250 },
+  [9108] = { "Large Fang", 1, 0, 30 },
+  [9109] = { "Thick War Axe", 2, 20, 900 },
+}
+local function link(id)
+  local it = ITEMS[id]
+  return "|cff" .. HEX[it[2]] .. "|Hitem:" .. id .. "::::::::20:::::|h[" .. it[1] .. "]|h|r"
+end
+local function idOf(x) return type(x) == "number" and x or tonumber(tostring(x or ""):match("item:(%d+)")) end
+local function color(r, g, b, a)
+  local c = { r = r, g = g, b = b, a = a or 1 }
+  function c.GetRGB(s) return s.r, s.g, s.b end
+  function c.GetRGBA(s) return s.r, s.g, s.b, s.a end
+  function c.GenerateHexColor(s) return "ff" .. hex3(s.r, s.g, s.b) end
+  function c.WrapTextInColorCode(s, t) return "|cff" .. hex3(s.r, s.g, s.b) .. t .. "|r" end
+  return c
+end
+local QCOLORS = {}
+for q, hx in pairs(HEX) do
+  local r, g, b = tonumber(hx:sub(1, 2), 16) / 255, tonumber(hx:sub(3, 4), 16) / 255, tonumber(hx:sub(5, 6), 16) / 255
+  QCOLORS[q] = { r = r, g = g, b = b, hex = "|cff" .. hx, color = color(r, g, b) }
+end
+local function commas(n) return (tostring(n):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")) end
+local function money(c, sep)
+  if c < 0 then note("GetMoneyString got a negative amount (" .. c .. "); drawn as its absolute value") c = -c end
+  c = math.floor(c)
+  local g, s, k, out = math.floor(c / 10000), math.floor(c / 100) % 100, c % 100, {}
+  if g > 0 then out[#out + 1] = (sep and commas(g) or g) .. "|TInterface\\MoneyFrame\\UI-GoldIcon:0:0:2:0|t" end
+  if s > 0 then out[#out + 1] = s .. "|TInterface\\MoneyFrame\\UI-SilverIcon:0:0:2:0|t" end
+  if k > 0 or #out == 0 then out[#out + 1] = k .. "|TInterface\\MoneyFrame\\UI-CopperIcon:0:0:2:0|t" end
+  return table.concat(out, " ")
+end
+local function stubbed(label, t) -- a namespace whose unknown members are no-op functions
+  return setmetatable(t, { __index = function(_, k) note(label .. "." .. k .. " is a no-op in the mock") return function() end end })
+end
+
+local proxyMT = {}
+proxyMT.__index = function() return setmetatable({}, proxyMT) end
+proxyMT.__call = function() end
+local ALLOWED = { QuickFlipsDB = true, SLASH_QUICKFLIPS1 = true, QuickFlips_Next = true,
+  BINDING_HEADER_QUICKFLIPS = true, BINDING_NAME_QUICKFLIPS_NEXT = true }
+
+G = {
+  string = string, table = table, math = math, pairs = pairs, ipairs = ipairs, next = next, select = select,
+  type = type, tostring = tostring, tonumber = tonumber, unpack = unpack, error = error, assert = assert, pcall = pcall,
+  xpcall = xpcall, setmetatable = setmetatable, getmetatable = getmetatable, rawget = rawget, rawset = rawset,
+  rawequal = rawequal, date = os.date, time = os.time, format = string.format, floor = math.floor, ceil = math.ceil,
+  max = math.max, min = math.min, abs = math.abs, tinsert = table.insert, tremove = table.remove, sort = table.sort,
+  strfind = string.find, strsub = string.sub, strlen = string.len, strlower = string.lower, strupper = string.upper,
+  wipe = function(t) for k in pairs(t) do t[k] = nil end return t end,
+  strtrim = function(s) return (s:match("^%s*(.-)%s*$")) end,
+  strsplit = function(sep, s)
+    local t = {}
+    for p in (s .. sep):gmatch("(.-)[" .. sep:gsub("%p", "%%%0") .. "]") do t[#t + 1] = p end
+    return unpack(t)
+  end,
+  print = function() end,
+  debugprofilestop = function() return 0 end,
+  GetTime = function() return 5000 end,
+  GetServerTime = function() return NOW end,
+  GetMoney = function() return 50000000 end,
+  GetBindingKey = function() return "F5" end,
+  IsShiftKeyDown = function() return false end,
+  IsControlKeyDown = function() return false end,
+  IsAltKeyDown = function() return false end,
+  PlaySound = function() end,
+  GetMoneyString = money,
+  BreakUpLargeNumbers = commas,
+  CreateColor = color,
+  SlashCmdList = {},
+  ITEM_QUALITY_COLORS = QCOLORS,
+  C_Timer = { After = function() end, NewTicker = function() return { Cancel = function() end, IsCancelled = function() end } end },
+  C_Item = stubbed("C_Item", {
+    GetItemInfo = function(x)
+      local id = idOf(x)
+      local it = ITEMS[id]
+      if it then return it[1], link(id), it[2], it[3], 0, "Armor", "", 1, "", 134000 + id, it[4] end
+    end,
+    GetItemInfoInstant = function(x) return idOf(x) end,
+    GetItemNameByID = function(x) local it = ITEMS[idOf(x)]; return it and it[1] end,
+    GetItemQualityByID = function(x)
+      local it = ITEMS[idOf(x)]
+      return it and it[2]
+    end,
+    GetItemIconByID = function(x) return idOf(x) and 134000 + idOf(x) end,
+  }),
+  C_AuctionHouse = stubbed("C_AuctionHouse", {
+    IsThrottledMessageSystemReady = function() return true end,
+    SupportsCopperValues = function() return true end,
+    GetItemKeyInfo = function(k)
+      local it = ITEMS[k.itemID]
+      if it then return { itemName = it[1], quality = it[2], isEquipment = true, isCommodity = false } end
+    end,
+  }),
+  Enum = setmetatable({
+    AuctionHouseFilter = { UncollectedOnly = 1, PoorQuality = 6, CommonQuality = 7, UncommonQuality = 8, RareQuality = 9, EpicQuality = 10 },
+    AuctionHouseSortOrder = { Price = 0, Name = 1, Level = 2, Bid = 3, Buyout = 4 },
+    ItemClass = { Consumable = 0, Container = 1, Weapon = 2, Gem = 3, Armor = 4, Reagent = 5, Projectile = 6, Tradegoods = 7,
+      ItemEnhancement = 8, Recipe = 9, Quiver = 11, Questitem = 12, Key = 13, Miscellaneous = 15, Glyph = 16, Battlepet = 17 },
+  }, { __index = function(_, k) note("Enum." .. k .. " is a stand-in table in the mock") return setmetatable({}, proxyMT) end }),
+}
+G._G = G
+G.CreateFrame = function(otype, name, parent, tpl)
+  if type(parent) == "string" then parent = G[parent] end
+  local o = new(otype, parent, tpl, name)
+  if name then G[name] = o end
+  applyTemplate(o, tpl)
+  return o
+end
+G.UIParent = new("Frame", nil, nil, "UIParent")
+G.UIParent.__fixed = { l = 0, t = 0, r = W, b = H }
+G.AuctionHouseFrame = new("Frame", G.UIParent, nil, "AuctionHouseFrame")
+G.AuctionHouseFrame.__fixed, G.AuctionHouseFrame.__shown = AH_RECT, false
+local UI, AH = G.UIParent, G.AuctionHouseFrame
+
+local env = setmetatable({}, {
+  __index = function(_, k)
+    local v = G[k]
+    if v ~= nil then return v end
+    if type(k) == "string" and k:find("Font") then G[k] = { __font = k }; return G[k] end
+    note("global " .. tostring(k) .. " is a no-op stand-in in the mock")
+    return setmetatable({}, proxyMT)
+  end,
+  __newindex = function(_, k, v)
+    if not ALLOWED[k] then note("addon wrote global " .. tostring(k) .. " (not in the allowed list)") end
+    G[k] = v
+  end,
+})
+
+-- sample data mirroring Main.dc.html, Ledger.dc.html and SearchEditor.dc.html ----------------------
+local function search(name, t)
+  local s = { name = name, text = "", classes = {}, qualities = { 2, 3 }, minLevel = 0, maxLevel = 0, ilvlMin = 0, ilvlMax = 0,
+    maxPct = 0.6, minProfit = 10000, suffixes = {}, uncollected = false, vendor = true, sound = true, rotate = true }
+  for k, v in pairs(t or {}) do s[k] = v end
+  return s
+end
+local SEARCHES = {
+  search("Cheap BoE belts", { classes = { 4 } }),
+  search("Mail legs < 60%", { minLevel = 20, maxLevel = 40, ilvlMin = 25, ilvlMax = 40, minProfit = 20000, classes = { 4 },
+    suffixes = { "of the Monkey", "of the Eagle", "of the Bear" } }),
+  search("BoE trinkets", { qualities = { 2, 3, 4 } }),
+  search("Epic weapons", { qualities = { 4 }, classes = { 2 } }),
+  search("Recipes < vendor", { classes = { 9 }, maxPct = 0 }),
+  search("Uncollected looks", { uncollected = true }),
+  search("Pets and mounts", { rotate = false }),
+}
+local function ev(daysAgo, e, id, extra)
+  local r = { t = NOW - math.floor(daysAgo * D), e = e, name = ITEMS[id][1], house = "F" }
+  if id ~= 9108 then r.link, r.key = link(id), tostring(id) end -- the farmed Large Fang has no link: white
+  for k, v in pairs(extra or {}) do r[k] = v end
+  return r
+end
+local LOG = {
+  ev(20, "buy", 9103, { amt = 200000 }), ev(19.8, "post", 9103, { dep = 800, amt = 320000 }), ev(18, "sold", 9103, { amt = 300000 }),
+  ev(9, "buy", 9109, { amt = 23000 }), -- held 9 days in bags: STALE
+  ev(8, "buy", 9106, { amt = 190000 }), ev(7.9, "post", 9106, { dep = 600 }), ev(5.9, "expired", 9106),
+  ev(5.8, "post", 9106, { dep = 600 }), ev(3.8, "expired", 9106), ev(3.7, "post", 9106, { dep = 600 }),
+  ev(1.6, "sold", 9106, { amt = 185000 }), -- the loss
+  ev(6.2, "buy", 9103, { amt = 210000 }), ev(6.1, "post", 9103, { dep = 800 }), ev(3.7, "sold", 9103, { amt = 330000 }),
+  ev(6, "buy", 9101, { amt = 42000 }), ev(5.9, "post", 9101, { dep = 300 }), ev(5.2, "sold", 9101, { amt = 95000 }),
+  ev(5.5, "buy", 9104, { amt = 920000 }), ev(5.4, "post", 9104, { dep = 2000 }), ev(2.5, "sold", 9104, { amt = 1380000 }),
+  ev(5, "buy", 9102, { amt = 60000 }), ev(4.9, "post", 9102, { dep = 400 }), ev(2.9, "expired", 9102),
+  ev(2.8, "post", 9102, { dep = 400 }), ev(1.9, "sold", 9102, { amt = 104000 }),
+  ev(4, "buy", 9107, { amt = 11000 }), ev(3.9, "post", 9107, { dep = 100 }), ev(2.1, "sold", 9107, { amt = 32000 }),
+  ev(3, "buy", 9101, { amt = 39000 }), ev(2.9, "post", 9101, { dep = 300 }), ev(2.4, "sold", 9101, { amt = 98000 }),
+  ev(1.2, "buy", 9105, { amt = 4500 }), ev(1.1, "post", 9105, { dep = 60 }), ev(0.6, "sold", 9105, { amt = 6100 }),
+  ev(1, "post", 9108, { dep = 20 }), ev(0.8, "sold", 9108, { amt = 4500 }), -- farmed
+  ev(1, "buy", 9104, { amt = 940000 }), ev(0.9, "post", 9104, { dep = 2000 }), -- held, listed
+  ev(1.5, "buy", 9107, { amt = 12000 }), ev(1.4, "post", 9107, { dep = 100 }), -- held, listed
+  ev(0.5, "buy", 9101, { amt = 41000 }), -- held, in bags
+  ev(0.3, "buy", 9103, { amt = 215000 }), -- held, in bags
+}
+local function deal(id, price, market, src, profit, extra)
+  local it = ITEMS[id]
+  local d = { row = { key = id .. ":" .. it[3] .. ":0:0", itemKey = { itemID = id, itemLevel = it[3], itemSuffix = 0, battlePetSpeciesID = 0 },
+      min = price, qty = 1 },
+    deal = { profit = profit, roi = profit / price, net = profit + price, confidence = 1, score = profit, vendorFlip = false },
+    market = market, source = src, isNew = false, search = SEARCHES[3], name = it[1], quality = it[2], uncollected = false }
+  for k, v in pairs(extra or {}) do d[k] = v end
+  return d
+end
+local DEALS = {
+  deal(9101, 42000, 98000, "E", 51100, { isNew = true }),
+  deal(9102, 65000, 110000, "M", 39500, { isNew = true, uncollected = true }),
+  deal(9103, 220000, 340000, "S", 103000),
+  deal(9104, 950000, 1400000, "M", 380000, { uncollected = true }),
+  deal(9105, 4500, nil, nil, -4600),
+  deal(9106, 180000, 210000, "M", -9500),
+}
+DEALS[5].deal.vendorFlip, DEALS[5].deal.vendorProfit = true, 1600
+G.QuickFlipsDB = { v = 1, lastScan = NOW - 900 + 702, house = "F", searches = SEARCHES, log = LOG, mailReadAt = NOW - 14 * 60 }
+
+-- load the addon in toc order ---------------------------------------------------------------------
+local ns = {}
+local toc = assert(io.open(ADDON .. "QuickFlips.toc", "rb"))
+for line in toc:lines() do
+  local f = line:match("^%s*([^#%s][^\r\n]-%.lua)%s*$")
+  if f then
+    local chunk = assert(loadfile(ADDON .. f))
+    setfenv(chunk, env)
+    chunk("QuickFlips", ns)
+  end
+end
+toc:close()
+local function fire(event, ...)
+  for _, o in ipairs(objects) do
+    if o.__events[event] and o.__scripts.OnEvent then o.__scripts.OnEvent(o, event, ...) end
+  end
+end
+fire("ADDON_LOADED", "QuickFlips")
+fire("PLAYER_LOGIN")
+local QF = ns.QF
+
+-- driving: buttons are found by their text, as a player would ------------------------------------
+local function findButton(label)
+  for pass = 1, 2 do
+    for _, o in ipairs(objects) do
+      if (o.__type == "Button" or o.__type == "CheckButton") and visible(o) then
+        if pass == 1 and o.__fs and plain(o.__fs.__text) == label then return o end
+        if pass == 2 then
+          for _, k in ipairs(o.__kids) do
+            if k.__type == "FontString" and k.__shown and plain(k.__text):sub(1, #label) == label then return o end
+          end
+        end
+      end
+    end
+  end
+end
+local function press(label) -- false when no visible button shows that text; a disabled one is found but not clicked
+  local b = findButton(label)
+  if b then click(b) end
+  return b ~= nil
+end
+local function tops()
+  local t = {}
+  for _, k in ipairs(UI.__kids) do if k ~= AH and k.__shown and not isRegion(k) then t[#t + 1] = k end end
+  return t
+end
+local function slash(msg) if G.SlashCmdList.QUICKFLIPS then G.SlashCmdList.QUICKFLIPS(msg) end end
+
+-- render -----------------------------------------------------------------------------------------
+local STRATA = { WORLD = 1, BACKGROUND = 2, LOW = 3, MEDIUM = 4, HIGH = 5, DIALOG = 6, FULLSCREEN = 7, FULLSCREEN_DIALOG = 8, TOOLTIP = 9 }
+local LAYER = { BACKGROUND = 1, BORDER = 2, ARTWORK = 3, OVERLAY = 4, HIGHLIGHT = 5 }
+local function strata(o) return o.__strata or (o.__parent and strata(o.__parent)) or "MEDIUM" end
+local function level(o) return o.__level or (o.__parent and level(o.__parent) + 1) or 0 end
+local function top(o) while o.__parent and o.__parent ~= UI do o = o.__parent end return o end
+local function underUI(o) local p = o.__parent; while p and p ~= UI do p = p.__parent end return p == UI and o ~= AH end
+local function alpha(o) local a = 1; while o do a = a * (o.__alpha or 1); o = o.__parent end return a end
+local function ancestor(a, b) -- is a an ancestor of b?
+  local p = b.__parent
+  while p do if p == a then return true end p = p.__parent end
+end
+local function related(a, b) return ancestor(a, b) or ancestor(b, a) end
+local function laidOn(a, b) -- a region anchored onto another (an icon's border) is part of it, not an overlap
+  for _, p in ipairs(a.__points) do if p[2] == b then return true end end
+  for _, p in ipairs(b.__points) do if p[2] == a then return true end end
+end
+local function esc(s) return (s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")) end
+local function solid(file) return type(file) == "string" and (file:lower():find("white8x8") or file:find("ChatFrameBackground")) end
+
+local function render(state)
+  local C, out, gid = { err = {} }, {}, 0
+  local function add(s) out[#out + 1] = s end
+  local function box(l, t, w, h, fill, stroke, extra)
+    add(('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="%s" stroke="%s" %s/>'):format(l, t, math.max(w, 0), math.max(h, 0), fill, stroke, extra or ""))
+  end
+  local function lines(ls, ink, size, lh, jh)
+    for i, ln in ipairs(ls) do
+      local x, anchor = ink.l, "start"
+      if jh == "CENTER" then x, anchor = (ink.l + ink.r) / 2, "middle" elseif jh == "RIGHT" then x, anchor = ink.r, "end" end
+      local parts, cur, buf = {}, nil, {}
+      local function flush() if #buf > 0 then parts[#parts + 1] = ('<tspan fill="#%s">%s</tspan>'):format(cur, esc(table.concat(buf))) end buf = {} end
+      for _, u in ipairs(ln) do
+        if u.color ~= cur then flush(); cur = u.color end
+        buf[#buf + 1] = u.ch
+      end
+      flush()
+      add(('<text x="%.1f" y="%.1f" font-size="%d" text-anchor="%s" xml:space="preserve">%s</text>'):format(x, ink.t + (i - 1) * lh + size * 0.82 + 1, size, anchor, table.concat(parts)))
+    end
+  end
+  local function drawFrame(o, r)
+    local tpl, w, h = o.__tpl or "", r.r - r.l, r.b - r.t
+    if tpl:find("BasicFrameTemplate") then
+      box(r.l, r.t, w, h, "#17130e", "#8a7448", 'stroke-width="2" rx="4"')
+      box(r.l + 3, r.t + 3, w - 6, 19, "#6e5214", "#b08a2e", 'rx="2"')
+      box(r.l + 5, r.t + 25, w - 10, h - 30, "#0c0a08", "#3d3527")
+    elseif tpl:find("CloseButton") then
+      box(r.l + 4, r.t + 4, w - 8, h - 8, "#6a1208", "#2a0703", 'rx="3"')
+      add(('<text x="%.1f" y="%.1f" font-size="14" fill="#f0d0c0" text-anchor="middle">x</text>'):format((r.l + r.r) / 2, r.t + h / 2 + 4))
+    elseif tpl:find("Inset") then
+      box(r.l, r.t, w, h, "#0a0907", "#3d3527", 'rx="2"')
+    elseif o.__type == "CheckButton" then
+      local s = math.min(w, h) * 0.55
+      local x, y = (r.l + r.r - s) / 2, (r.t + r.b - s) / 2
+      box(x, y, s, s, "#111", o.__enabled and "#9a8a6a" or "#555", 'rx="2"')
+      if o.__checked then
+        add(('<path d="M%.1f %.1f l%.1f %.1f l%.1f %.1f" stroke="#ffd100" stroke-width="2.5" fill="none"/>'):format(x + s * 0.2, y + s * 0.5, s * 0.25, s * 0.3, s * 0.4, -s * 0.65))
+      end
+    elseif o.__type == "EditBox" then
+      if tpl:find("InputBox") then box(r.l, r.t, w, h, "#000", "#5c5c5c", 'rx="2"') end
+      local size, col = fontOf(o)
+      if o.__font == nil then size, col = 12, "ffffff" end
+      local ls = layout(units(o.__text, col), size, w - 12, o.__multi)
+      local lh = size + 2
+      local n = math.max(1, math.min(#ls, math.floor(h / lh)))
+      for k = #ls, n + 1, -1 do ls[k] = nil end
+      local ink = { l = r.l + 6, t = o.__multi and r.t + 2 or (r.t + r.b - lh) / 2 }
+      lines(ls, ink, size, lh, "LEFT")
+    elseif tpl:find("Tab") then
+      box(r.l, r.t, w, h, (o.__enabled and not o.__locked) and "#2a1d12" or "#4a3420", "#6b5a3a", 'rx="3"')
+    elseif tpl:find("ButtonTemplate") then
+      local fill = not o.__enabled and "#3a3836" or o.__locked and "#b2321c" or "#8c1c0e"
+      box(r.l, r.t, w, h, fill, o.__enabled and "#2a0703" or "#222", 'rx="3"')
+      if o.__enabled then add(('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#d0603a" stroke-opacity="0.6"/>'):format(r.l + 3, r.t + 1.5, r.r - 3, r.t + 1.5)) end
+    elseif tpl:find("ScrollFrame") then
+      box(r.r + 4, r.t, 16, h, "#1b1b1b", "#444")
+    elseif tpl ~= "" then
+      box(r.l, r.t, w, h, "none", "#666", 'stroke-dasharray="2 2"')
+      add(('<text x="%.1f" y="%.1f" font-size="8" fill="#888">%s</text>'):format(r.l + 2, r.t + 9, esc(tpl)))
+    end
+  end
+  local function drawRegion(o, r)
+    local p = o.__parent
+    if o.__type == "FontString" then
+      if r.lines then lines(r.lines, r.ink, r.size, r.lh, r.jh) end
+      return
+    end
+    local sp = o.__special
+    if sp and not ((sp == "highlight" and p.__locked) or (sp == "checked" and p.__checked)) then return end
+    local w, h = r.r - r.l, r.b - r.t
+    local c = o.__color or (solid(o.__file) and { 1, 1, 1, 1 })
+    local v = o.__vc or { 1, 1, 1, 1 }
+    if sp == "highlight" and not o.__color then
+      box(r.l, r.t, w, h, "#7aa0ff", "none", 'fill-opacity="0.28"')
+    elseif o.__grad then
+      gid = gid + 1
+      local g, a, b = o.__grad, o.__grad[2], o.__grad[3]
+      local x2, y1, y2 = g[1] == "HORIZONTAL" and 1 or 0, g[1] == "HORIZONTAL" and 0 or 1, 0
+      add(('<defs><linearGradient id="g%d" x1="0" y1="%d" x2="%d" y2="%d"><stop offset="0" stop-color="#%s" stop-opacity="%.2f"/><stop offset="1" stop-color="#%s" stop-opacity="%.2f"/></linearGradient></defs>')
+        :format(gid, y1, x2, y2, hex3(a.r, a.g, a.b), a.a or 1, hex3(b.r, b.g, b.b), b.a or 1))
+      box(r.l, r.t, w, h, "url(#g" .. gid .. ")", "none")
+    elseif c then
+      box(r.l, r.t, w, h, "#" .. hex3(c[1] * v[1], c[2] * v[2], c[3] * v[3]), "none", ('fill-opacity="%.3f"'):format((c[4] or 1) * (v[4] or 1)))
+    elseif o.__file then
+      local tint = "#" .. hex3(v[1], v[2], v[3])
+      local f = tostring(o.__file)
+      if f:find("Border") or f:find("Frame") or f:find("Edge") then
+        box(r.l + 0.5, r.t + 0.5, w - 1, h - 1, "none", o.__vc and tint or "#9a9a9a", 'stroke-width="1.5"')
+      else
+        box(r.l, r.t, w, h, "#3c3c42", o.__vc and tint or "#77777f")
+        local lbl = type(o.__file) == "number" and "icon" or f:match("([^\\/:]+)$") or f
+        if w >= 24 and h >= 9 then
+          add(('<text x="%.1f" y="%.1f" font-size="7" fill="#aaa">%s</text>'):format(r.l + 2, r.t + 8, esc(lbl:sub(1, math.floor(w / 4)))))
+        end
+      end
+    end
+  end
+
+  -- what is visible, in draw order
+  local frames, vis = {}, {}
+  for _, o in ipairs(objects) do
+    if underUI(o) and visible(o) then
+      if not o.__special then vis[#vis + 1] = o end -- highlight/pushed textures are not laid out on their own
+      if not isRegion(o) then frames[#frames + 1] = o end
+    end
+  end
+  table.sort(frames, function(a, b)
+    local sa, sb = STRATA[strata(a)] or 4, STRATA[strata(b)] or 4
+    if sa ~= sb then return sa < sb end
+    if level(a) ~= level(b) then return level(a) < level(b) end
+    return a.__n < b.__n
+  end)
+  add(('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" font-family="Friz Quadrata TT, Palatino Linotype, Georgia, serif">'):format(W, H, W, H))
+  add(('<rect width="%d" height="%d" fill="#23262b"/>'):format(W, H))
+  add(('<text x="10" y="18" font-size="12" fill="#9aa">%s: QuickFlips layout preview (mock render; text widths are estimates)</text>'):format(state))
+  if AH.__shown then
+    local a = AH_RECT
+    box(a.l, a.t, a.r - a.l, a.b - a.t, "#1b1c1f", "#8a8f99", 'stroke-dasharray="8 6" stroke-width="1.5"')
+    add(('<text x="%.1f" y="%.1f" font-size="14" fill="#8a8f99" text-anchor="middle">AuctionHouseFrame (Blizzard, untouched)</text>'):format((a.l + a.r) / 2, (a.t + a.b) / 2))
+  end
+  for _, f in ipairs(frames) do
+    local r = rectOf(f, C)
+    local a = alpha(f)
+    if a < 1 then add(('<g opacity="%.2f">'):format(a)) end
+    if r then drawFrame(f, r) end
+    local regs = {}
+    for _, k in ipairs(f.__kids) do if isRegion(k) and k.__shown then regs[#regs + 1] = k end end
+    table.sort(regs, function(x, y)
+      local lx, ly = LAYER[x.__layer or "ARTWORK"] or 3, LAYER[y.__layer or "ARTWORK"] or 3
+      if lx ~= ly then return lx < ly end
+      if (x.__sub or 0) ~= (y.__sub or 0) then return (x.__sub or 0) < (y.__sub or 0) end
+      return x.__n < y.__n
+    end)
+    for _, k in ipairs(regs) do
+      local kr = rectOf(k, C)
+      if kr then drawRegion(k, kr) end
+    end
+    if a < 1 then add("</g>") end
+  end
+
+  -- lint
+  local issues, marks = {}, {}
+  local function issue(kind, o, msg, r)
+    issues[#issues + 1] = kind .. ": " .. path(o) .. (msg and ("  (" .. msg .. ")") or "")
+    if r then marks[#marks + 1] = r end
+  end
+  local content = {}
+  for _, o in ipairs(vis) do
+    local r = rectOf(o, C)
+    local hasText = o.__type == "FontString" and plain(o.__text):find("%S")
+    if not r then
+      issue("4 unplaced", o, C.err[o])
+    elseif o.__type ~= "FontString" or hasText then
+      local area = r.ink or r
+      if r.cut then issue("2 truncated", o, r.cut, area) end
+      local p = o.__parent
+      if o.__type == "FontString" and p.__fs == o then
+        local pr = rectOf(p, C)
+        if pr and area.r - area.l > pr.r - pr.l - 4 then
+          issue("2 truncated", o, ("button text est. %d px, button %d px"):format(area.r - area.l, pr.r - pr.l), area)
+        end
+      end
+      local tl = top(o)
+      local tr = tl ~= o and rectOf(tl, C)
+      if tr and area.r > area.l and (area.l < tr.l - 2 or area.r > tr.r + 2 or area.t < tr.t - 2 or area.b > tr.b + 2) then
+        issue("3 outside", o, ("%d,%d-%d,%d outside %s"):format(area.l, area.t, area.r, area.b, path(tl)), area)
+      end
+      local control = o.__type == "Button" or o.__type == "CheckButton" or o.__type == "EditBox"
+      if control and (r.r - r.l < 1 or r.b - r.t < 1) then issue("4 unplaced", o, "zero size") end
+      local icon = o.__type == "Texture" and o.__file and not solid(o.__file) and not o.__special
+        and (LAYER[o.__layer or "ARTWORK"] or 3) >= 3
+      if icon then
+        local pr = rectOf(p, C)
+        icon = pr and (r.r - r.l) * (r.b - r.t) < 0.9 * (pr.r - pr.l) * (pr.b - pr.t)
+      end
+      if hasText or control or icon then content[#content + 1] = { o = o, r = area, top = tl, strata = strata(o) } end
+    end
+  end
+  local function overlap(a, b)
+    return math.min(a.r, b.r) - math.max(a.l, b.l), math.min(a.b, b.b) - math.max(a.t, b.t)
+  end
+  for i = 1, #content do
+    for j = i + 1, #content do
+      local a, b = content[i], content[j]
+      if a.top == b.top and a.strata == b.strata and not related(a.o, b.o) and not laidOn(a.o, b.o) then
+        local dx, dy = overlap(a.r, b.r)
+        if dx > 4 and dy > 4 then
+          issue("1 overlap", a.o, ("%dx%d px with %s"):format(dx, dy, path(b.o)), a.r)
+          marks[#marks + 1] = b.r
+        end
+      end
+    end
+  end
+  local tl = tops()
+  for i = 1, #tl do
+    for j = i + 1, #tl do
+      local a, b = rectOf(tl[i], C), rectOf(tl[j], C)
+      if a and b and strata(tl[i]) == strata(tl[j]) then
+        local dx, dy = overlap(a, b)
+        if dx > 4 and dy > 4 then issue("1 overlap", tl[i], ("top-level frames: %dx%d px with %s"):format(dx, dy, path(tl[j]))) end
+      end
+    end
+  end
+  for _, m in ipairs(marks) do
+    box(m.l - 1, m.t - 1, m.r - m.l + 2, m.b - m.t + 2, "none", "#ff3b3b", 'stroke-dasharray="3 2" stroke-opacity="0.8"')
+  end
+  add("</svg>")
+  local f = assert(io.open(OUT .. "/" .. state .. ".svg", "wb"))
+  f:write(table.concat(out, "\n"))
+  f:close()
+  return issues
+end
+
+-- states -----------------------------------------------------------------------------------------
+local report = {}
+local function state(name, drive)
+  local ok, skip = pcall(drive)
+  if not ok then
+    report[#report + 1] = "== " .. name .. ": SKIPPED, driving it raised an error: " .. tostring(skip)
+  elseif skip then
+    report[#report + 1] = "== " .. name .. ": SKIPPED, " .. skip
+  else
+    learnNames(ns)
+    local ok2, issues = pcall(render, name)
+    if not ok2 then
+      report[#report + 1] = "== " .. name .. ": render failed: " .. tostring(issues)
+    else
+      report[#report + 1] = ("== %s: %d issue(s)"):format(name, #issues)
+      for _, s in ipairs(issues) do report[#report + 1] = s end
+      print(("%s: %d lint issue(s)"):format(name, #issues))
+    end
+  end
+  report[#report + 1] = ""
+end
+
+state("floating_ledger", function()
+  slash("ledger") -- the AH has never been opened
+  if #tops() == 0 then return "/qf ledger shows nothing while the AH is closed" end
+end)
+-- close whatever /qf ledger left open, as the player would with the X
+slash("ledger")
+for _, t in ipairs(tops()) do if rawget(t, "CloseButton") then click(t.CloseButton) end end
+
+M.Show(AH)
+fire("AUCTION_HOUSE_SHOW")
+local st = QF.snipe
+if st then
+  st.current, st.i, st.status, st.deals = SEARCHES[3], 3, "target", DEALS
+  st.target = { auctionID = 101, buyout = 42000, link = link(9101), name = ITEMS[9101][1], key = "9101", t = 5000,
+    deal = DEALS[1].deal, uncollected = false }
+  for _, fn in ipairs(QF.onDeals or {}) do fn() end
+  for _, fn in ipairs(QF.onTarget or {}) do fn() end
+end
+state("snipe", function()
+  if not QF.panel or not QF.panel.__shown then return "no panel shown after AUCTION_HOUSE_SHOW" end
+  if not st then return "QF.snipe missing" end
+  press("BoE trinkets")
+end)
+state("editor", function()
+  if not press("Mail legs < 60%") then return "no saved-search row to select" end
+  if not press("Edit") then return "no Edit button" end
+end)
+press("Cancel")
+state("ledger_flips", function()
+  local before = #tops()
+  if not press("Ledger") then return "no Ledger button or tab on the panel" end
+  if #tops() > before then note("Ledger opens a separate window, not a tab of the panel: the ledger states show that window") end
+  press("Flips")
+end)
+state("ledger_holding", function()
+  if not press("Holding") then return "no Holding view button" end
+end)
+state("ledger_items", function()
+  if not press("Items") then return "no Items view button" end
+end)
+
+local f = assert(io.open(OUT .. "/lint.txt", "wb"))
+f:write("QuickFlips layout preview lint (mock render; text widths are estimates: chars x 0.55 x font size)\n")
+f:write("Kinds: 1 overlap (visible siblings/text >4 px both axes), 2 truncated, 3 outside top-level frame, 4 unplaced.\n\n")
+f:write("Mock notes:\n")
+for _, s in ipairs(notes) do f:write("  - " .. s .. "\n") end
+f:write("\n" .. table.concat(report, "\n") .. "\n")
+f:close()
+print("wrote " .. OUT)

@@ -1,6 +1,6 @@
 -- Worker B ledger UI test (Lua 5.1), from the repo root: lua5.1 tests/glue_ledger_ui_test.lua
--- Loads the real Core, Ledger, Sniper, UI and LedgerUI into a mock WoW; QF.ledger/QF.onLog follow the
--- contract in docs/LEDGER_SPEC.md (Data.lua is stubbed). Every mock call is recorded. Exit code 1 on failure.
+-- Loads the real Core, Ledger, Mail, Sniper, UI and LedgerUI into a mock WoW (Data.lua is stubbed) and drives the
+-- panel's tabs, the floating /qf ledger window and the Ledger tab. Every mock call is recorded. Exit code 1 on failure.
 local root = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\][^/\\]+$") or "."
 local ADDON = root .. "/QuickFlips/"
 
@@ -30,15 +30,43 @@ local function lastCall(name)
   for i = #calls, 1, -1 do if calls[i].name == name then return calls[i] end end
 end
 
--- mock frames (mock state lives in __ fields) ---------------------------------
-local S = { time = 1000, money = 10 ^ 9 }
+-- mock frames (mock state lives in __ fields); Show/Hide run OnShow/OnHide down the shown children, as WoW does
+local S = { time = 1000, money = 10 ^ 9, cached = {} }
 local frames = {}
 local M = {}
+local function visible(f)
+  while f do
+    if not f.__shown then return false end
+    f = f.__parent
+  end
+  return true
+end
+local function under(f, top)
+  while f do
+    if f == top then return true end
+    f = f.__parent
+  end
+end
+local function cascade(top, script)
+  for _, f in ipairs(frames) do
+    if under(f, top) and visible(f) and f.__scripts[script] then f.__scripts[script](f) end
+  end
+end
 function M.SetScript(f, k, fn) f.__scripts[k] = fn end
-function M.Show(f) if not f.__shown then f.__shown = true; if f.__scripts.OnShow then f.__scripts.OnShow(f) end end end
-function M.Hide(f) if f.__shown then f.__shown = false; if f.__scripts.OnHide then f.__scripts.OnHide(f) end end end
+function M.Show(f)
+  if f.__shown then return end
+  f.__shown = true
+  if visible(f) then cascade(f, "OnShow") end
+end
+function M.Hide(f)
+  if not f.__shown then return end
+  local was = visible(f)
+  if was then cascade(f, "OnHide") end
+  f.__shown = false
+end
 function M.SetShown(f, v) if v then M.Show(f) else M.Hide(f) end end
 function M.IsShown(f) return f.__shown end
+function M.IsVisible(f) return visible(f) end
 function M.Enable(f) f.__enabled = true end
 function M.Disable(f) f.__enabled = false end
 function M.SetEnabled(f, v) f.__enabled = v and true or false end
@@ -46,18 +74,26 @@ function M.SetText(f, t) f.__text = t end
 function M.GetText(f) return f.__text end
 function M.RegisterEvent(f, e) f.__events[e] = true end
 function M.SetFocus(f) S.focus = f end
-function M.SetPoint(f, ...) f.__point = { ... } end
+function M.SetPoint(f, ...) f.__points[#f.__points + 1] = { ... } end
+function M.ClearAllPoints(f) f.__points = {} end
 function M.SetFrameStrata(f, s) f.__strata = s end
+function M.LockHighlight(f) f.__locked = true end
+function M.UnlockHighlight(f) f.__locked = false end
+function M.SetAlpha(f, a) f.__alpha = a end
+function M.SetTexture(f, t) f.__tex = t end
+function M.SetVertexColor(f, ...) f.__vc = { ... } end
+function M.SetMotionScriptsWhileDisabled(f, v) f.__motion = v end
 
 local Obj, newObj = {}
 function M.GetFontString(f) f.__fs = f.__fs or newObj("FontString", nil, f); return f.__fs end
 function newObj(otype, name, parent, tpl, label)
   local o = setmetatable({ __type = otype, __name = name, __parent = parent, __template = tpl, __label = label or otype,
-    __scripts = {}, __events = {}, __shown = true, __enabled = true }, Obj)
+    __scripts = {}, __events = {}, __points = {}, __shown = true, __enabled = true }, Obj)
   frames[#frames + 1] = o
   return o
 end
 function M.CreateFontString(f, name, layer, tpl) return newObj("FontString", name, f, tpl) end
+function M.CreateTexture(f, name, layer, tpl) return newObj("Texture", name, f, tpl) end
 Obj.__index = function(o, k) -- any CamelCase method exists and is recorded
   if type(k) ~= "string" or not k:match("^%u") then return nil end
   return function(self, ...)
@@ -82,16 +118,23 @@ G.Enum = {
   ItemClass = { Weapon = 2, Armor = 4, Recipe = 9, Miscellaneous = 15 },
 }
 G.SOUNDKIT = { RAID_WARNING = 8959 }
-G.ITEM_QUALITY_COLORS = {}
+G.ITEM_QUALITY_COLORS = { [2] = { hex = "|cff1eff00", r = 0.1, g = 1, b = 0 }, [3] = { hex = "|cff0070dd", r = 0, g = 0.4, b = 0.9 },
+  [4] = { hex = "|cffa335ee", r = 0.6, g = 0.2, b = 0.9 } }
 G.ChatFontNormal = { font = "ChatFontNormal" }
 G.UIParent = newObj("Frame", "UIParent", nil, nil, "UIParent")
 G.AuctionHouseFrame = newObj("Frame", "AuctionHouseFrame", nil, nil, "AuctionHouseFrame")
+G.GameTooltip = newObj("Frame", "GameTooltip", nil, nil, "GameTooltip")
 
 -- Any C_AuctionHouse call at all fails the "no restricted call / no query" test below.
 G.C_AuctionHouse = setmetatable({}, { __index = function(_, k) return rec("C_AuctionHouse." .. k) end })
+local function itemID(link) return tonumber(link:match("item:(%d+)")) end
+G.C_Item = {
+  GetItemQualityByID = rec("C_Item.GetItemQualityByID", function(link) return S.cached[itemID(link)] end),
+  GetItemIconByID = rec("C_Item.GetItemIconByID", function(link) return 2000 + itemID(link) end),
+}
 G.C_Timer = {
   After = rec("C_Timer.After"),
-  NewTicker = rec("C_Timer.NewTicker", function() return { Cancel = function() end } end),
+  NewTicker = rec("C_Timer.NewTicker", function(_, fn) S.tick = fn; return { Cancel = function() end } end),
 }
 local GLOBAL_FN = {
   CreateFrame = function(otype, name, parent, tpl) return newObj(otype, name, parent, tpl) end,
@@ -99,7 +142,6 @@ local GLOBAL_FN = {
   GetMoney = function() return S.money end,
   GetMoneyString = function(c) assert(c >= 0, "GetMoneyString got a negative"); return c .. "c" end,
   GetBindingKey = function() end,
-  date = os.date,
   print = function() end,
 }
 for k, fn in pairs(GLOBAL_FN) do G[k] = rec(k, fn) end
@@ -124,7 +166,7 @@ load("Core.lua")
 load("Ledger.lua")
 local L = ns.Ledger
 
--- worker A's Data.lua contract ---------------------------------------------------
+-- worker A's Data.lua contract; QF.ledger itself is the real one from Mail.lua
 local NOW = 1000000000
 local H, D = 3600, 86400
 local db = { log = {}, searches = {}, opt = { cut = { F = 0.05, G = 0.15 } } }
@@ -138,44 +180,21 @@ QF.house = function() return "F" end
 QF.cut = function() return 0.05 end
 QF.scanState = function() return { running = false, nextIn = 0 } end
 QF.keyFromLink = function(link) return ns.Core.keyFromLink(link) end
+QF.fixNames = function() end
 
-local sortEvents = L.sortEvents or function(log) -- stand-in until worker A lands it
-  local idx, out = {}, {}
-  for i, e in ipairs(log) do if type(e.name) == "string" and e.name ~= "" then idx[#idx + 1] = i end end
-  table.sort(idx, function(a, b) if log[a].t ~= log[b].t then return log[a].t < log[b].t end return a < b end)
-  for i, k in ipairs(idx) do out[i] = log[k] end
-  return out
-end
-local byItem = L.byItem or function(flips)
-  local by, out = {}, {}
-  for _, f in ipairs(flips) do
-    if not f.farmed then
-      local it = by[f.name]
-      if not it then it = { name = f.name, n = 0, profit = 0, wins = 0 }; by[f.name] = it; out[#out + 1] = it end
-      it.n, it.profit = it.n + 1, it.profit + f.profit
-      if f.profit > 0 then it.wins = it.wins + 1 end
-    end
-  end
-  table.sort(out, function(a, b) if a.profit ~= b.profit then return a.profit > b.profit end return a.name < b.name end)
-  return out
-end
-QF.ledger = rec("QF.ledger", function()
-  local r = L.replay(sortEvents(db.log))
-  local now = QF.now()
-  r.s7, r.s30, r.sAll = L.summary(r.flips, now, 7), L.summary(r.flips, now, 30), L.summary(r.flips, now)
-  r.hold = L.openStats(r.open, now)
-  r.items = byItem(r.flips)
-  r.csv = function() return L.csv(r.flips) end
-  return r
-end)
-
+load("Mail.lua")
+QF.ledger = rec("QF.ledger", QF.ledger)
 load("Sniper.lua")
 load("UI.lua")
 load("LedgerUI.lua")
 
-local realToggle = QF.toggleLedger
-QF.toggleLedger = rec("QF.toggleLedger", realToggle)
-
+local function setAH(open)
+  QF.ahOpen = open
+  for _, fn in ipairs(ahCallbacks) do fn(open) end
+end
+local function link(id, name, q) return "|cnIQ" .. q .. ":|Hitem:" .. id .. "::::::::20:::::|h[" .. name .. "]|h|r" end
+local LINK_A, LINK_B_OLD, LINK_B = link(100, "A", 3), link(200, "B", 2), link(201, "B", 4)
+S.cached[201] = 4 -- B's newest link is cached; A's is not, so its colour comes from the link
 local function ev(t, e, name, extra)
   local r = { t = t, e = e, name = name }
   for k, v in pairs(extra or {}) do r[k] = v end
@@ -184,14 +203,14 @@ end
 db.log = {
   ev(NOW - 40 * D, "buy", "Z", { amt = 100 }),
   ev(NOW - 39 * D, "sold", "Z", { amt = 300 }),                  -- +200, roi 2, held 24 h
-  ev(NOW - 10 * D, "buy", "A", { amt = 1000 }),
+  ev(NOW - 10 * D, "buy", "A", { amt = 1000, link = LINK_A }),
   ev(NOW - 10 * D + 100, "post", "A", { dep = 50 }),
   ev(NOW - 10 * D + H, "sold", "A", { amt = 1500 }),             -- +450, roi 0.43, held 1 h
+  ev(NOW - 9 * D, "buy", "B", { amt = 2000, link = LINK_B_OLD }), -- bought before the 7-day cut, sold after it
   ev(NOW - 8 * D, "buy", "D", { amt = 3000 }),                   -- held 8 d: stale, in bags
-  ev(NOW - 5 * D, "buy", "B", { amt = 2000 }),
   ev(NOW - 5 * D + 60, "post", "B", { dep = 100 }),
   ev(NOW - 2 * D, "buy", "E", { amt = 500 }),                    -- 3 posts: stale, listed
-  ev(NOW - 2 * D, "sold", "B", { amt = 1000 }),                  -- -1100, roi -0.52, held 3 d
+  ev(NOW - 2 * D, "sold", "B", { amt = 1000, link = LINK_B }),   -- -1100, roi -0.52, held 7 d
   ev(NOW - 2 * D + 10, "post", "E", { dep = 20 }),
   ev(NOW - 2 * D + 20, "expired", "E"),
   ev(NOW - 2 * D + 30, "post", "E", { dep = 20 }),
@@ -203,111 +222,292 @@ db.log = {
   ev(NOW - H, "buy", "", { amt = 1 }),                           -- unnamed: dropped
 }
 
-local function win() return find(function(f) return f.__template == "BasicFrameTemplateWithInset" and f.__parent == G.UIParent and f ~= QF.panel end) end
-local function btn(text, parent) return find(function(f) return f.__text == text and f.__parent == parent end) end
-local function list() return find(function(f) return rawget(f, "rows") and f.__parent == win() end) end
+local function tab(text) return find(function(f) return f.__text == text and f.__parent == QF.panel end) end
+local function btn(text) return find(function(f) return f.__text == text and f.__template == "UIPanelButtonTemplate" end) end
+local function page() return btn("Export CSV").__parent end
+local function snipePage() return btn("New").__parent end
+-- the shown table of the Ledger tab and its shown rows
+local function list()
+  return find(function(f) return rawget(f, "rows") and f.__parent == page() and f.__shown end)
+end
 local function shownRows()
   local t = {}
   for _, r in ipairs(list().rows) do if r.__shown then t[#t + 1] = r end end
   return t
 end
-local function day(t) return os.date("%b %d", t) end
+local function cells(r)
+  local t = {}
+  for k = 2, #r.cells do t[#t + 1] = tostring(r.cells[k].__text) end
+  return table.concat(t, " | ")
+end
+local function text(prefix)
+  local f = find(function(x) return x.__parent and x.__type == "FontString" and type(x.__text) == "string"
+    and x.__text:find(prefix, 1, true) == 1 end)
+  return f and f.__text
+end
+local function card(title)
+  local box = find(function(f) return f.__text == title end).__parent
+  return find(function(f) return f.__parent == box and f.__type == "FontString" and f.__text ~= title end).__text
+end
+local GREEN, RED, GREY = "|cff1eff00", "|cffff4a3a", "|cff808080"
 
 -- tests ----------------------------------------------------------------------
-T("UI.lua exports its helpers; the AH panel's Ledger button calls QF.toggleLedger", function()
-  eq(type(QF.ui.label), "function", "label")
-  eq(type(QF.ui.button), "function", "button")
-  eq(type(QF.ui.makeList), "function", "makeList")
-  QF.ahOpen = true
-  for _, fn in ipairs(ahCallbacks) do fn(true) end
-  local b = btn("Ledger", QF.panel)
-  assert(b, "Ledger button on the panel")
-  eq(b.__template, "UIPanelButtonTemplate", "template")
-  eq(b.__point[1], "BOTTOMLEFT", "anchor")
-  eq(b.__point[2], 136, "x")
-  eq(b.__point[3], 12, "y")
-  eq(win(), nil, "no ledger window before first use")
-  click(b)
-  eq(count("QF.toggleLedger"), 1, "toggleLedger called")
-  assert(win() and win().__shown, "window opened from the button")
-  click(b)
-  eq(win().__shown, false, "second click hides it")
-end)
-
-T("toggleLedger creates once, shows and hides; OnShow refreshes with one ledger build", function()
-  local w = win()
-  eq(w.__name, nil, "no global name")
-  local n = count("CreateFrame")
-  local builds = count("QF.ledger")
-  QF.toggleLedger()
-  eq(w.__shown, true, "shown")
-  eq(count("QF.ledger"), builds + 1, "one ledger build per show")
-  QF.toggleLedger()
-  eq(w.__shown, false, "hidden")
-  eq(count("CreateFrame"), n, "created only once")
-  for _, m in ipairs({ "SetMovable", "EnableMouse", "RegisterForDrag", "SetClampedToScreen" }) do
-    assert(lastCall("Frame:" .. m), m)
+T("UI.lua shares its builders; the panel has no Ledger button, the old window is gone", function()
+  for _, k in ipairs({ "label", "line", "button", "pick", "inset", "setItem", "makeTable", "money", "signed", "plural", "buildLedger" }) do
+    eq(type(QF.ui[k]), "function", "QF.ui." .. k)
   end
-  eq(lastCall("Frame:SetSize").args[1], 560, "width")
-  assert(w.__scripts.OnDragStart and w.__scripts.OnDragStop, "draggable")
-  assert(find(function(f) return f.__text == "QuickFlips ledger" and f.__parent == w end), "title")
+  setAH(true)
+  eq(QF.panel.__shown, true, "panel shown with the AH")
+  eq(count("QF.ledger"), 0, "no ledger build until the Ledger tab shows")
+  eq(find(function(f) return f.__template == "BasicFrameTemplateWithInset" and f.__parent == G.UIParent and f ~= QF.panel end),
+    nil, "no separate ledger window")
+end)
+
+T("table money: whole gold from 100g up, exact below; signed keeps the sign", function()
+  local m, sg = QF.ui.money, QF.ui.signed
+  eq(m(999999), "999999c", "99g 99s 99c stays exact")
+  eq(m(1000000), "1000000c", "100g")
+  eq(m(12345678), "12340000c", "1,234g 56s 78c shows 1,234g")
+  eq(m(1502530), "1500000c", "150g 25s 30c shows 150g")
+  eq(sg(1502530), GREEN .. "+1500000c|r", "a gain rounds too")
+  eq(sg(-12345678), RED .. "-12340000c|r", "a loss rounds toward zero, sign kept")
+end)
+
+T("tabs: our own buttons under the panel switch the pages; one ledger build per switch", function()
+  local snipe, ledger = tab("Snipe"), tab("Ledger")
+  assert(snipe and ledger, "two tabs on the panel")
+  for _, b in ipairs({ snipe, ledger }) do
+    eq(b.__template, "UIPanelButtonTemplate", "plain button, not a PanelTemplates tab")
+    eq(b.__name, nil, "no global name")
+    eq(b.__points[1][1], "TOPLEFT", "anchor")
+    eq(b.__points[1][2], QF.panel, "anchored to our panel")
+    eq(b.__points[1][3], "BOTTOMLEFT", "under the bottom edge")
+  end
+  eq(snipePage().__shown, true, "Snipe page first")
+  eq(page().__shown, false, "Ledger page hidden")
+  eq(snipe.__locked, true, "selected tab highlighted")
+  eq(ledger.__alpha, 0.7, "other tab dimmed")
+  local editor = find(function(f) return rawget(f, "inputs") end)
+  editor:Show()
+  eq(visible(editor), true, "editor open on Snipe")
+  click(ledger)
+  eq(visible(editor), false, "the editor hides with the Snipe page")
+  editor:Hide()
+  eq(page().__shown, true, "Ledger page shown")
+  eq(snipePage().__shown, false, "Snipe page hidden")
+  eq(ledger.__locked, true, "Ledger highlighted")
+  eq(snipe.__locked, false, "Snipe not")
+  eq(snipe.__alpha, 0.7, "Snipe dimmed")
+  eq(count("QF.ledger"), 1, "one build on the switch")
+  click(snipe)
+  eq(snipePage().__shown, true, "back to Snipe")
+  eq(count("QF.ledger"), 1, "Snipe builds no ledger")
+end)
+
+T("/qf ledger at the AH shows the Ledger tab docked; again hides the panel", function()
   QF.toggleLedger()
+  eq(page().__shown, true, "Ledger tab")
+  eq(QF.panel.__shown, true, "shown")
+  eq(QF.panel.__points[1][2], G.AuctionHouseFrame, "still docked")
+  eq(tab("Snipe").__enabled, true, "Snipe usable at the AH")
+  QF.toggleLedger()
+  eq(QF.panel.__shown, false, "hidden")
 end)
 
-T("summary lines: signed profit, flips, win rate, ROI, hold; holding line", function()
-  local w = win()
-  local function line(prefix) return find(function(f) return f.__parent == w and type(f.__text) == "string" and f.__text:find("^" .. prefix) end).__text end
-  eq(line("Last 7 days"), "Last 7 days: -1100c · 1 flips · 0% won · ROI -52% · held 3.0 d", "7 days")
-  eq(line("Last 30 days"), "Last 30 days: -650c · 2 flips · 50% won · ROI -5% · held 36.5 h", "30 days")
-  eq(line("All time"), "All time: -450c · 3 flips · 67% won · ROI 43% · held 24.0 h", "all time")
-  eq(line("Holding:"), "Holding: 3 items · 4260c tied up · 2 stale", "holding")
-end)
-
-T("Flips: newest sale first, profit green/red with sign, farmed marker", function()
-  eq(btn("Flips", win()).__enabled, false, "active mode disabled")
-  eq(btn("Holding", win()).__enabled, true, "other modes enabled")
-  local r = shownRows()
-  eq(#r, 4, "four flips")
-  eq(r[1].text.__text, "C  |cff808080farmed|r", "farmed marker")
-  eq(r[1].sub.__text, "|cff40ff40+490c|r · ROI 4900% · held 2.0 h · 1 post · " .. day(NOW - D + 2 * H), "farmed sub")
-  eq(r[2].text.__text, "B", "B")
-  eq(r[2].sub.__text, "|cffff4040-1100c|r · ROI -52% · held 3.0 d · 1 post · " .. day(NOW - 2 * D), "loss in red with minus")
-  eq(r[3].text.__text, "A", "A")
-  eq(r[3].sub.__text, "|cff40ff40+450c|r · ROI 43% · held 1.0 h · 1 post · " .. day(NOW - 10 * D + H), "A sub")
-  eq(r[4].text.__text, "Z", "oldest last")
-  eq(r[4].sub.__text, "|cff40ff40+200c|r · ROI 200% · held 24.0 h · 0 posts · " .. day(NOW - 39 * D), "Z sub")
-end)
-
-T("Holding: oldest first, STALE by age or posts, listed vs in bags", function()
+T("/qf ledger with the AH closed floats the panel; opening the AH re-docks it", function()
+  setAH(false)
+  eq(QF.panel.__shown, false, "hidden with the AH")
   local builds = count("QF.ledger")
-  click(btn("Holding", win()))
-  eq(count("QF.ledger"), builds + 1, "mode switch rebuilds once")
-  eq(btn("Holding", win()).__enabled, false, "active mode disabled")
-  eq(btn("Flips", win()).__enabled, true, "flips enabled")
+  QF.toggleLedger()
+  local p = QF.panel
+  eq(p.__shown, true, "floating ledger shown")
+  eq(#p.__points, 1, "one anchor")
+  eq(p.__points[1][1], "CENTER", "centered")
+  eq(page().__shown, true, "on the Ledger tab")
+  eq(count("QF.ledger"), builds + 1, "one build")
+  local snipe = tab("Snipe")
+  eq(snipe.__enabled, false, "Snipe disabled while floating")
+  eq(snipe.tooltipText, "Open the auction house", "tooltip")
+  eq(snipe.__motion, true, "a disabled tab still gets OnEnter, so the tooltip shows")
+  eq(find(function(f) return f.__text == "Scan" end).__enabled, false, "no Scan away from the AH")
+  eq(lastCall("Frame:SetClampRectInsets").args[4], -24, "the tabs are inside the clamp rect")
+  assert(lastCall("Frame:SetMovable") and lastCall("Frame:RegisterForDrag"), "movable")
+  assert(lastCall("Frame:SetClampedToScreen"), "clamped")
+  local moves = count("Frame:StartMoving")
+  p.__scripts.OnDragStart(p)
+  eq(count("Frame:StartMoving"), moves + 1, "drags while floating")
+  setAH(false) -- a close while floating
+  eq(p.__shown, true, "the floating ledger stays until its X")
+  setAH(true)
+  eq(#p.__points, 1, "one anchor")
+  eq(p.__points[1][1], "TOPLEFT", "docked")
+  eq(p.__points[1][2], G.AuctionHouseFrame, "to AuctionHouseFrame")
+  eq(p.__points[1][3], "TOPRIGHT", "right of it")
+  eq(snipe.__enabled, true, "Snipe enabled again")
+  eq(snipe.tooltipText, nil, "no tooltip")
+  eq(page().__shown, true, "stays on the Ledger tab")
+  p.__scripts.OnDragStart(p)
+  eq(count("Frame:StartMoving"), moves + 1, "a docked panel does not move")
+  setAH(false)
+  eq(p.__shown, false, "a docked panel closes with the AH")
+  QF.toggleLedger()
+  eq(p.__points[1][1], "CENTER", "floats again")
+  p:Hide() -- its X
+  setAH(true)
+  eq(snipePage().__shown, true, "opening the AH on a hidden panel shows Snipe")
+  eq(p.__points[1][2], G.AuctionHouseFrame, "docked")
+  click(tab("Ledger"))
+end)
+
+T("range: 7 days hides older flips and picks the 7-day cards; 30 days and All time widen both", function()
+  eq(btn("7 days").__locked, true, "7 days selected first")
+  eq(btn("30 days").__alpha, 0.7, "others dimmed")
+  local r = shownRows()
+  eq(#r, 2, "two flips sold within 7 days")
+  eq(r[1].name.__text, "|cffffffffC|r  |cff808080farmed|r", "newest first, farmed suffix, white without a link")
+  eq(r[2].name.__text, "|cffa335eeB|r", "B")
+  eq(card("Realized profit"), RED .. "-1100c|r", "7-day profit, red with minus")
+  eq(card("Win rate"), "0%", "win rate")
+  eq(card("Median ROI"), "-52%", "median ROI")
+  eq(card("Median hold"), "7.0 d", "median hold: B counts by its sale time")
+  click(btn("30 days"))
+  eq(btn("30 days").__locked, true, "30 days selected")
+  eq(btn("7 days").__locked, false, "7 days not")
+  eq(#shownRows(), 3, "A is within 30 days")
+  eq(card("Realized profit"), RED .. "-650c|r", "30-day profit")
+  eq(card("Win rate"), "50%", "30-day win rate")
+  eq(card("Median ROI"), "-5%", "30-day ROI")
+  eq(card("Median hold"), "3.5 d", "30-day hold")
+  click(btn("All time"))
+  r = shownRows()
+  eq(#r, 4, "all four flips")
+  eq(r[4].name.__text, "|cffffffffZ|r", "oldest last")
+  eq(card("Realized profit"), RED .. "-450c|r", "all-time profit")
+  eq(card("Win rate"), "67%", "all-time win rate")
+  eq(card("Median ROI"), "43%", "all-time ROI")
+  eq(card("Median hold"), "24.0 h", "all-time hold")
+  click(btn("7 days"))
+end)
+
+T("range cut is exactly 7 and 30 days; 100g+ cells and the tied-up line show whole gold", function()
+  local saved = db.log
+  db.log = {
+    ev(NOW - 31 * D, "buy", "W", { amt = 1502530 }), ev(NOW - 30.1 * D, "sold", "W", { amt = 3005060 }),
+    ev(NOW - 31 * D, "buy", "X", { amt = 1 }), ev(NOW - 29.9 * D, "sold", "X", { amt = 2 }),
+    ev(NOW - 8 * D, "buy", "Y", { amt = 1 }), ev(NOW - 7.1 * D, "sold", "Y", { amt = 2 }),
+    ev(NOW - 8 * D, "buy", "V", { amt = 1 }), ev(NOW - 6.9 * D, "sold", "V", { amt = 2 }),
+    ev(NOW - H, "buy", "U", { amt = 1502530 }),
+  }
+  click(btn("Flips"))
+  click(btn("7 days"))
+  eq(#shownRows(), 1, "6.9 d in, 7.1 d out")
+  click(btn("30 days"))
+  eq(#shownRows(), 3, "29.9 d in, 30.1 d out")
+  click(btn("All time"))
+  eq(cells(shownRows()[4]), "1500000c | 3000000c | " .. GREEN .. "+1500000c|r | 100% | 21.6 h | 0", "100g+ cells show whole gold")
+  eq(text("Gold tied up"), "Gold tied up: 1500000c in 1 open lot", "tied-up line rounds")
+  click(btn("Holding"))
+  eq(cells(shownRows()[1]), "1500000c | 1.0 h | 0 | in bags", "Holding cost rounds")
+  db.log = saved
+  click(btn("Flips"))
+  click(btn("7 days"))
+end)
+
+T("stat cards show '-' with no flips in range", function()
+  local saved = db.log
+  db.log = { ev(NOW - H, "buy", "G", { amt = 700 }) }
+  click(btn("7 days"))
+  eq(card("Realized profit"), GREEN .. "+0c|r", "zero is green with +")
+  eq(card("Win rate"), "-", "no win rate")
+  eq(card("Median ROI"), "-", "no ROI")
+  eq(card("Median hold"), "-", "no hold")
+  eq(text("Best:"), nil, "no best line")
+  db.log = saved
+  click(btn("7 days"))
+end)
+
+T("tied-up line, stale count and Last mail read", function()
+  eq(text("Gold tied up"), "Gold tied up: 4260c in 3 open lots", "tied up")
+  eq(text(RED .. "2 stale"), RED .. "2 stale|r" .. GREY .. " (over 7 days or posted 3+ times)|r", "stale in red")
+  eq(text("Mail not read yet"), "Mail not read yet", "no mail read")
+  db.mailReadAt = NOW - 14 * 60 - 30
+  S.tick() -- the panel's 1 s ticker keeps the line current while the Ledger tab is visible
+  eq(text("Last mail read"), "Last mail read 14 min ago", "minutes since the last inbox pass")
+end)
+
+T("Flips columns: Bought ('-' farmed), Sold, signed Profit, ROI, Held, Posts", function()
+  click(btn("All time"))
+  click(btn("Flips"))
+  eq(btn("Flips").__locked, true, "Flips selected")
+  local header = {}
+  for _, f in ipairs(frames) do
+    if f.__parent == list() and f.__type == "FontString" and f.__text and f.__text ~= "" then header[#header + 1] = f.__text end
+  end
+  eq(table.concat(header, ","), "Item,Bought,Sold,Profit,ROI,Held,Posts", "columns")
+  local r = shownRows()
+  eq(cells(r[1]), "- | 500c | " .. GREEN .. "+490c|r | - | 2.0 h | 1", "farmed C: no buy, no ROI")
+  eq(cells(r[2]), "2000c | 1000c | " .. RED .. "-1100c|r | -52% | 7.0 d | 1", "loss B")
+  eq(cells(r[3]), "1000c | 1500c | " .. GREEN .. "+450c|r | 43% | 1.0 h | 1", "A")
+  eq(cells(r[4]), "100c | 300c | " .. GREEN .. "+200c|r | 200% | 24.0 h | 0", "Z")
+end)
+
+T("links: names, icons, borders and tooltips from the newest log link; white without one", function()
+  local r = shownRows()
+  eq(r[2].name.__text, "|cffa335eeB|r", "B coloured by its newest (cached) link")
+  eq(r[2].icon.__tex, 2201, "icon from the newest link")
+  eq(r[2].border.__vc[1], 0.6, "border tinted")
+  eq(r[3].name.__text, "|cff0070ddA|r", "uncached link: the colour code in the link")
+  eq(r[3].icon.__tex, 2100, "A icon")
+  eq(r[1].icon.__tex, "Interface\\Icons\\INV_Misc_QuestionMark", "no link: a question mark")
+  eq(r[1].border.__vc[1], 1, "white border")
+  eq(QF.ledger().links.B, LINK_B, "QF.ledger().links: newest link per name")
+  r[3].__scripts.OnEnter(r[3])
+  eq(lastCall("GameTooltip:SetHyperlink").args[1], LINK_A, "tooltip from the link")
+  eq(calls[#calls].name, "GameTooltip:Show", "shown")
+  local n = count("GameTooltip:SetHyperlink")
+  r[1].__scripts.OnEnter(r[1])
+  eq(count("GameTooltip:SetHyperlink"), n, "no link, no item tooltip")
+  eq(calls[#calls].name, "GameTooltip:Hide", "nothing to show")
+  r[1].__scripts.OnLeave(r[1])
+  eq(calls[#calls].name, "GameTooltip:Hide", "hidden on leave")
+end)
+
+T("Holding: oldest first, cost + deposits, held, posts, listed / in bags with a STALE tag", function()
+  local builds = count("QF.ledger")
+  click(btn("Holding"))
+  eq(count("QF.ledger"), builds + 1, "view switch rebuilds once")
+  eq(btn("Holding").__locked, true, "Holding selected")
+  eq(btn("Flips").__locked, false, "Flips not")
   local r = shownRows()
   eq(#r, 3, "three open lots")
-  eq(r[1].text.__text, "D  |cffff8000STALE|r", "stale by age")
-  eq(r[1].sub.__text, "cost 3000c · held 8.0 d · 0 posts · in bags", "D sub")
-  eq(r[2].text.__text, "E  |cffff8000STALE|r", "stale by 3 posts")
-  eq(r[2].sub.__text, "cost 560c · held 2.0 d · 3 posts · listed", "E sub: cost + deposits, 48 h shows as days")
-  eq(r[3].text.__text, "G", "fresh lot")
-  eq(r[3].sub.__text, "cost 700c · held 1.0 h · 0 posts · in bags", "G sub")
+  eq(r[1].name.__text, "|cffffffffD|r", "D oldest")
+  eq(cells(r[1]), "3000c | 8.0 d | 0 | in bags  |cffff8000STALE|r", "stale by age")
+  eq(cells(r[2]), "560c | 2.0 d | 3 | listed  |cffff8000STALE|r", "stale by 3 posts; cost + deposits; 48 h as days")
+  eq(cells(r[3]), "700c | 1.0 h | 0 | in bags", "fresh lot")
 end)
 
-T("Items: best first, farmed excluded, signed profit", function()
-  click(btn("Items", win()))
+T("Items: best first; Best and Worst lines, Worst hidden under 2 items", function()
+  click(btn("Items"))
   local r = shownRows()
-  eq(#r, 3, "three items")
-  eq(r[1].text.__text, "A", "best")
-  eq(r[1].sub.__text, "1 flips · +450c · 1 won", "A")
-  eq(r[2].text.__text, "Z", "second")
-  eq(r[3].text.__text, "B", "worst")
-  eq(r[3].sub.__text, "1 flips · -1100c · 0 won", "B negative")
-  click(btn("Flips", win()))
+  eq(#r, 3, "three items, farmed excluded")
+  eq(r[1].name.__text, "|cff0070ddA|r", "best")
+  eq(cells(r[1]), "1 | " .. GREEN .. "+450c|r | 1", "A")
+  eq(r[3].name.__text, "|cffa335eeB|r", "worst")
+  eq(cells(r[3]), "1 | " .. RED .. "-1100c|r | 0", "B")
+  eq(text("Best:"), "Best: |cff0070ddA|r " .. GREEN .. "+450c|r over 1 flip", "best line")
+  eq(text("Worst:"), "Worst: |cffa335eeB|r " .. RED .. "-1100c|r over 1 flip", "worst line")
+  local saved = db.log
+  db.log = { ev(NOW - 2 * H, "buy", "A", { amt = 1 }), ev(NOW - H, "sold", "A", { amt = 3 }),
+    ev(NOW - 2 * H, "buy", "A", { amt = 1 }), ev(NOW - H, "sold", "A", { amt = 3 }) }
+  click(btn("Items"))
+  eq(text("Best:"), "Best: |cffffffffA|r " .. GREEN .. "+4c|r over 2 flips", "plural")
+  eq(text("Worst:"), nil, "no Worst line with one item")
+  db.log = saved
+  click(btn("Flips"))
 end)
 
-T("Export: copy box with the CSV, highlighted and focused; Escape hides it", function()
-  click(btn("Export", win()))
+T("Export CSV: copy box with the CSV, highlighted and focused; Escape hides it", function()
+  click(btn("Export CSV"))
   local eb = find(function(f) return f.__type == "EditBox" and f.__parent.__type == "ScrollFrame" end)
   assert(eb, "edit box")
   local box = eb.__parent.__parent
@@ -328,15 +528,38 @@ T("Export: copy box with the CSV, highlighted and focused; Escape hides it", fun
   eq(box.__shown, false, "Escape hides")
 end)
 
-T("onLog refreshes only while the window is shown", function()
-  eq(win().__shown, true, "shown")
+T("refreshes create no frames, font strings or textures", function()
+  local function created()
+    local n = 0
+    for _, c in ipairs(calls) do
+      if c.name == "CreateFrame" or c.name:find(":Create") then n = n + 1 end
+    end
+    return n
+  end
+  local n, builds = created(), count("QF.ledger")
+  click(btn("30 days"))
+  click(btn("Holding"))
+  click(btn("Items"))
+  click(btn("Flips"))
+  click(btn("7 days"))
+  eq(count("QF.ledger"), builds + 5, "five refreshes")
+  eq(created(), n, "nothing created")
+end)
+
+T("onLog refreshes only while the Ledger tab is visible", function()
+  eq(page().__shown and QF.panel.__shown, true, "Ledger tab shown")
   local builds = count("QF.ledger")
   db.log[#db.log + 1] = ev(NOW - 60, "buy", "N", { amt = 5 })
   db.log[#db.log + 1] = ev(NOW - 30, "sold", "N", { amt = 9 })
   for _, fn in ipairs(QF.onLog) do fn(db.log[#db.log]) end
   eq(count("QF.ledger"), builds + 1, "one build on a log event while shown")
-  eq(shownRows()[1].text.__text, "N", "new sale on top")
-  QF.toggleLedger()
+  eq(shownRows()[1].name.__text, "|cffffffffN|r", "new sale on top")
+  click(tab("Snipe"))
+  builds = count("QF.ledger")
+  for _, fn in ipairs(QF.onLog) do fn(db.log[#db.log]) end
+  eq(count("QF.ledger"), builds, "no build on the Snipe tab")
+  click(tab("Ledger"))
+  QF.panel:Hide()
   builds = count("QF.ledger")
   for _, fn in ipairs(QF.onLog) do fn(db.log[#db.log]) end
   eq(count("QF.ledger"), builds, "no build while hidden")

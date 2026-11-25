@@ -1,5 +1,5 @@
 -- QuickFlipsProbe: one-off checks of the WoW Forever client for QuickFlips. Never shipped.
--- Every check prints one line to chat and appends to QuickFlipsProbeDB.log; the developer reads
+-- Every check prints one line to chat and appends to QuickFlipsProbeDB.log; the results are read from
 -- WTF\Account\*\SavedVariables\QuickFlipsProbe.lua after a /reload.
 -- Rules: nothing here runs an AH action without a click. Searches are passive (we only
 -- listen while the user uses Blizzard's UI); the only queries we send are /qfp rep and /qfp owned,

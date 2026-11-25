@@ -217,6 +217,16 @@ T("a sold mail logs one sold event from the header money and the newest same-nam
   ok(math.abs(raw.daysLeft * 86400 - (EDGE - 1 - A.time)) < 1e-3, "daysLeft kept raw")
 end)
 
+T("every inbox pass stamps db.mailReadAt; QF.ledger().links maps each name to its newest link", function()
+  local QF = A.QF
+  QF.db.mailReadAt = 0
+  A.fire("MAIL_INBOX_UPDATE") -- nothing new in it
+  eq(QF.db.mailReadAt, A.time, "stamped with QF.now()")
+  local links = QF.ledger().links
+  eq(links["Linen Cloth"], LINEN2, "the newest Linen Cloth link")
+  eq(links["Bolt of Linen"], BOLT, "Bolt of Linen")
+end)
+
 T("the same mail is logged once: repeated updates, a /reload, and 1 s jitter across a bucket edge", function()
   local db = A.QF.db
   local function sold() return count(db.log, "sold") end

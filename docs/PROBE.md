@@ -1,6 +1,6 @@
 # QuickFlipsProbe checklist (phase 0)
 
-QuickFlipsProbe is a throwaway addon. For each check it prints a short line to chat and saves the details for the developer to read. It never buys, posts or searches on its own. The only purchase or post happens when **you** click its button, and buying is capped at 1 gold by default.
+QuickFlipsProbe is a throwaway addon. For each check it prints a short line to chat and saves the details to read afterwards. It never buys, posts or searches on its own. The only purchase or post happens when **you** click its button, and buying is capped at 1 gold by default.
 
 ## Before you start
 1. **Fully restart WoW Forever**, because new addon folders only appear after a restart.
@@ -32,7 +32,7 @@ QuickFlipsProbe's button appears near the bottom-middle of the screen. Move it w
 ## When you're done
 1. `/qfp status` shows the counts for each check.
 2. **`/reload`**, which writes the file to disk.
-3. Tell the developer it's done. The developer reads `_forever_\WTF\Account\<account>\SavedVariables\QuickFlipsProbe.lua` read-only.
+3. Report back that it's done. The check afterwards reads `_forever_\WTF\Account\<account>\SavedVariables\QuickFlipsProbe.lua` read-only.
 
 You can do this over several sittings:
 - The last 20 results of each check are kept until `/qfp clear`.

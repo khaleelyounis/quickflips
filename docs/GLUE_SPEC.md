@@ -4,7 +4,7 @@ This spec builds on the pure core (`docs/CORE_SPEC.md`: `ns.Core`, `ns.Ledger`) 
 
 **Target:** World of Warcraft: Forever, client 1.60.1 (build 71091), with the retail 12.1.5 UI/API. TOC `## Interface: 16001`; Lua 5.1.
 
-**API ground truth:** Blizzard's generated docs on the `forever` branch: `https://raw.githubusercontent.com/Gethe/wow-ui-source/forever/Interface/AddOns/Blizzard_APIDocumentationGenerated/<X>Documentation.lua`. Local copies of the AH sources and docs may be under `<scratch>\ahsrc` and `\docs`.
+**API ground truth:** Blizzard's generated docs on the `forever` branch: `https://raw.githubusercontent.com/Gethe/wow-ui-source/forever/Interface/AddOns/Blizzard_APIDocumentationGenerated/<X>Documentation.lua`. Local copies of the AH sources and docs were kept in a temporary scratch folder (`ahsrc`, `docs`), not in the repo.
 - Verify every enum and field name there, e.g. `Enum.AuctionHouseFilter.*`, `Enum.AuctionHouseSortOrder.*`, `Enum.ItemClass`, `ItemSearchResultInfo`, `BrowseResultInfo`.
 - Never read the local Auctionator, Baganator or Syndicator folders (author request; All Rights Reserved).
 

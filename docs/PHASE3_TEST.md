@@ -26,14 +26,14 @@ Phase 3 reads your auction mail (sold, expired, canceled) and turns your logged 
 
 ## When you're done
 1. **`/reload`**, which writes the saved data to disk.
-2. Tell the developer it's done, and include:
+2. Report back that it's done, and include:
    - any Lua error popup (the first few lines are enough);
    - whether the flips and their profit look right compared with what you remember paying and selling for;
    - whether any sale showed up twice;
    - whether you saw the "Sold" chat line;
    - anything that looks off in the ledger window.
 
-The developer reads `_forever_\WTF\Account\<account>\SavedVariables\QuickFlips.lua` read-only. That includes a copy of the last 20 auction mails, so the developer can check the mail details against the real game.
+The check afterwards reads `_forever_\WTF\Account\<account>\SavedVariables\QuickFlips.lua` read-only. That file includes a copy of the last 20 auction mails, so the mail details can be checked against the real game.
 
 Notes:
 - The sale money arrives by mail about an hour after the sale, so a flip appears only once that mail is in your inbox and you open the mailbox.

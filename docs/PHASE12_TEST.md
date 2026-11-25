@@ -33,14 +33,14 @@ Market values need history. One scan gives one day of data, and a "deal" needs a
 ## When you're done
 1. `/qf opt minDays 3` puts the market rule back to its normal three days.
 2. **`/reload`**, which writes the saved data to disk.
-3. Tell the developer it's done, and include:
+3. Report back that it's done, and include:
    - any Lua error popup (the first few lines are enough);
    - whether the panel and its button sat in the right place the very first time you opened the AH;
    - the "Scan done" line, and whether the game froze during the scan;
    - whether you found the key binding, and under which heading;
    - whether Buy worked, or the exact message if it was blocked.
 
-The developer reads `_forever_\WTF\Account\<account>\SavedVariables\QuickFlips.lua` read-only.
+The check afterwards reads `_forever_\WTF\Account\<account>\SavedVariables\QuickFlips.lua` read-only.
 
 Notes:
 - Closing the AH during a scan cancels it ("scan aborted"), and the 15-minute wait still applies.

@@ -67,6 +67,13 @@ function M.UnregisterEvent(f, e) f.__events[e] = nil end
 function M.RegisterForClicks(f, ...) f.__clicks = { ... } end
 function M.SetPoint(f, ...) f.__points[#f.__points + 1] = { ... } end
 function M.ClearAllPoints(f) f.__points = {} end
+function M.IsVisible(f)
+  while f do
+    if not f.__shown then return false end
+    f = f.__parent
+  end
+  return true
+end
 local function newObj(otype, name, parent, tpl, label)
   local o = setmetatable({ __type = otype, __name = name, __parent = parent, __template = tpl, __label = label or otype,
     __scripts = {}, __events = {}, __points = {}, __shown = true, __enabled = true }, Obj)
@@ -167,7 +174,8 @@ G.Enum = {
   AuctionHouseSortOrder = { Price = 0, Name = 1, Level = 2, Bid = 3, Buyout = 4 },
 }
 G.SOUNDKIT = { RAID_WARNING = 8959 }
-G.ITEM_QUALITY_COLORS = { [1] = { hex = "|cffffffff" }, [2] = { hex = "|cff1eff00" }, [3] = { hex = "|cff0070dd" }, [4] = { hex = "|cffa335ee" } }
+G.ITEM_QUALITY_COLORS = { [1] = { hex = "|cffffffff", r = 1, g = 1, b = 1 }, [2] = { hex = "|cff1eff00", r = 0.1, g = 1, b = 0 },
+  [3] = { hex = "|cff0070dd", r = 0, g = 0.4, b = 0.9 }, [4] = { hex = "|cffa335ee", r = 0.6, g = 0.2, b = 0.9 } }
 G.SlashCmdList = {}
 G.date = os.date
 G.AUCTION_SOLD_MAIL_SUBJECT = "Auction successful: %s"
@@ -176,6 +184,7 @@ G.AUCTION_WON_MAIL_SUBJECT = "Auction won: %s"
 G.AUCTION_REMOVED_MAIL_SUBJECT = "Auction canceled: %s"
 G.ERR_AUCTION_SOLD_S = "A buyer has been found for your auction of %s."
 G.UIParent = newObj("Frame", "UIParent", nil, nil, "UIParent")
+G.GameTooltip = newObj("Frame", "GameTooltip", nil, nil, "GameTooltip")
 -- G.AuctionHouseFrame stays nil until the first AH open: Blizzard_AuctionHouseUI loads on demand
 
 local function itemInfo(x)
@@ -219,6 +228,7 @@ local API = {
     RequestLoadItemDataByID = function(id) W.loaded[id] = true end,
     GetItemInfo = itemInfo,
     GetItemQualityByID = function() return 2 end,
+    GetItemIconByID = function(x) return 5000 end,
   },
   C_Map = { GetBestMapForUnit = function() return W.map end },
   C_TransmogCollection = { PlayerHasTransmogByItemInfo = function() return W.hasTransmog end },
@@ -434,7 +444,7 @@ T("tooltip on a scanned item", function()
 end)
 
 T("create a saved search in the editor", function()
-  local newBtn = find(function(f) return f.__text == "New" and f.__parent == panel end)
+  local newBtn = find(function(f) return f.__text == "New" and f.__parent.__parent == panel end) -- on the Snipe tab
   click(newBtn)
   local editor = find(function(f) return rawget(f, "inputs") end)
   eq(editor.__shown, true, "editor open")
@@ -475,11 +485,17 @@ T("key binding sends one browse query; results become deals", function()
   eq(count("PlaySound"), 1, "one sound"); ok(said("2 new deal(s) in Green legs"), "chat line")
   local list = find(function(f) return rawget(f, "rows") and f.rows[1].item == deals[1] end)
   ok(list, "deal list shows the deals")
-  ok(list.rows[1].text.__text:find("Green Iron Leggings", 1, true) and list.rows[1].text.__text:find("NEW", 1, true), "row 1")
-  ok(list.rows[1].sub.__text:find("mkt 41000c (M)", 1, true) and list.rows[1].sub.__text:find("155%", 1, true), "row 1 numbers: " .. list.rows[1].sub.__text)
-  ok(list.rows[2].text.__text:find("VENDOR", 1, true), "row 2 badge")
-  ok(list.rows[2].sub.__text:find("+200c", 1, true), "vendor profit shown")
-  eq(list.rows[2].sub.__text:find("%", 1, true), nil, "no ROI without a market value")
+  local r1, r2 = list.rows[1], list.rows[2]
+  eq(r1.name.__text, "|cff1eff00Green Iron Leggings|r", "row 1 name in its quality colour")
+  ok(r1.tags.__text:find("NEW", 1, true), "row 1 NEW")
+  eq(r1.meta.__text, "ilvl 31", "item level")
+  eq(r1.cells[2].__text, "15000c", "price")
+  eq(r1.cells[3].__text, "41000c |cff808080M|r", "market and source")
+  eq(r1.cells[4].__text, "|cff1eff00+23350c|r", "profit, signed and green")
+  eq(r1.cells[5].__text, "|cff1eff00155%|r", "ROI")
+  ok(r2.tags.__text:find("VENDOR", 1, true), "row 2 badge")
+  eq(r2.cells[4].__text, "|cff1eff00+200c|r", "vendor profit shown")
+  eq(r2.cells[5].__text, "", "no ROI for a vendor flip")
 end)
 
 T("open a deal: one item search; Data and Sniper both see the results", function()
@@ -527,15 +543,19 @@ T("Buy: OnClick makes exactly one API call, PlaceBid; the purchase is logged", f
   ok(tooltip(GIL):find("Your last buy=15000c", 1, true), "tooltip shows the buy")
 end)
 
-T("ledger: /qf ledger opens it; buy, post and sold mail make one flip and the open window lists it", function()
+T("ledger: /qf ledger opens the Ledger tab; buy, post and sold mail make one flip and the tab lists it", function()
   slash("ledger")
-  local title = find(function(f) return f.__text == "QuickFlips ledger" end)
-  ok(title, "ledger window created")
-  local win = title.__parent
-  eq(win.__shown, true, "shown"); eq(win.__name, nil, "no global name")
-  local list = find(function(f) return rawget(f, "rows") and f.__parent == win end)
-  local function line(prefix) return find(function(f) return f.__parent == win and (f.__text or ""):find(prefix, 1, true) == 1 end) end
-  eq(line("Holding:").__text, "Holding: 1 items · 15000c tied up · 0 stale", "the buy is held")
+  local page = find(function(f) return f.__text == "Export CSV" end).__parent
+  eq(page.__parent, panel, "a page of the panel, not a window"); eq(page.__shown, true, "Ledger tab shown")
+  eq(panel.__shown, true, "panel shown"); eq(panel.__points[1][2], G.AuctionHouseFrame, "docked at the AH")
+  local list = find(function(f) return rawget(f, "rows") and f.__parent == page and f.__shown end)
+  local function line(prefix) return find(function(f) return f.__parent == page and (f.__text or ""):find(prefix, 1, true) == 1 end) end
+  local function card(title)
+    local box = find(function(f) return f.__text == title end).__parent
+    return find(function(f) return f.__parent == box and f.__type == "FontString" and f.__text ~= title end).__text
+  end
+  eq(line("Gold tied up:").__text, "Gold tied up: 15000c in 1 open lot", "the buy is held")
+  eq(line("Mail not read yet").__text, "Mail not read yet", "no inbox pass yet")
   -- post from Blizzard's UI: the link and deposit arrive with the owned-auctions list
   fire("AUCTION_HOUSE_AUCTION_CREATED", 601)
   advance(30)
@@ -557,12 +577,14 @@ T("ledger: /qf ledger opens it; buy, post and sold mail make one flip and the op
   local led = QF.ledger()
   eq(#led.flips, 1, "one flip"); eq(led.flips[1].profit, profit, "profit = money - cost - dep, the toast agrees")
   eq(#led.open, 0, "nothing held")
-  eq(list.rows[1].text.__text, "Green Iron Leggings", "window refreshed on the sale")
-  ok(list.rows[1].sub.__text:find("|cff40ff40+" .. profit .. "c|r", 1, true), "flip row: " .. list.rows[1].sub.__text)
-  ok(line("All time:").__text:find("+" .. profit .. "c · 1 flips", 1, true), "summary: " .. line("All time:").__text)
-  eq(line("Holding:").__text, "Holding: 0 items · 0c tied up · 0 stale")
-  click(find(function(f) return f.__text == "Ledger" and f.__parent == panel end))
-  eq(win.__shown, false, "the AH panel's Ledger button hides it")
+  eq(list.rows[1].name.__text, "|cff1eff00Green Iron Leggings|r", "refreshed on the sale, coloured by the log's link")
+  eq(list.rows[1].cells[4].__text, "|cff1eff00+" .. profit .. "c|r", "flip profit")
+  eq(card("Realized profit"), "|cff1eff00+" .. profit .. "c|r", "7-day card")
+  eq(line("Gold tied up:").__text, "Gold tied up: 0c in 0 open lots")
+  eq(QF.db.mailReadAt, W.time, "readInbox stamps the pass")
+  eq(line("Last mail read").__text, "Last mail read 0 min ago", "last mail read")
+  click(find(function(f) return f.__text == "Snipe" and f.__parent == panel end))
+  eq(page.__shown, false, "the Snipe tab hides the Ledger tab")
 end)
 
 T("events, timers, tickers and OnUpdate never send a query (rule 2)", function()

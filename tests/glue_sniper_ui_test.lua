@@ -52,6 +52,7 @@ function M.GetChecked(f) return f.__checked end
 function M.RegisterEvent(f, e) f.__events[e] = true end
 function M.UnregisterEvent(f, e) f.__events[e] = nil end
 function M.RegisterForClicks(f, ...) f.__clicks = { ... } end
+function M.SetFocus(f) S.focus = f end
 
 local Obj, newObj = {}
 function M.GetFontString(f) f.__fs = f.__fs or newObj("FontString", nil, f); return f.__fs end
@@ -137,6 +138,7 @@ local GLOBAL_FN = {
   GetMoney = function() return S.money end,
   GetMoneyString = function(c) return c .. "c" end,
   GetBindingKey = function() return S.bindKey end,
+  IsShiftKeyDown = function() return S.shift end,
   PlaySound = function() end,
   print = function(...) S.printed[#S.printed + 1] = table.concat({ ... }, " ") end,
   pcall = pcall,
@@ -563,6 +565,17 @@ T("editor stores gold as copper and percent as a fraction; validates numbers", f
   inp.name.__text = "Cloth legs"
   click(save)
   eq(#db.searches, 1, "duplicate name not saved")
+end)
+
+T("Tab / Shift-Tab move through the editor inputs and wrap", function()
+  local editor = find(function(f) return rawget(f, "inputs") end)
+  local inp = editor.inputs
+  local function tab(eb, shift) S.shift = shift; eb.__scripts.OnTabPressed(eb); S.shift = nil; return S.focus end
+  eq(tab(inp.name), inp.text, "name -> search text")
+  eq(tab(inp.maxPct), inp.minProfit, "max % -> min profit")
+  eq(tab(inp.suffixes), inp.name, "last wraps to first")
+  eq(tab(inp.text, true), inp.name, "shift: search text -> name")
+  eq(tab(inp.name, true), inp.suffixes, "shift: first wraps to last")
 end)
 
 T("delete asks with our own confirm frame", function()

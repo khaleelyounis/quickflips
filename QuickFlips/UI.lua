@@ -228,9 +228,12 @@ local function createEditor()
   editor:SetPoint("BOTTOMRIGHT", -4, 40)
   label(editor, "Saved search", "GameFontHighlight"):SetPoint("TOP", 0, -5)
   editor.inputs, editor.checks = {}, {}
-  for _, f in ipairs(FIELDS) do
+  for i, f in ipairs(FIELDS) do
     local eb = CreateFrame("EditBox", nil, editor, "InputBoxTemplate")
     eb:SetAutoFocus(false)
+    eb:SetScript("OnTabPressed", function() -- Tab / Shift-Tab: next / previous input, wrapping
+      editor.inputs[FIELDS[(i + (IsShiftKeyDown() and -2 or 0)) % #FIELDS + 1][1]]:SetFocus()
+    end)
     eb:SetSize(f[5], 20)
     eb:SetPoint("TOPLEFT", f[3], f[4])
     label(editor, f[2], "GameFontNormalSmall"):SetPoint("RIGHT", eb, "LEFT", -10, 0)

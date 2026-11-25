@@ -8,6 +8,7 @@ local KEEP = {
   [Enum.ItemClass.Battlepet] = true, [Enum.ItemClass.Miscellaneous] = true,
 }
 local NONE = {}
+local READING = { wait = true, main = true, retrywait = true, retry = true } -- phases that need the replicate data
 
 QF.onScanDone = QF.hooks()
 
@@ -31,6 +32,7 @@ local function add(s, key, unit)
   if unit < a.min then a.min = unit end
   a.n = a.n + 1
   a.list[a.n] = unit
+  return a
 end
 
 -- A kept row we could not read: its listings must look neither sold nor new in the diff.
@@ -63,14 +65,17 @@ local function readRow(s, i, isRetry)
   if quality < 2 then return end
   local base = s.base[itemID] -- the item's own name, once per item per scan: the rest of the row's name is its suffix
   if base == nil then
-    base = C_Item.GetItemInfo(itemID) or false
-    s.base[itemID] = base
+    local vendor
+    base, _, _, _, _, _, _, _, _, _, vendor = C_Item.GetItemInfo(itemID)
+    s.base[itemID], s.vendor[itemID] = base or false, vendor -- vendor price: deal deposits, from the same read
   end
   if base and name ~= base then QF.learnSuffix(name, base) end
-  local key = QF.keyFromLink(C_AuctionHouse.GetReplicateItemLink(i))
+  local link = C_AuctionHouse.GetReplicateItemLink(i)
+  local key = QF.keyFromLink(link)
   if not key then return unread(s, itemID, cls) end
   local unit = math.floor(buyout / count)
-  add(s, key, unit)
+  local a = add(s, key, unit)
+  if not a.link then a.link, a.name, a.q, s.cls[key] = link, name, quality, cls end -- for the lists and hour activity
   local idKey = QF.idKey(itemID)
   if key ~= idKey and Core.itemIDFromKey(key) then add(s, idKey, unit) end -- pet keys all share the cage itemID
   s.listings = s.listings + 1
@@ -90,7 +95,8 @@ end
 local function beginCommit(s)
   local prev = QF.prevScan
   if prev and prev.house == s.house and s.t - prev.t <= DIFF_S then
-    s.prev, s.prevUnread = prev.fps, prev.unread or NONE
+    s.prev, s.prevUnread, s.prevCls = prev.fps, prev.unread or NONE, prev.cls
+    s.pairMin = math.floor((s.t - prev.t) / 60 + 0.5) -- minutes this scan pair observed
   end
   s.phase, s.j = s.prev and "prevkeys" or "commit", 0
 end
@@ -105,10 +111,40 @@ local function commitKey(s, k)
       early = d and d.early or 0, late = d and d.late or 0, new = d and d.new or 0 }, s.today, s.keepDays)
   end
   for _, p in ipairs(d and d.earlyPrices or NONE) do s.sold[k] = Core.pushSold(s.sold[k], p, 10) end
+  if d then -- this scan's new and early per class (a diff exists only for keys with listings in either scan)
+    local cls = s.cls[k] or s.prevCls[k]
+    local c = s.act[cls] or { new = 0, early = 0 }
+    s.act[cls], c.new, c.early = c, c.new + d.new, c.early + d.early
+  end
+end
+
+-- After the commit, one link key's cheapest listing against the default deal rule, and its listing count
+-- against the flood rule. Only scan state and saved history are read: no API calls.
+local function judge(s, k)
+  local a, opt, id = s.agg[k], QF.db.opt, Core.itemIDFromKey(k)
+  local deal, market, source = QF.dealFor(a.min, k, id, s.vendor[id], nil, s.ctx)
+  if market and Core.isHit(a.min, { profit = deal.profit, confidence = deal.confidence }, -- market rule only, as Sniper's isDeal
+      { minProfit = opt.defaultMinProfit, maxPct = opt.defaultMaxPct > 0 and opt.defaultMaxPct or nil, market = market }) then
+    Core.pushTop(s.deals, { key = k, link = a.link, name = a.name, quality = a.q, price = a.min, profit = deal.profit,
+      market = market, source = source }, 50, "profit")
+  end
+  local ratio = Core.floodRatio(s.h[k], s.today)
+  if ratio then Core.pushTop(s.floods, { key = k, name = a.name, quality = a.q, n = a.n, ratio = ratio }, 30, "ratio") end
 end
 
 local function finish(s)
-  local p = { t = s.t, house = s.house, fps = s.cur, unread = s.unread } -- session memory only
+  local db = QF.db
+  db.scanDeals = { t = s.t, house = s.house, list = s.deals }
+  db.flooded = { t = s.t, house = s.house, list = s.floods }
+  if s.pairMin then -- a scan pair: its minutes and its activity per class, under the scan's server hour
+    local rows = db.hours[s.house]
+    local day = rows[s.today] or {}
+    rows[s.today] = day
+    day.m = Core.hourAdd(day.m, s.hour, s.pairMin, 1)
+    for cls, c in pairs(s.act) do day[cls] = Core.hourAdd(day[cls], s.hour, c.new, c.early) end
+    Core.pruneDays(rows, s.today, s.keepDays)
+  end
+  local p = { t = s.t, house = s.house, fps = s.cur, unread = s.unread, cls = s.cls } -- session memory only
   QF.prevScan = p
   C_Timer.After(DIFF_S, function() if QF.prevScan == p then QF.prevScan = nil end end) -- too old to diff: free it
   QF.scanSkipped = s.skipped
@@ -163,6 +199,16 @@ function WORK.commit(s)
     s.j = s.j + 1
     commitKey(s, s.keys[s.j])
   else
+    s.phase, s.j = "judge", 0
+  end
+end
+
+-- Link keys with listings this scan only: an itemID key repeats its variants' listings.
+function WORK.judge(s)
+  if s.j < #s.keys then
+    s.j = s.j + 1
+    if s.cur[s.keys[s.j]] then judge(s, s.keys[s.j]) end
+  else
     finish(s)
   end
 end
@@ -185,7 +231,7 @@ end)
 
 -- Closing the AH discards the replicate data; the commit no longer reads it, so it may finish.
 QF.onAH(function(open)
-  if not open and scan and scan.phase ~= "prevkeys" and scan.phase ~= "commit" then
+  if not open and scan and READING[scan.phase] then
     stop()
     QF.say("scan aborted: the Auction House closed.")
   end
@@ -207,8 +253,10 @@ function QF.startScan()
     return
   end
   db.lastScan = QF.now()
-  local s = { t = db.lastScan, house = QF.house(), today = QF.today(), keepDays = db.opt.keepDays, phase = "wait",
-    agg = {}, keys = {}, cur = {}, seen = {}, retry = {}, asked = {}, unread = {}, base = {}, listings = 0, items = 0, skipped = 0 }
+  local c = QF.ctx()
+  local s = { t = db.lastScan, house = c.house, today = c.today, ctx = c, hour = (GetGameTime()), keepDays = db.opt.keepDays,
+    phase = "wait", agg = {}, keys = {}, cur = {}, seen = {}, retry = {}, asked = {}, unread = {}, base = {}, vendor = {},
+    cls = {}, act = {}, deals = {}, floods = {}, listings = 0, items = 0, skipped = 0 }
   s.h, s.sold = db.h[s.house], db.sold[s.house]
   scan = s
   frame:RegisterEvent("REPLICATE_ITEM_LIST_UPDATE")

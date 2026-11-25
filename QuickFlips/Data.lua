@@ -21,7 +21,8 @@ local function defaults()
     mailSeen = {}, -- subject|money -> {expiresAt, ...} (Ledger.newMail)
     mailRaw = {},
     suffixSeen = {}, -- "of the Bear" -> QF.today() it was last seen (QF.learnSuffix)
-  }
+    hours = { F = {}, G = {} }, -- day -> Core hour rows from scan pairs (Scan.lua finish)
+  } -- scanDeals and flooded (Scan.lua finish) stay nil until the first scan
 end
 
 -- fill missing keys only, recursing into tables both sides have
@@ -69,10 +70,22 @@ function QF.itemName(link)
   if id then C_Item.RequestLoadItemDataByID(id) end
 end
 
+-- Log entries whose name is missing (each entry is checked once, as it is appended) or was just filled in
+-- by the post fill: neither this nor a cached QF.ledger() walks the whole log. True when a name changed.
+local pending, checked = {}, 0
+
 function QF.fixNames()
-  for _, r in ipairs(QF.db.log) do
-    if r.link and (r.name == nil or r.name == "") then r.name = QF.itemName(r.link) or r.name end
+  local log, changed = QF.db.log, false
+  for i = checked + 1, #log do
+    local r = log[i]
+    if r.link and (r.name == nil or r.name == "") then pending[r] = true end
   end
+  checked = #log
+  for r in pairs(pending) do
+    r.name = QF.itemName(r.link) or r.name
+    if r.name and r.name ~= "" then pending[r], changed = nil, true end
+  end
+  return changed
 end
 
 -- Suffixes seen in data that already arrives (browse rows, scan rows, log links), for the editor's
@@ -118,63 +131,81 @@ function QF.logEvent(e)
   return r
 end
 
+-- What a quote reads from the game. A scan reads it once at its start, so judging its keys makes no API calls.
+function QF.ctx()
+  return { house = QF.house(), today = QF.today(), copperOK = C_AuctionHouse.SupportsCopperValues() }
+end
+
 -- Market value for one key, plus the history string it read.
-local function marketOf(key)
-  local db, house = QF.db, QF.house()
-  local hist = db.h[house][key]
-  local v, src, n = Core.marketValue({ sold = Core.soldList(db.sold[house][key]), hist = hist,
-    lastSale = QF.lastSale(key), today = QF.today(), minDays = db.opt.minDays })
+local function marketOf(key, c)
+  local db = QF.db
+  local hist = db.h[c.house][key]
+  local v, src, n = Core.marketValue({ sold = Core.soldList(db.sold[c.house][key]), hist = hist,
+    lastSale = QF.lastSale(key), today = c.today, minDays = db.opt.minDays })
   return v, src, n, hist
 end
 
 -- Exact key first, then the itemID key. The history follows whichever key answered.
-local function lookup(key, itemID)
-  local v, src, n, hist = marketOf(key)
+local function lookup(key, itemID, c)
+  local v, src, n, hist = marketOf(key, c)
   if not v and itemID then
-    local v2, src2, n2, hist2 = marketOf(QF.idKey(itemID))
+    local v2, src2, n2, hist2 = marketOf(QF.idKey(itemID), c)
     if v2 or not hist then v, src, n, hist = v2, src2, n2, hist2 end
   end
   return v, src, n, hist
 end
 
-function QF.market(key, itemID)
-  local v, src, n = lookup(key, itemID)
-  return v, src, n
-end
+-- value, source, samples and the history string they came from; c: a QF.ctx(), optional
+function QF.market(key, itemID, c) return lookup(key, itemID, c or QF.ctx()) end
 
-function QF.deposit(vendor, dur)
-  return Core.depositEstimate(vendor, dur, QF.db.opt.k, QF.house() == "G", C_AuctionHouse.SupportsCopperValues())
+function QF.deposit(vendor, dur, c)
+  c = c or QF.ctx()
+  return Core.depositEstimate(vendor, dur, QF.db.opt.k, c.house == "G", c.copperOK)
 end
 
 -- The options Core.deal / Core.maxBuy take (o.market may be nil), the market source and Core.stats.
-local function quote(key, itemID, vendor)
-  local market, source, samples, hist = lookup(key, itemID)
-  local st = Core.stats(hist, QF.today())
-  return { market = market, cut = QF.cut(), deposit = QF.deposit(vendor, 3), str = st.str, samples = samples,
-    vendor = vendor, copperOK = C_AuctionHouse.SupportsCopperValues() }, source, st
+local function quote(key, itemID, vendor, c)
+  c = c or QF.ctx()
+  local market, source, samples, hist = lookup(key, itemID, c)
+  local st = Core.stats(hist, c.today)
+  return { market = market, cut = QF.db.opt.cut[c.house], deposit = QF.deposit(vendor, 3, c), str = st.str,
+    samples = samples, vendor = vendor, copperOK = c.copperOK }, source, st
 end
 
-function QF.dealFor(price, key, itemID, vendor, link)
-  local o, source = quote(key or QF.keyFromLink(link), itemID, vendor)
+-- deal, market, source and the Core.stats behind them (for TRAP)
+function QF.dealFor(price, key, itemID, vendor, link, c)
+  local o, source, st = quote(key or QF.keyFromLink(link), itemID, vendor, c)
   local market = o.market
   if not market and not (vendor and vendor > price) then return nil end
   o.market = market or 0 -- vendor-only flip: no resale value known
-  return Core.deal(price, o), market, source
+  return Core.deal(price, o), market, source, st
+end
+
+-- Scan-pair activity in this house over keepDays (Core.hourTotals); cls nil = every class.
+function QF.hours(cls) return Core.hourTotals(QF.db.hours[QF.house()], QF.today(), QF.db.opt.keepDays, cls) end
+
+function QF.observed()
+  local t = QF.hours()
+  return { minutes = t.minutes, days = t.days }
 end
 
 -- Tooltip
 local function money(c) return GetMoneyString(c, true) end
+local function ago(s)
+  return s >= 2 * 86400 and math.floor(s / 86400) .. " days" or s >= 3600 and math.floor(s / 3600) .. " h" or math.floor(s / 60) .. " min"
+end
 
 TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, data)
   if not QF.db or tt:IsForbidden() or not tt.GetItem then return end
-  local _, link = tt:GetItem()
+  local name, link = tt:GetItem()
   -- tooltip data from SetItemKey (Blizzard's Browse rows) may carry no link, only the itemID
   local key = QF.keyFromLink(link) or (data and data.id and QF.idKey(data.id))
   if not key then return end
   local o, source, st = quote(key, Core.itemIDFromKey(key), (select(11, C_Item.GetItemInfo(link or data.id))))
   local lines = {}
   if o.market then
-    lines[#lines + 1] = { "Market value (" .. source .. ")", money(o.market) }
+    local trend = Core.trendText(st.trend)
+    lines[#lines + 1] = { "Market value (" .. source .. ")", money(o.market) .. (trend and (" " .. trend) or "") }
   end
   if st.listings then
     lines[#lines + 1] = { "Listed · sell-through", st.listings .. " · " .. math.floor(st.str * 100 + 0.5) .. "%" }
@@ -183,13 +214,28 @@ TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, 
   if maxBuy and maxBuy > 0 then
     lines[#lines + 1] = { "Max buy (30% return)", money(maxBuy) }
   end
-  if lastBuy[key] then
-    lines[#lines + 1] = { "Your last buy", money(lastBuy[key]) }
+  -- this name in the ledger: QF.ledger() (Mail.lua) is cached, so a tooltip never replays the log
+  local led = QF.ledger and QF.ledger()
+  local mine = led and led.byName[nameOf(link) or name]
+  local it, sold, lot = mine and mine.item, mine and mine.flips[#mine.flips], mine and mine.open[1]
+  if it then
+    lines[#lines + 1] = { "Your flips", (it.profit < 0 and "|cffff4a3a" or "|cff1eff00") .. it.n .. " · "
+      .. (it.profit < 0 and "-" or "+") .. money(math.abs(it.profit)) .. "|r" }
   end
+  if lastBuy[key] or sold then
+    lines[#lines + 1] = { "Last buy / sell", (lastBuy[key] and money(lastBuy[key]) or "-") .. " / " .. (sold and money(sold.net) or "-") }
+  end
+  if lot then
+    lines[#lines + 1] = { "Open lots", #mine.open .. ", bought " .. ago(QF.now() - lot.buyT) .. " ago" }
+  end
+  local trap, why = Core.isTrap(it, st)
+  if trap then lines[#lines + 1] = { "TRAP: " .. why } end
   if #lines == 0 then return end
   tt:AddLine(" ")
   tt:AddLine("QuickFlips", 1, 0.82, 0)
-  for _, l in ipairs(lines) do tt:AddDoubleLine(l[1], l[2], 1, 1, 1, 1, 1, 1) end
+  for _, l in ipairs(lines) do
+    if l[2] then tt:AddDoubleLine(l[1], l[2], 1, 1, 1, 1, 1, 1) else tt:AddLine(l[1], 1, 0.29, 0.23) end
+  end
 end)
 
 -- Events
@@ -289,6 +335,7 @@ function ev.OWNED_AUCTIONS_UPDATED()
     if r and a.itemLink then
       r.link, r.key, r.name, r.amt = a.itemLink, QF.keyFromLink(a.itemLink), QF.itemName(a.itemLink), a.buyoutAmount
       r.qty = a.quantity
+      pending[r] = true -- the post now joins the ledger replay: fixNames reports it (or names it later)
       -- deposit from the posted duration, worked back from the time left
       local minS, maxS
       if a.timeLeft then minS, maxS = C_AuctionHouse.GetTimeLeftBandInfo(a.timeLeft) end

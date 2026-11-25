@@ -20,17 +20,32 @@ local function newestPost(name)
   end
 end
 
+-- The last build, reused (tooltips, refreshes) until the log changes (onLog, a name fixed, a write that
+-- bypassed logEvent) or it is a minute old, since the 7- and 30-day windows move with time.
+local cache
+QF.onLog(function() cache = nil end)
+
 function QF.ledger()
-  QF.fixNames()
-  local events = L.sortEvents(QF.db.log)
+  local log, now = QF.db.log, QF.now()
+  if not QF.fixNames() and cache and cache.log == log and cache.n == #log and now - cache.at < 60 then return cache end
+  local events = L.sortEvents(log)
   local r = L.replay(events) -- r.flips (sell order), r.open (oldest first)
-  local now = QF.now()
   r.s7, r.s30, r.sAll = L.summary(r.flips, now, 7), L.summary(r.flips, now, 30), L.summary(r.flips, now)
   r.hold = L.openStats(r.open, now)
   r.items = L.byItem(r.flips)
   r.csv = function() return L.csv(r.flips) end
   r.links = {} -- name -> its newest link, for the ledger's icons, colours and tooltips
   for _, e in ipairs(events) do r.links[e.name] = e.link or r.links[e.name] end
+  r.byName = {} -- name -> { item = its r.items row (nil when only farmed), flips = sell order, open = oldest first }
+  local function slot(name)
+    r.byName[name] = r.byName[name] or { flips = {}, open = {} }
+    return r.byName[name]
+  end
+  for _, f in ipairs(r.flips) do table.insert(slot(f.name).flips, f) end
+  for _, lot in ipairs(r.open) do table.insert(slot(lot.name).open, lot) end
+  for _, it in ipairs(r.items) do slot(it.name).item = it end
+  r.log, r.n, r.at = log, #log, now
+  cache = r
   return r
 end
 
@@ -96,7 +111,7 @@ local function saleToast(msg)
   SOLD_PATTERN = SOLD_PATTERN or L.subjectPattern(ERR_AUCTION_SOLD_S)
   local name = msg:match(SOLD_PATTERN)
   if not name or not QF.db then return end
-  local led = QF.ledger() -- fixes names before the post lookup
+  local led = QF.ledger() -- fixes names before the post lookup (and rebuilds if one changed)
   local post, lot = newestPost(name)
   for _, l in ipairs(led.open) do
     if l.name == name and l.posted then lot = l; break end

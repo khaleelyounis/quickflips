@@ -67,6 +67,11 @@ function M.UnregisterEvent(f, e) f.__events[e] = nil end
 function M.RegisterForClicks(f, ...) f.__clicks = { ... } end
 function M.SetPoint(f, ...) f.__points[#f.__points + 1] = { ... } end
 function M.ClearAllPoints(f) f.__points = {} end
+function M.SetHeight(f, h) f.__h = h end
+function M.LockHighlight(f) f.__locked = true end
+function M.UnlockHighlight(f) f.__locked = false end
+function M.SetColorTexture(f, ...) f.__color = { ... } end
+function M.SetTextColor(f, ...) f.__tc = { ... } end
 function M.IsVisible(f)
   while f do
     if not f.__shown then return false end
@@ -234,6 +239,7 @@ local API = {
     GetItemQualityByID = function() return 2 end,
     GetItemIconByID = function(x) return 5000 end,
     GetItemSubClassInfo = function() end, -- the editor falls back to its English labels
+    GetDetailedItemLevelInfo = function() return 28 end,
   },
   C_Map = { GetBestMapForUnit = function() return W.map end },
   C_TransmogCollection = { PlayerHasTransmogByItemInfo = function() return W.hasTransmog end },
@@ -257,6 +263,7 @@ for nsName in pairs(API) do for k, fn in pairs(G[nsName]) do API_FNS[nsName .. "
 local GLOBAL_FN = {
   CreateFrame = function(otype, name, parent, tpl) return newObj(otype, name, parent, tpl) end,
   GetServerTime = function() return W.time end,
+  GetGameTime = function() return 13, 5 end,
   GetTime = function() return W.time end,
   debugprofilestop = function() return W.ms end,
   GetMoney = function() return W.money end,
@@ -272,6 +279,7 @@ local GLOBAL_FN = {
   PlaySound = function() end,
   wipe = function(t) for k in pairs(t) do t[k] = nil end return t end,
   print = function(...) W.printed[#W.printed + 1] = table.concat({ ... }, " ") end,
+  IsControlKeyDown = function() return W.ctrl end,
 }
 for k, fn in pairs(GLOBAL_FN) do G[k] = rec(k, fn) end
 
@@ -317,15 +325,15 @@ W.items[5000] = { name = "Junk Armor", vendor = 300 }
 W.keyInfo[3842] = { itemName = "Green Iron Leggings", quality = 2, isEquipment = true }
 
 local function tooltip(lnk)
-  local tt = { lines = {} }
+  local tt = { lines = {}, colors = {} }
   function tt:IsForbidden() return false end
   function tt:GetItem() return "n", lnk end
-  function tt:AddLine(s) self.lines[#self.lines + 1] = s end
+  function tt:AddLine(s, ...) self.lines[#self.lines + 1] = s; self.colors[s] = { ... } end
   function tt:AddDoubleLine(l, r) self.lines[#self.lines + 1] = l .. "=" .. r end
   for _, h in ipairs(W.tooltipHooks) do
     if h.kind == G.Enum.TooltipDataType.Item then h.fn(tt, {}) end
   end
-  return table.concat(tt.lines, "\n")
+  return table.concat(tt.lines, "\n"), tt.colors
 end
 
 local function pressBinding(body)
@@ -340,7 +348,7 @@ local IK = { itemID = 3842, itemLevel = 31, itemSuffix = 0, battlePetSpeciesID =
 
 -- tests ------------------------------------------------------------------------------------------
 T("TOC and Bindings.xml", function()
-  eq(table.concat(files, ","), "Core.lua,Ledger.lua,Data.lua,Mail.lua,Scan.lua,Sniper.lua,UI.lua,LedgerUI.lua", "TOC load order")
+  eq(table.concat(files, ","), "Core.lua,Ledger.lua,Data.lua,Mail.lua,Scan.lua,Sniper.lua,UI.lua,LedgerUI.lua,MarketUI.lua", "TOC load order")
   ok(toc:find("## Interface: 16001", 1, true), "interface 16001")
   ok(toc:find("## SavedVariables: QuickFlipsDB", 1, true), "saved variables")
   local xml = readFile(ADDON .. "Bindings.xml")
@@ -357,7 +365,7 @@ end)
 T("every cross-file QF name exists once all files are loaded", function()
   for _, k in ipairs({ "hooks", "fire", "say", "now", "today", "house", "cut", "keyFromLink", "idKey", "market",
     "lastSale", "deposit", "dealFor", "logEvent", "startScan", "scanState", "searchQuery", "openDeal", "togglePanel",
-    "itemName", "fixNames", "ledger", "toggleLedger" }) do
+    "itemName", "fixNames", "ledger", "toggleLedger", "ctx", "hours", "observed", "showMarket" }) do
     eq(type(QF[k]), "function", "QF." .. k)
   end
   for _, k in ipairs({ "onReady", "onAH", "onScanDone", "onDeals", "onTarget", "onLog", "snipe", "auctionCache", "ui" }) do
@@ -447,7 +455,7 @@ T("tooltip on a scanned item", function()
   ok(s:find("Market value (M)=41000c", 1, true), "market: " .. s)
   ok(s:find("Listed · sell-through=2 · 50%", 1, true), "listed: " .. s)
   ok(s:find("Max buy (30% return)=29500c", 1, true), "max buy: " .. s)
-  eq(s:find("Your last buy", 1, true), nil, "no buy yet")
+  eq(s:find("Last buy", 1, true), nil, "no buy yet")
 end)
 
 T("create a saved search in the editor", function()
@@ -556,7 +564,7 @@ T("Buy: OnClick makes exactly one API call, PlaceBid; the purchase is logged", f
   ok(said("Bought " .. GIL .. " for 15000c"), "chat")
   eq(#QF.snipe.deals, 1, "bought deal removed")
   eq(buy.__text, "Buy", "no target")
-  ok(tooltip(GIL):find("Your last buy=15000c", 1, true), "tooltip shows the buy")
+  ok(tooltip(GIL):find("Last buy / sell=15000c / -", 1, true), "tooltip shows the buy")
 end)
 
 T("ledger: /qf ledger opens the Ledger tab; buy, post and sold mail make one flip and the tab lists it", function()
@@ -601,6 +609,311 @@ T("ledger: /qf ledger opens the Ledger tab; buy, post and sold mail make one fli
   eq(line("Last mail read").__text, "Last mail read 0 min ago", "last mail read")
   click(find(function(f) return f.__text == "Snipe" and f.__parent == panel end))
   eq(page.__shown, false, "the Snipe tab hides the Ledger tab")
+end)
+
+-- Market tab ---------------------------------------------------------------------------------------
+local mbox -- the Item box; its parent is the Market page
+local function mpage() return mbox.__parent end
+local function under(f, p) while f do if f == p then return true end f = f.__parent end end
+local function mtext(prefix)
+  local f = find(function(x) return x.__type == "FontString" and under(x, mpage()) and type(x.__text) == "string"
+    and x.__text:find(prefix, 1, true) == 1 end)
+  return f and f.__text
+end
+local function mcard(title)
+  local box = find(function(f) return f.__text == title and under(f, mpage()) end).__parent
+  return find(function(f) return f.__parent == box and f.__type == "FontString" and f.__text ~= title end).__text
+end
+local function mlist() return find(function(f) return rawget(f, "rows") and f.__parent == mpage() and f.__shown end) end
+local function mtab(text) return find(function(f) return f.__text == text and f.__parent == panel end) end
+local function typeName(s) mbox.__text = s; mbox.__scripts.OnEnterPressed(mbox) end
+local function rightClick(f) within("click", f, f.__scripts.OnClick, f, "RightButton", false) end
+local function framesOf(field) -- the bars or hour cells, in creation order
+  local t = {}
+  for _, f in ipairs(frames) do if rawget(f, field) then t[#t + 1] = f end end
+  return t
+end
+local function created()
+  local n = 0
+  for _, c in ipairs(calls) do if c.name == "CreateFrame" or c.name:find(":Create") then n = n + 1 end end
+  return n
+end
+local hourAdd = Core.hourAdd
+local function richHistory() -- 14 days but one, lows rising 40100..41400, 2 early and 1 late a day
+  local pts = {}
+  for i = 1, 14 do
+    if i ~= 9 then pts[#pts + 1] = { d = QF.today() - 14 + i, min = 40000 + i * 100, med = 45000, n = 4, s = 0, early = 2, late = 1, new = 2 } end
+  end
+  return Core.encode(pts)
+end
+
+T("market: the third tab; a right-click in Snipe or Ledger shows the item; cards, bars and hours", function()
+  mbox = find(function(f) return f.__type == "EditBox" and f.__scripts.OnEnterPressed end)
+  ok(mbox, "an Item box")
+  eq(mtab("Market").__points[1][4], 12 + 2 * 94, "Market is the third tab")
+  click(mtab("Market"))
+  eq(mpage().__shown, true, "Market page shown")
+  eq(mtext("Right-click"), "Right-click an item in Snipe or Ledger, or type a name", "no item yet")
+  eq(mtext("Based on"), "Based on 0 observed hours over 0 days", "nothing observed yet")
+  click(mtab("Snipe"))
+  local deals = find(function(f) return rawget(f, "rows") and f.rows[1].item == QF.snipe.deals[1] end)
+  local sent = count("C_AuctionHouse.SendSearchQuery")
+  rightClick(deals.rows[1]) -- the Junk Armor vendor flip
+  eq(mpage().__shown, true, "a right-click on a deal opens the Market tab")
+  eq(mbox.__text, "Junk Armor", "with its name")
+  eq(mtext("No scan data"), "No scan data for this item yet", "and no history")
+  eq(count("C_AuctionHouse.SendSearchQuery"), sent, "a right-click sends nothing")
+
+  local saved = QF.db.h.F["3842"]
+  QF.db.h.F["3842"] = richHistory()
+  local day = {} -- a scan pair at 12-14 h: armor busy at three hours, weapons far busier
+  day.m = hourAdd(hourAdd(hourAdd(nil, 12, 30, 1), 13, 30, 1), 14, 30, 1)
+  day[4] = hourAdd(hourAdd(hourAdd(nil, 12, 1, 3), 13, 6, 0), 14, 2, 1)
+  day[2] = hourAdd(nil, 13, 100, 100)
+  QF.db.hours.F = { [QF.today()] = day }
+  click(mtab("Ledger"))
+  local ledgerRows = find(function(f) return rawget(f, "rows") and f.__parent ~= mpage() and f.__shown and f.rows[1].item
+    and f.rows[1].item.name == "Green Iron Leggings" end)
+  rightClick(ledgerRows.rows[1])
+  eq(mpage().__shown, true, "a right-click on a ledger row opens the Market tab")
+  eq(mbox.__text, "Green Iron Leggings", "name")
+  eq(mbox.__tc[1], 0.1, "in its quality colour (from the log's link)")
+  eq(mtext("Market value"), "Market value |cff808080(M)|r", "source")
+  eq(find(function(f) return f.__text == "41150c" and under(f, mpage()) end) ~= nil, true, "market value")
+  eq(mtext("Based on"), "Based on 2 observed hours over 1 day", "observed")
+  eq(mcard("Sell-through"), "66%", "27/41")
+  eq(mcard("Sales / day"), "2.0", "26 early over 13 days")
+  eq(mcard("Days to sell"), "0.5", "as the cheapest")
+  eq(mcard("Trend 7d / 14d"), "|cff1eff00+1%|r", "up is green")
+  eq(mcard("Listed now"), 4, "listings")
+  eq(mcard("Samples"), "6 (M)", "samples and source")
+  eq(mcard("Volatility"), "Low", "volatility")
+  eq(mcard("Your flips"), "1 · |cff1eff00+23000c|r", "the ledger's flip")
+  local bars = framesOf("bar")
+  eq(#bars, 14, "14 bars")
+  eq(bars[9].bar.__shown, false, "no data that day: a gap")
+  eq(bars[1].bar.__h, 12, "the window's lowest is the shortest, still visible")
+  eq(bars[8].bar.__h, 12 + 7 / 13 * 26, "linear between the window's lowest and highest")
+  eq(bars[14].bar.__h, 38, "today's is the highest here")
+  eq(bars[14].bar.__color[1], 1, "today gold"); eq(bars[13].bar.__color[1], 0.42, "the rest grey")
+  ok(bars[14].tip:find(" · 41400c$"), "hover: date and price: " .. bars[14].tip)
+  ok(bars[9].tip:find(" · no data$"), "a gap says so")
+  local cells = framesOf("fill")
+  eq(#cells, 48, "2 x 24 hour cells")
+  local post, snipe = cells[13], cells[24 + 14] -- 12 h Post, 13 h Snipe
+  eq(post.tip, "12:00 · 6.0 per hour · 30 min observed", "Post = early per observed hour, armor only")
+  eq(post.fill.__color[1], 1, "the busiest hour is the brightest")
+  eq(cells[14].fill.__color[1], 0.118, "13 h: none early, the darkest observed shade")
+  eq(cells[15].fill.__color[1], 0.42, "14 h: a third of the top, the third shade")
+  eq(snipe.tip, "13:00 · 12.0 per hour · 30 min observed", "Snipe = new listings per observed hour")
+  eq(cells[1].tip, "00:00 · not observed yet", "an hour no scan pair saw")
+  eq(cells[1].edge.__color[1], 0.35, "grey border"); eq(cells[1].fill.__color[1], 0.06, "dark")
+  ok(not mtext("Best hours"):find("all items", 1, true), "the item's own class")
+  local rich = QF.db.h.F["3842"]
+  QF.db.h.F["3842"] = Core.encode({ { d = QF.today(), min = 40000, med = 40000, n = 1, s = 0, early = 1, late = 1, new = 0 } })
+  QF.showMarket(QF.ui.ledgerItem("Green Iron Leggings"))
+  eq(mcard("Sell-through"), "-", "fewer than 3 observations")
+  QF.db.h.F["3842"] = rich
+  day[4] = hourAdd(hourAdd(nil, 12, 1, 3), 13, 6, 0) -- armor active in 2 hours only: every class
+  QF.showMarket(QF.ui.ledgerItem("Green Iron Leggings"))
+  ok(mtext("Best hours"):find("all items", 1, true), "falls back to all classes")
+  eq(cells[14].tip, "13:00 · 200.0 per hour · 30 min observed", "weapons included")
+  day[4] = hourAdd(hourAdd(hourAdd(nil, 12, 1, 3), 13, 6, 0), 14, 2, 1) -- armor at three hours again
+  day[2] = hourAdd(hourAdd(day[2], 12, 0, 4), 14, 1, 0) -- weapons at three hours too
+  day[17] = hourAdd(hourAdd(hourAdd(nil, 12, 0, 7), 13, 2, 0), 14, 1, 0)
+  QF.db.h.F["12998"], QF.db.h.F["p:1234"] = rich, rich
+  QF.showMarket({ key = "12998", name = "Some Weapon" }) -- class 2 in the mock
+  ok(not mtext("Best hours"):find("all items", 1, true), "a weapon reads its own class")
+  eq(post.tip, "12:00 · 8.0 per hour · 30 min observed", "weapon Post, not armor's 6.0")
+  eq(snipe.tip, "13:00 · 200.0 per hour · 30 min observed", "weapon Snipe, not armor's 12.0")
+  QF.showMarket({ key = "p:1234", name = "Some Pet" })
+  eq(post.tip, "12:00 · 14.0 per hour · 30 min observed", "a pet key reads the battle pet rows")
+  eq(snipe.tip, "13:00 · 4.0 per hour · 30 min observed")
+  day[2] = hourAdd(nil, 13, 100, 100) -- weapons back to one hour: every class, while armor has three
+  QF.showMarket({ key = "12998", name = "Some Weapon" })
+  ok(mtext("Best hours"):find("all items", 1, true), "the weapon falls back to all classes")
+  QF.db.h.F["3842"], QF.db.h.F["12998"], QF.db.h.F["p:1234"], day[17] = saved, nil, nil, nil
+end)
+
+T("market: typed names, the scan lists and their rows; Ctrl-click is one item search with the AH open", function()
+  typeName("leggings") -- before the scan lists: the ledger's names and the Snipe deals only
+  eq(mbox.__text, "Green Iron Leggings", "a ledger name")
+  eq(mtext("Market value"), "Market value |cff808080(M)|r", "with its link key")
+  typeName("junk")
+  eq(mbox.__text, "Junk Armor", "a Snipe deal name")
+  QF.db.scanDeals = { t = W.time, house = "F", list = {
+    { key = "3842", link = GIL, name = "Green Iron Leggings", quality = 2, price = 30000, profit = 5000, market = 41150, source = "M" },
+    { key = "9774", link = link(9774, "Late Loader"), name = "Late Loader", quality = 2, price = 7000, profit = -200 } } }
+  QF.db.flooded = { t = W.time, house = "F", list = { { key = "2000", name = "Filler", quality = 2, n = 20, ratio = 2.5 } } }
+  typeName("late")
+  eq(mbox.__text, "Late Loader", "a part of a known name")
+  eq(mtext("No scan data"), "No scan data for this item yet", "chosen, no history")
+  typeName("e")
+  eq(mbox.__text, "Filler", "several: the first A-Z")
+  ok(find(function(f) return f.__text == "|cff8080801 of 3 matches|r" end), "with the count")
+  typeName("er")
+  ok(find(function(f) return f.__text == "|cff8080801 of 2 matches|r" end), "two matches: Filler, Late Loader")
+  table.insert(QF.db.flooded.list, { key = "2001", name = "Loader", quality = 2, n = 9, ratio = 3 })
+  typeName("loader")
+  eq(mbox.__text, "Loader", "an exact name wins over an earlier A-Z match (Late Loader)")
+  table.remove(QF.db.flooded.list)
+  typeName("GREEN IRON LEGGINGS")
+  eq(mbox.__text, "Green Iron Leggings", "an exact name, any case")
+  ok(not find(function(f) return type(f.__text) == "string" and f.__text:find("matches") and under(f, mpage()) end), "one match: no count")
+  typeName("zzz")
+  ok(find(function(f) return f.__text == "|cff808080No item matches that name|r" end), "no match")
+  eq(mtext("Right-click"), "Right-click an item in Snipe or Ledger, or type a name", "and no item")
+  typeName("leggings")
+  typeName("   ")
+  ok(find(function(f) return f.__text == "|cff808080No item matches that name|r" end), "blank text matches nothing")
+  eq(mtext("Right-click"), "Right-click an item in Snipe or Ledger, or type a name", "and clears the item")
+  QF.fire(QF.onScanDone) -- the scan's lists arrive while the tab is shown
+  eq(find(function(f) return f.__text == "Scan deals (2)" end).__locked, true, "Scan deals (2), selected")
+  ok(find(function(f) return f.__text == "Flooded markets (1)" end), "Flooded markets (1)")
+  eq(mtext("From the scan at"), "From the scan at " .. os.date("%H:%M", W.time), "the list's age")
+  local list = mlist()
+  local r1, r2 = list.rows[1], list.rows[2]
+  eq(r1.name.__text, "|cff1eff00Green Iron Leggings|r", "item")
+  eq(r1.cells[2].__text, "30000c", "price"); eq(r1.cells[3].__text, "|cff1eff00+5000c|r", "profit signed")
+  eq(r2.cells[3].__text, "|cffff4a3a-200c|r", "a loss red")
+  r1.__scripts.OnEnter(r1)
+  eq(lastCall("GameTooltip:SetHyperlink").args[1], GIL, "row tooltip: the item")
+  eq(lastCall("GameTooltip:AddLine").args[1], "Ctrl-click: search it, ready to Buy", "and the Ctrl-click hint")
+  local sent = count("C_AuctionHouse.SendSearchQuery")
+  click(r2)
+  eq(mbox.__text, "Late Loader", "a row click shows it")
+  eq(r2.__locked, true, "its row stays highlighted")
+  eq(count("C_AuctionHouse.SendSearchQuery"), sent, "a plain click sends nothing")
+  W.ready = false
+  W.ctrl = true
+  click(r1)
+  eq(count("C_AuctionHouse.SendSearchQuery"), sent, "busy: nothing sent")
+  eq(QF.snipe.status, "busy", "busy")
+  W.ready = true
+  click(r1)
+  eq(count("C_AuctionHouse.SendSearchQuery"), sent + 1, "Ctrl-click: one item search")
+  local k = lastCall("C_AuctionHouse.SendSearchQuery").args[1]
+  eq(Core.itemKeyString(k), "3842:31:0:0", "the item key an earlier search taught (keymap)")
+  eq(mpage().__shown, false, "the Snipe tab")
+  eq(find(function(f) return f.__text == "New" and f.__parent.__parent == panel end).__parent.__shown, true, "is shown")
+  W.search = { { auctionID = 701, buyoutAmount = 30000, quantity = 1, itemLink = GIL, itemKey = k, containsOwnerItem = false, containsAccountItem = false } }
+  fire("ITEM_SEARCH_RESULTS_UPDATED", k)
+  runTickers()
+  eq(QF.snipe.target and QF.snipe.target.auctionID, 701, "the listing is ready")
+  eq(buy.__enabled, true, "Buy enabled"); eq(buy.__text, "Buy Green Iron Leggings for 30000c", "Buy text")
+  click(mtab("Market"))
+  click(mlist().rows[2])
+  eq(count("C_AuctionHouse.SendSearchQuery"), sent + 2, "a never-searched deal: one search too")
+  k = lastCall("C_AuctionHouse.SendSearchQuery").args[1]
+  eq(Core.itemKeyString(k), "9774:28:0:0", "its itemID, item level from the link, no suffix")
+  click(mtab("Market"))
+  click(find(function(f) return f.__text == "Flooded markets (1)" end))
+  local fl = mlist()
+  eq(fl.rows[1].cells[2].__text, 20, "listed"); eq(fl.rows[1].cells[3].__text, "2.5×", "x usual")
+  click(fl.rows[1])
+  eq(count("C_AuctionHouse.SendSearchQuery"), sent + 2, "Ctrl-click on a flooded row sends nothing")
+  eq(mbox.__text, "Filler", "it shows the item")
+  W.ctrl = false
+  QF.db.flooded = nil
+  QF.fire(QF.onScanDone)
+  eq(fl.empty.__shown, true, "Run a Scan to fill this")
+  eq(fl.empty.__text, "Run a Scan to fill this")
+  click(find(function(f) return f.__text == "Scan deals (2)" end))
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("market: refreshes create no frames, font strings or textures", function()
+  local n = created()
+  QF.showMarket(QF.ui.ledgerItem("Green Iron Leggings"))
+  typeName("late")
+  click(find(function(f) return f.__text == "Flooded markets (0)" end))
+  click(find(function(f) return f.__text == "Scan deals (2)" end))
+  QF.fire(QF.onScanDone)
+  QF.fire(QF.onLog, {})
+  mlist().__scripts.OnMouseWheel(mlist(), -1)
+  eq(created(), n, "nothing created")
+end)
+
+T("tooltip lines: trend, Your flips, Last buy / sell, Open lots, TRAP; the ledger is built once, not per tooltip", function()
+  local L, replays = ns.Ledger, 0
+  local replay = L.replay
+  L.replay = function(...) replays = replays + 1; return replay(...) end
+  local saved = QF.db.h.F["3842"]
+  QF.db.h.F["3842"] = richHistory()
+  local net = QF.ledger().flips[1].net
+  replays = 0
+  local s = tooltip(GIL)
+  ok(s:find("Market value (M)=41150c |cff1eff00+1%|r", 1, true), "trend after the market value: " .. s)
+  ok(s:find("Your flips=|cff1eff001 · +23000c|r", 1, true), "your flips: " .. s)
+  ok(s:find("Last buy / sell=15000c / " .. net .. "c", 1, true), "last buy / sell: " .. s)
+  eq(s:find("Open lots", 1, true), nil, "nothing held")
+  eq(s:find("TRAP", 1, true), nil, "no trap")
+  local order = {}
+  for _, l in ipairs({ "Market value", "Listed", "Max buy", "Your flips", "Last buy" }) do order[#order + 1] = s:find(l, 1, true) end
+  for i = 2, #order do ok(order[i] > order[i - 1], "lines in the mockup's order") end
+  tooltip(GIL); tooltip(GIL)
+  eq(replays, 0, "three tooltips, no replay (the ledger is cached)")
+  QF.logEvent({ e = "buy", name = "Green Iron Leggings", link = GIL, key = "3842", amt = 12000 })
+  ok(tooltip(GIL):find("Open lots=1, bought 0 min ago", 1, true), "the new log entry shows at once")
+  advance(3 * 86400)
+  s = tooltip(GIL)
+  ok(s:find("Open lots=1, bought 3 days ago", 1, true), "open lots: " .. s)
+  ok(s:find("Last buy / sell=12000c / " .. net .. "c", 1, true), "the newest buy")
+  QF.logEvent({ e = "post", name = "Green Iron Leggings", dep = 0 })
+  local built = replays
+  QF.logEvent({ e = "sold", name = "Green Iron Leggings", amt = 50000 })
+  s = tooltip(GIL)
+  ok(s:find("Last buy / sell=12000c / 50000c", 1, true), "the newest sale: " .. s)
+  ok(s:find("Your flips=|cff1eff002 · +" .. (23000 + 38000) .. "c|r", 1, true), "two flips: " .. s)
+  tooltip(GIL); tooltip(GIL)
+  eq(replays, built + 1, "one rebuild for the new log entry (Market refresh or tooltip), none per tooltip")
+  local pts = Core.decode(QF.db.h.F["3842"]) -- 6 vanished near expiry, none early: sell-through 13%
+  for _, p in ipairs(pts) do p.early, p.late = 0, 0 end
+  pts[#pts].late = 6
+  QF.db.h.F["3842"] = Core.encode(pts)
+  s = tooltip(GIL)
+  ok(s:find("TRAP: sell-through 13% over 6 observations", 1, true), "TRAP line: " .. s)
+  QF.showMarket(QF.ui.ledgerItem("Green Iron Leggings"))
+  ok(find(function(f) return f.__text == "|cffff4a3aTRAP|r  " end), "TRAP in the Market header")
+  QF.db.h.F["3842"], L.replay = saved, replay
+end)
+
+T("tooltip and Market: a losing item is a TRAP by median ROI; Your flips red; Open lots counts and ages the oldest", function()
+  local LB = link(6100, "Losing Blade")
+  W.items[6100] = { name = "Losing Blade", vendor = 100 }
+  for _ = 1, 2 do
+    QF.logEvent({ e = "buy", name = "Losing Blade", link = LB, key = "6100", amt = 20000 })
+    QF.logEvent({ e = "post", name = "Losing Blade", dep = 0 })
+    QF.logEvent({ e = "sold", name = "Losing Blade", amt = 10000 })
+  end
+  local s, colors = tooltip(LB)
+  ok(s:find("Your flips=|cffff4a3a2 · -20000c|r", 1, true), "a loss: red and signed: " .. s)
+  ok(s:find("TRAP: median ROI -50% over 2 flips", 1, true), "TRAP by the ledger, with no history: " .. s)
+  local c = colors["TRAP: median ROI -50% over 2 flips"]
+  eq(c[1] .. "," .. c[2] .. "," .. c[3], "1,0.29,0.23", "the TRAP line is red")
+  eq(s:find("Open lots", 1, true), nil, "nothing held")
+  QF.showMarket(QF.ui.ledgerItem("Losing Blade"))
+  ok(find(function(f) return f.__text == "|cffff4a3aTRAP|r  " end), "TRAP in the Market header")
+  local tipF = find(function(f) return f.__scripts and f.__scripts.OnEnter and rawget(f, "tip") and under(f, mpage())
+    and f.tip:find("^TRAP") end)
+  eq(tipF.tip, "TRAP: median ROI -50% over 2 flips", "its reason on hover")
+  tipF.__scripts.OnEnter(tipF)
+  eq(lastCall("GameTooltip:SetText").args[1], tipF.tip, "hover shows it")
+  local src = find(function(f) return rawget(f, "tip") and f.tip:find("^E: ") end)
+  ok(src and src.tip:find("\nM: ", 1, true) and src.tip:find("\nS: ", 1, true), "the source letters explained on hover")
+  QF.showMarket(QF.ui.ledgerItem("Green Iron Leggings"))
+  eq(tipF.tip, nil, "no TRAP, no hover text")
+  local shown = count("GameTooltip:Show")
+  tipF.__scripts.OnEnter(tipF)
+  eq(count("GameTooltip:Show"), shown, "and hovering shows nothing")
+  QF.logEvent({ e = "buy", name = "Losing Blade", link = LB, key = "6100", amt = 20000 })
+  advance(1800)
+  ok(tooltip(LB):find("Open lots=1, bought 30 min ago", 1, true), "under an hour in minutes")
+  QF.logEvent({ e = "buy", name = "Losing Blade", link = LB, key = "6100", amt = 21000 })
+  advance(4.5 * 3600)
+  s = tooltip(LB)
+  ok(s:find("Open lots=2, bought 5 h ago", 1, true), "two lots, the oldest one's age in hours: " .. s)
+  ok(s:find("Last buy / sell=21000c / 10000c", 1, true), "the newest buy and sale: " .. s)
 end)
 
 T("events, timers, tickers and OnUpdate never send a query (rule 2)", function()
@@ -656,6 +969,26 @@ T("AH close mid-scan aborts it; nothing is sent while closed", function()
   eq(count("C_AuctionHouse.ReplicateItems"), reps + 1, "no scan while closed")
 end)
 
+T("market floating (AH closed): it renders; Ctrl-click searches nothing; the hint says to open the AH", function()
+  QF.db.scanDeals.list ={ { key = "3842", link = GIL, name = "Green Iron Leggings", quality = 2, price = 30000, profit = 5000 } }
+  slash("ledger")
+  eq(panel.__shown, true, "the panel floats")
+  click(mtab("Market"))
+  eq(mpage().__shown, true, "Market works floating")
+  eq(mtab("Snipe").__enabled, false, "Snipe greyed")
+  local sent = count("C_AuctionHouse.SendSearchQuery")
+  local r1 = mlist().rows[1]
+  W.ctrl = true
+  click(r1)
+  W.ctrl = false
+  eq(count("C_AuctionHouse.SendSearchQuery"), sent, "nothing sent")
+  eq(mpage().__shown, true, "stays on Market")
+  eq(mbox.__text, "Green Iron Leggings", "the row's item")
+  r1.__scripts.OnEnter(r1)
+  eq(lastCall("GameTooltip:AddLine").args[1], "Ctrl-click search: Open the auction house", "hint")
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
 T("audit: restricted calls, queries, Blizzard frames, globals", function()
   eq(#violations, 0, "rule 1/2 violations: " .. table.concat(violations, "; "))
   eq(count("C_AuctionHouse.PlaceBid"), 1, "PlaceBid only from the one Buy click")
@@ -663,7 +996,7 @@ T("audit: restricted calls, queries, Blizzard frames, globals", function()
   for _, c in ipairs(calls) do
     ok(not c.name:find("^AuctionHouseFrame:"), "called " .. c.name)
   end
-  for _, f in ipairs({ "Data.lua", "Mail.lua", "Scan.lua", "Sniper.lua", "UI.lua", "LedgerUI.lua" }) do
+  for _, f in ipairs({ "Data.lua", "Mail.lua", "Scan.lua", "Sniper.lua", "UI.lua", "LedgerUI.lua", "MarketUI.lua" }) do
     local src = readFile(ADDON .. f)
     for _, bad in ipairs({ "hooksecurefunc", "securecall", "xpcall", "StaticPopup", "AuctionHouseFrame:", "AuctionHouseFrame%.",
       "Auctionator", "MailFrame", "InboxFrame" }) do

@@ -497,3 +497,113 @@ T("scanDiff with unknown sellers (Forever hides owners)", function()
   local r2 = C.scanDiff({ x = { key = "B", buyout = 5, bucket = 2 } }, {}) -- seller nil must not error
   eq(r2.B.early, 1)
 end)
+
+-- Phase 4: hour activity, flood rule, top lists, TRAP, labels -------------------------------------
+T("hourAdd / hourDecode: 24 fields, adds into one hour, tolerant of nil and short rows", function()
+  local C = ns.Core
+  local a, b = C.hourDecode(nil)
+  eq(a[0], 0); eq(b[23], 0); eq(a[24], nil, "hours 0-23 only")
+  local s = C.hourAdd(nil, 13, 4, 2)
+  local _, commas = s:gsub(",", "")
+  eq(commas, 23, "24 fields")
+  a, b = C.hourDecode(s)
+  eq(a[13], 4); eq(b[13], 2); eq(a[12], 0); eq(b[14], 0)
+  s = C.hourAdd(s, 13, 1, 3)
+  s = C.hourAdd(s, 0, 30, 1)
+  s = C.hourAdd(s, 23, 7, 0)
+  a, b = C.hourDecode(s)
+  eq(a[13], 5); eq(b[13], 5, "added, not replaced"); eq(a[0], 30); eq(b[0], 1); eq(a[23], 7)
+  a = C.hourDecode("1:2,3:4")
+  eq(a[1], 3); eq(a[2], 0, "a short row reads as zeros")
+end)
+
+T("pruneDays / hourTotals: keepDays window, class filter, observed minutes and days", function()
+  local C = ns.Core
+  local rows = {
+    [100] = { m = C.hourAdd(nil, 10, 30, 1), [4] = C.hourAdd(nil, 10, 5, 2), [2] = C.hourAdd(nil, 10, 1, 1) },
+    [95] = { m = C.hourAdd(C.hourAdd(nil, 10, 15, 1), 20, 25, 1), [4] = C.hourAdd(nil, 20, 3, 4) },
+    [87] = { m = C.hourAdd(nil, 10, 30, 1), [4] = C.hourAdd(nil, 10, 99, 99) }, -- day 100-13 is still inside 14 days
+    [86] = { m = C.hourAdd(nil, 10, 30, 1), [4] = C.hourAdd(nil, 10, 500, 500) }, -- 100-14: outside
+    [101] = { m = C.hourAdd(nil, 10, 30, 1) }, -- a future day never counts
+  }
+  local t = C.hourTotals(rows, 100, 14, 4)
+  eq(t.days, 3, "days 100, 95, 87"); eq(t.minutes, 30 + 40 + 30); eq(t.mins[10], 75); eq(t.mins[20], 25)
+  eq(t.new[10], 5 + 99); eq(t.early[10], 2 + 99); eq(t.new[20], 3); eq(t.early[20], 4); eq(t.new[0], 0)
+  local all = C.hourTotals(rows, 100, 14)
+  eq(all.new[10], 105, "all classes"); eq(all.early[10], 102); eq(all.minutes, t.minutes, "minutes do not depend on class")
+  eq(C.hourTotals(rows, 100, 1, 4).days, 1, "keepDays 1: today only")
+  local none = C.hourTotals({}, 100, 14)
+  eq(none.days, 0); eq(none.minutes, 0); eq(none.mins[5], 0)
+  C.pruneDays(rows, 100, 14)
+  eq(rows[86], nil, "pruned"); assert(rows[87] and rows[100] and rows[101], "kept")
+end)
+
+T("floodRatio boundaries: > 2x, 3 earlier days, 5 listed now, previous 14 days only", function()
+  local C = ns.Core
+  local function hist(earlier, now, today)
+    local p = {}
+    for i, n in ipairs(earlier) do p[#p + 1] = pt(today - #earlier - 1 + i, 1, 1, n, 0) end
+    if now then p[#p + 1] = pt(today, 1, 1, now, 0) end
+    return C.encode(p)
+  end
+  eq(C.floodRatio(hist({ 5, 5, 5 }, 10, 100), 100), nil, "exactly 2.0x is not a flood")
+  near(C.floodRatio(hist({ 100, 100, 100 }, 201, 100), 100), 2.01, 1e-9, "2.01x is")
+  near(C.floodRatio(hist({ 2, 2, 3 }, 5, 100), 100), 15 / 7, 1e-9, "a fractional average: 5 over 2 x 7/3 is a flood")
+  eq(C.floodRatio(hist({ 2, 2, 4 }, 5, 100), 100), nil, "5 under 2 x 8/3 is not")
+  eq(C.floodRatio(hist({ 2, 2 }, 20, 100), 100), nil, "2 earlier days are too few")
+  near(C.floodRatio(hist({ 2, 2, 2 }, 20, 100), 100), 10, 1e-9, "3 earlier days")
+  eq(C.floodRatio(hist({ 1, 1, 1 }, 4, 100), 100), nil, "4 listed now is too few")
+  near(C.floodRatio(hist({ 1, 1, 1 }, 5, 100), 100), 5, 1e-9, "5 listed now")
+  eq(C.floodRatio(hist({ 1, 1, 1 }, nil, 100), 100), nil, "nothing listed today")
+  eq(C.floodRatio(nil, 100), nil)
+  local old = C.encode({ pt(85, 1, 1, 1, 0), pt(98, 1, 1, 10, 0), pt(99, 1, 1, 10, 0), pt(100, 1, 1, 25, 0) })
+  eq(C.floodRatio(old, 100), nil, "day today-15 is not an earlier day")
+  local edge = C.encode({ pt(86, 1, 1, 1, 0), pt(98, 1, 1, 10, 0), pt(99, 1, 1, 10, 0), pt(100, 1, 1, 25, 0) })
+  near(C.floodRatio(edge, 100), 25 * 3 / 21, 1e-9, "day today-14 is")
+end)
+
+T("pushTop keeps the n largest, largest first, ties in arrival order", function()
+  local C = ns.Core
+  local list = {}
+  for i, v in ipairs({ 5, 9, 1, 9, 7, 3 }) do C.pushTop(list, { v = v, i = i }, 3, "v") end
+  eq(#list, 3)
+  eq(list[1].v, 9); eq(list[1].i, 2, "first 9 first"); eq(list[2].i, 4); eq(list[3].v, 7)
+  C.pushTop(list, { v = 7, i = 99 }, 3, "v")
+  eq(list[3].i, 5, "an equal of the last entry does not push it out")
+  C.pushTop(list, { v = 8, i = 100 }, 3, "v")
+  eq(list[3].i, 100); eq(#list, 3)
+  local big = {}
+  for i = 1, 200 do C.pushTop(big, { p = (i * 37) % 101 }, 50, "p") end
+  eq(#big, 50)
+  for i = 2, 50 do assert(big[i - 1].p >= big[i].p, "sorted at " .. i) end
+  eq(big[1].p, 100); eq(big[50].p, 76, "the 50 largest of 0..100 twice: 100,100,...,76")
+end)
+
+T("isTrap boundaries: median ROI below 0 over 2+ flips; sell-through below 0.2 over 5+ observations", function()
+  local C = ns.Core
+  eq(C.isTrap(nil, nil), false)
+  eq(C.isTrap({ n = 1, medianROI = -0.5 }, nil), false, "one flip")
+  local yes, why = C.isTrap({ n = 2, medianROI = -0.124 }, nil)
+  eq(yes, true, "two flips"); eq(why, "median ROI -12% over 2 flips")
+  eq(C.isTrap({ n = 5, medianROI = 0 }, nil), false, "ROI exactly 0")
+  eq(C.isTrap({ n = 5, medianROI = nil }, nil), false, "no ROI")
+  eq(C.isTrap(nil, { str = C.str(0, 4), obs = 4 }), false, "4 observations")
+  yes, why = C.isTrap(nil, { str = C.str(0, 5), obs = 5 })
+  eq(yes, true, "5 observations"); eq(why, "sell-through 14% over 5 observations")
+  eq(C.isTrap(nil, { str = C.str(1, 7), obs = 8 }), false, "sell-through exactly 0.2")
+  eq(C.isTrap(nil, { str = C.str(1, 8), obs = 9 }), true, "2/11 is below 0.2")
+  eq(C.isTrap({ n = 3, medianROI = 0.4 }, { str = 0.9, obs = 20 }), false, "a good item")
+  eq(C.stats(C.encode({ pt(99, 1, 1, 1, 0, 2, 3) }), 100).obs, 5, "stats counts early + late")
+end)
+
+T("volatilityLabel and trendText", function()
+  local C = ns.Core
+  eq(C.volatilityLabel(nil), "-"); eq(C.volatilityLabel(0), "Low"); eq(C.volatilityLabel(0.0999), "Low")
+  eq(C.volatilityLabel(0.1), "Medium"); eq(C.volatilityLabel(0.2499), "Medium"); eq(C.volatilityLabel(0.25), "High")
+  eq(C.trendText(nil), nil)
+  eq(C.trendText(-0.06), "|cffff4a3a-6%|r"); eq(C.trendText(0.125), "|cff1eff00+13%|r", "rounded")
+  eq(C.trendText(0.004), "0%", "flat"); eq(C.trendText(-0.004), "0%")
+  local function day(d, min) return pt(d, min, min, 1, 0) end
+  local st = C.stats(C.encode({ day(88, 100), day(89, 100), day(90, 100), day(95, 94), day(96, 94), day(97, 94) }), 100)
+  eq(C.trendText(st.trend), "|cffff4a3a-3%|r", "7-day median 94 over 14-day median 97")
+end)

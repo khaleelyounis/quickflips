@@ -205,10 +205,11 @@ local STUBS = {
     local m = MARKET[key] or MARKET[tostring(itemID)]
     if not m and not (vendor and vendor > price) then return nil end
     local d = Core.deal(price, { market = m or 0, cut = 0.05, deposit = 100, samples = 5, vendor = vendor, copperOK = true })
-    return d, m, m and "M"
+    return d, m, m and "M", S.stats and S.stats[key] -- the Core.stats behind the market value
   end,
   learnSuffix = function() end,
   suffixes = function() return S.sfx or {} end, -- Data.lua's A-Z union of seen and saved suffixes
+  ledger = function() return { byName = S.byName or {} } end, -- Mail.lua's cached build: name -> { item = L.byItem row }
 }
 for k, fn in pairs(STUBS) do QF[k] = rec("QF." .. k, fn) end
 
@@ -432,13 +433,18 @@ T("a failed or dropped query stops the wait, so Blizzard's next results are not 
   end
 end)
 
-T("openDeal sends exactly one SendSearchQuery, none when busy", function()
+T("openDeal sends exactly one SendSearchQuery, none when closed or busy", function()
   db.searches = { search { name = "D" } }
   S.browse = { browseRow(100, 20000) }
   G.QuickFlips_Next()
   browse()
   local d = QF.snipe.deals[1]
   local before = count("C_AuctionHouse.SendSearchQuery")
+  QF.ahOpen = false -- the panel floats: a deal row click must not query
+  QF.openDeal(d)
+  QF.ahOpen = true
+  eq(count("C_AuctionHouse.SendSearchQuery"), before, "closed sends nothing")
+  eq(QF.snipe.status, "closed", "status")
   S.ready = false
   QF.openDeal(d)
   eq(count("C_AuctionHouse.SendSearchQuery"), before, "busy sends nothing")
@@ -1115,6 +1121,47 @@ T("deals table: icon, quality name, ilvl, badges, signed coloured profit, ROI ru
   eq(count("QF.dealFor"), before, "drawing judges nothing")
 end)
 
+T("TRAP: red in the deal badges from the ledger or the sell-through; judging keeps the stats and market key", function()
+  setAH(true)
+  db.searches = { search { name = "T" } }
+  db.keymap["105:20:0:0"] = "105:b9"
+  MARKET["105:b9"], MARKET["106"] = 100000, 100000
+  S.stats = { ["105:b9"] = { obs = 5, str = 0.19 }, ["106"] = { obs = 4, str = 0.1 } } -- 5 observations: a trap; 4: too few
+  S.keyInfo[105] = { itemName = "Sinker", quality = 2 }
+  S.keyInfo[106] = { itemName = "Floater", quality = 2 }
+  S.browse = { browseRow(105, 20000, { lvl = 20 }), browseRow(106, 30000) }
+  G.QuickFlips_Next()
+  browse()
+  local d1, d2 = QF.snipe.deals[1], QF.snipe.deals[2]
+  eq(d1.name, "Sinker", "best first")
+  eq(d1.st, S.stats["105:b9"], "the stats behind the market value are kept")
+  eq(d1.key, "105:b9", "and the market key the keymap gave")
+  eq(d2.key, "106", "else the itemID key")
+  local dealList = find(function(f) return rawget(f, "rows") and f.rows[1].cells[5] end)
+  local r = dealList.rows
+  eq(r[1].tags.__text, " |cffff4a3aTRAP|r |cffffd100NEW|r", "sell-through 19% over 5: TRAP, red, first")
+  eq(r[2].tags.__text, " |cffffd100NEW|r", "4 observations are too few")
+  S.byName = { Floater = { item = { n = 2, medianROI = -0.01 } } }
+  QF.onDeals[1]()
+  eq(r[2].tags.__text, " |cffff4a3aTRAP|r |cffffd100NEW|r", "median ROI below 0 over 2 flips")
+  S.byName = { Floater = { item = { n = 1, medianROI = -0.5 } } }
+  QF.onDeals[1]()
+  eq(r[2].tags.__text, " |cffffd100NEW|r", "one flip is not enough")
+  S.byName, S.stats = nil, nil
+  -- right-click: the Market tab for that deal, nothing sent; a left click still opens it
+  eq(table.concat(r[1].__clicks or {}, ","), "LeftButtonUp,RightButtonUp", "deal rows take right-clicks")
+  local shown
+  QF.showMarket = rec("QF.showMarket", function(x) shown = x end)
+  local before = count("C_AuctionHouse.SendSearchQuery")
+  r[1].__scripts.OnClick(r[1], "RightButton", false)
+  eq(shown, d1, "right-click shows this deal on the Market tab")
+  eq(count("C_AuctionHouse.SendSearchQuery"), before, "and sends nothing")
+  click(r[1])
+  eq(count("C_AuctionHouse.SendSearchQuery"), before + 1, "a left click is still one item search")
+  eq(count("QF.showMarket"), 1, "and does not open the Market tab")
+  QF.showMarket = nil
+end)
+
 T("saved-search meta, deals title, status line, Next label and key hint", function()
   db.searches = { search { name = "A" }, search { name = "B", rotate = false }, search { name = "C" } }
   local st = QF.snipe
@@ -1173,6 +1220,22 @@ T("refreshes create no frames, font strings or textures", function()
   click(newBtn)
   editor:Hide()
   eq(created(), n, "nothing created by the picker")
+end)
+
+T("logo: 16 px left of the panel title, and left of the toggle button's centred text", function()
+  local ICON = "Interface\\AddOns\\QuickFlips\\Media\\Icon"
+  local title = find(function(f) return f.__type == "FontString" and f.__parent == QF.panel and f.__text == "QuickFlips" end)
+  local logo = find(function(f) return f.__tex == ICON and f.__parent == QF.panel end)
+  assert(logo, "logo on the panel")
+  local p = logo.__points[1]
+  eq(p[1] .. "," .. tostring(p[2] == title) .. "," .. p[3] .. "," .. p[4], "RIGHT,true,LEFT,-4", "just left of the title text")
+  local toggle = find(function(f) return f.__text == "QuickFlips" and f.__parent == G.UIParent end)
+  local icon = find(function(f) return f.__tex == ICON and f.__parent == toggle end)
+  assert(icon, "logo on the toggle button")
+  eq(icon.__points[1][1] .. "," .. icon.__points[1][2], "LEFT,6", "inside its left edge")
+  local function size(f) local c; for _, x in ipairs(calls) do if x.self == f and x.name:find(":SetSize$") then c = x end end; return c.args end
+  eq(size(logo)[1], 16, "16 px"); eq(size(icon)[1], 16, "16 px")
+  eq(size(toggle)[1], 116, "the button is wide enough that its centred text clears the icon")
 end)
 
 T("panel follows the AH; ticker runs only while shown", function()

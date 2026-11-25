@@ -140,7 +140,7 @@ local function newWorld(db)
       files[#files + 1] = f
     end
   end
-  w.files, w.QF = table.concat(files, ","), ns.QF
+  w.files, w.QF, w.ns = table.concat(files, ","), ns.QF, ns
   return w
 end
 
@@ -592,6 +592,48 @@ T("a nameless post is named before its sold mail is matched", function()
   W.fire("MAIL_INBOX_UPDATE")
   local e = last(W)
   eq(e.e, "sold"); eq(e.key, "7200"); eq(e.link, P)
+end)
+
+T("ledger cache: one replay until onLog, a filled-in post, a fixed name, a bypassing write or a minute", function()
+  local W = newWorld(nil)
+  W.fire("ADDON_LOADED", "QuickFlips")
+  local QF, Lg, replays = W.QF, W.ns.Ledger, 0
+  local replay = Lg.replay
+  Lg.replay = function(...) replays = replays + 1; return replay(...) end
+  local GIL = link(3842, "Green Iron Leggings")
+  QF.logEvent({ e = "buy", name = "Green Iron Leggings", amt = 3000, link = GIL })
+  QF.logEvent({ e = "sold", name = "Green Iron Leggings", amt = 5000, link = GIL })
+  QF.logEvent({ e = "buy", name = "Green Iron Leggings", amt = 2500, link = GIL })
+  local led = QF.ledger()
+  for _ = 1, 100 do eq(QF.ledger(), led, "the same build") end
+  eq(replays, 1, "one replay for 101 calls")
+  local b = led.byName["Green Iron Leggings"]
+  eq(#b.flips, 1); eq(b.flips[1].profit, 2000); eq(#b.open, 1); eq(b.open[1].cost, 2500); eq(b.item.n, 1); eq(b.item.profit, 2000)
+  W.fire("AUCTION_HOUSE_AUCTION_CREATED", 77) -- a post from Blizzard's UI: no name yet, left out of the replay
+  ok(QF.ledger() ~= led, "onLog drops the cache"); eq(replays, 2)
+  led = QF.ledger()
+  eq(led.open[1].posted, false, "the unfilled post is not in the replay yet"); eq(replays, 2)
+  W.owned = { { auctionID = 77, itemLink = GIL, buyoutAmount = 9000, quantity = 1 } }
+  W.fire("OWNED_AUCTIONS_UPDATED")
+  led = QF.ledger()
+  eq(replays, 3, "the fill rebuilds"); eq(led.open[1].posted, true, "the post joined its lot")
+  QF.db.log[#QF.db.log + 1] = { t = W.time, e = "buy", link = link(7300, ""), amt = 1 } -- written past logEvent, nameless
+  led = QF.ledger()
+  eq(replays, 4, "a write that bypassed logEvent rebuilds"); eq(led.byName[""], nil, "nameless: left out")
+  eq(QF.ledger(), led); eq(replays, 4)
+  W.items[7300] = { name = "Late Ring", vendor = 1 }
+  led = QF.ledger()
+  eq(replays, 5, "a fixed name rebuilds"); ok(led.byName["Late Ring"], "named")
+  local buy = QF.db.log[1]
+  buy.amt = 1000 -- changed in place (same length) and announced through onLog
+  QF.fire(QF.onLog, buy)
+  led = QF.ledger()
+  eq(replays, 6, "onLog alone rebuilds"); eq(led.byName["Green Iron Leggings"].flips[1].profit, 4000)
+  W.time = W.time + 59
+  eq(QF.ledger(), led, "59 s: still cached")
+  W.time = W.time + 1
+  ok(QF.ledger() ~= led, "a minute: rebuilt (the 7/30-day windows move)"); eq(replays, 7)
+  Lg.replay = replay
 end)
 
 -- Slash ---------------------------------------------------------------------------------------------

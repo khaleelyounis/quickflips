@@ -166,7 +166,7 @@ function C.stats(str, today)
       if p.d > today - 7 then mins7[#mins7 + 1] = p.min end
     end
   end
-  local r = { days = #pts, str = C.str(early, late) }
+  local r = { days = #pts, str = C.str(early, late), obs = early + late }
   if r.days > 0 then
     r.salesPerDay = early / r.days
     r.listings = pts[r.days].n
@@ -322,4 +322,101 @@ function C.scanDiff(prev, cur)
     end
   end
   return byKey
+end
+
+-- Hour rows: one day's two counters per server hour, 24 fields "a:b" (hours 0-23) joined by ",".
+function C.hourDecode(str)
+  local a, b, h = {}, {}, 0
+  for x, y in (str or ""):gmatch("(%d+):(%d+)") do
+    if h > 23 then break end
+    a[h], b[h], h = tonumber(x), tonumber(y), h + 1
+  end
+  for i = h, 23 do a[i], b[i] = 0, 0 end
+  return a, b
+end
+
+function C.hourAdd(str, hour, x, y)
+  local a, b = C.hourDecode(str)
+  a[hour], b[hour] = a[hour] + x, b[hour] + y
+  local parts = {}
+  for h = 0, 23 do parts[h + 1] = ("%.0f:%.0f"):format(a[h], b[h]) end
+  return table.concat(parts, ",")
+end
+
+-- rows: day -> { m = <minutes:pairs row>, [class] = <new:early row> }
+function C.pruneDays(rows, today, keepDays)
+  for d in pairs(rows) do
+    if d < today - keepDays + 1 then rows[d] = nil end
+  end
+end
+
+-- Sums over the last keepDays days, for one class or (cls nil) all: per hour new, early and observed
+-- minutes, plus the total minutes and the days that had a scan pair.
+function C.hourTotals(rows, today, keepDays, cls)
+  local t = { new = {}, early = {}, mins = {}, minutes = 0, days = 0 }
+  for h = 0, 23 do t.new[h], t.early[h], t.mins[h] = 0, 0, 0 end
+  for d, day in pairs(rows) do
+    if d > today - keepDays and d <= today and day.m then
+      t.days = t.days + 1
+      local m = C.hourDecode(day.m)
+      for h = 0, 23 do
+        t.mins[h] = t.mins[h] + m[h]
+        t.minutes = t.minutes + m[h]
+      end
+      for c, row in pairs(day) do
+        if c ~= "m" and (cls == nil or c == cls) then
+          local n, e = C.hourDecode(row)
+          for h = 0, 23 do t.new[h], t.early[h] = t.new[h] + n[h], t.early[h] + e[h] end
+        end
+      end
+    end
+  end
+  return t
+end
+
+-- Top lists: list is sorted by x[field], largest first; x goes in after its equals and the list keeps n.
+function C.pushTop(list, x, n, field)
+  local i = #list + 1
+  while i > 1 and list[i - 1][field] < x[field] do i = i - 1 end
+  if i > n then return end
+  table.insert(list, i, x)
+  list[n + 1] = nil
+end
+
+-- Today's listing count over the previous 14 days' average, when that is a flood: more than 2x, over
+-- at least 3 earlier days, with at least 5 listed now. Otherwise nil.
+function C.floodRatio(str, today)
+  local now, sum, days = nil, 0, 0
+  for _, p in ipairs(C.decode(str)) do
+    if p.d == today then
+      now = p.n
+    elseif p.d >= today - 14 and p.d < today then
+      sum, days = sum + p.n, days + 1
+    end
+  end
+  if now and now >= 5 and days >= 3 and now * days > 2 * sum then return now * days / sum end
+end
+
+-- item: the L.byItem row for the name (or nil); st: C.stats. Returns true and the reason, or false.
+function C.isTrap(item, st)
+  if item and item.n >= 2 and item.medianROI and item.medianROI < 0 then
+    return true, ("median ROI %d%% over %d flips"):format(math.floor(item.medianROI * 100 + 0.5), item.n)
+  end
+  if st and st.obs and st.obs >= 5 and st.str < 0.2 then
+    return true, ("sell-through %d%% over %d observations"):format(math.floor(st.str * 100 + 0.5), st.obs)
+  end
+  return false
+end
+
+function C.volatilityLabel(v)
+  if not v then return "-" end
+  return v < 0.1 and "Low" or v < 0.25 and "Medium" or "High"
+end
+
+-- C.stats trend as a signed, coloured percentage (green up, red down), or nil without one.
+function C.trendText(t)
+  if not t then return nil end
+  local p = math.floor(math.abs(t) * 100 + 0.5)
+  if p == 0 then return "0%" end
+  return (t > 0 and "|cff1eff00+" or "|cffff4a3a-") .. p .. "%|r"
 end

@@ -52,8 +52,9 @@ Functions:
 - `C.median(list)`: works on a sorted copy. With an even count it returns `math.floor((a+b)/2)`. An empty list gives `nil`.
 - `C.quantile(list, q)`: nearest rank on a sorted copy, `sorted[max(1, ceil(q*n))]`. An empty list gives `nil`.
 - `C.str(early, late)`: `(early+1)/(early+late+2)`.
-- `C.stats(str, today)`: uses points with `d > today-14`, and returns `{days, salesPerDay, str, trend, volatility, listings}`.
+- `C.stats(str, today)`: uses points with `d > today-14`, and returns `{days, salesPerDay, str, obs, trend, volatility, listings}`.
   - `days`: number of such points (observed days).
+  - `obs`: the summed `early + late` (how many disappearances `str` rests on).
   - `salesPerDay`: sum of `early` divided by `days`, or `nil` if `days` is 0.
   - `str`: `C.str` of the summed `early` and `late`.
   - `trend`: median of `min` over points with `d > today-7`, divided by the median of `min` over the 14 days, minus 1. `nil` unless each window has at least 3 points.
@@ -121,6 +122,21 @@ Functions:
       - **late:** otherwise, if `bucket == 1`, it adds 1 to `late`;
       - **early:** otherwise it adds 1 to `early`, and the unit buyout (`buyout`) is appended to `earlyPrices`.
   - The caller only calls this when the two scans are at most 30 minutes apart.
+
+### Market view (phase 4, docs/PHASE4_SPEC.md)
+- **Hour rows.** A string of 24 fields `"a:b"` (server hours 0-23) joined by `","`, two counters per hour. Scan.lua keeps one table per day: `rows[day] = { m = <minutes:pairs row>, [classID] = <new:early row> }`.
+  - `C.hourDecode(str)`: returns two arrays `a, b` indexed 0-23. A nil, empty or short row reads as zeros; fields past 24 are ignored.
+  - `C.hourAdd(str, hour, x, y)`: adds `x` and `y` to that hour's counters and returns the new 24-field string.
+  - `C.pruneDays(rows, today, keepDays)`: deletes days `< today - keepDays + 1` in place.
+  - `C.hourTotals(rows, today, keepDays, cls)`: sums the days in `(today - keepDays, today]`. Returns `{new, early, mins}` (arrays 0-23; `new`/`early` for class `cls`, or all classes when `cls` is nil), `minutes` (all observed minutes) and `days` (days with a minutes row).
+- `C.pushTop(list, x, n, field)`: `list` is sorted by `x[field]`, largest first. Inserts `x` after its equals and keeps at most `n` entries; `x` is dropped when it would land past `n`. O(n) per call, so a top list is kept during a time-sliced pass with no sort at the end.
+- `C.floodRatio(str, today)`: today's listing count `now` (the point with `d == today`) against the average `n` of the earlier points with `today-14 <= d < today`. Returns `now * days / sum` when `now >= 5`, `days >= 3` and `now * days > 2 * sum` (more than 2x, compared in integers so 2.0x exactly is no flood); otherwise nil.
+- `C.isTrap(item, st)`: `item` is the `L.byItem` row for the name (or nil), `st` is `C.stats` (or nil). Returns `true, reason` when:
+  - `item.n >= 2` and `item.medianROI < 0`: reason `"median ROI -12% over 3 flips"`; else
+  - `st.obs >= 5` and `st.str < 0.2`: reason `"sell-through 14% over 5 observations"`.
+  - Otherwise `false`.
+- `C.volatilityLabel(v)`: `"-"` for nil, `"Low"` below 0.1, `"Medium"` below 0.25, else `"High"`.
+- `C.trendText(t)`: nil for nil; the rounded percentage of `|t|`; `"0%"` when that is 0; otherwise green `"|cff1eff00+N%|r"` up or red `"|cffff4a3a-N%|r"` down. (A sign, not an arrow: the arrow glyphs of the mockup are not in the game font as far as is known.)
 
 ## Ledger.lua (`ns.Ledger`, called `L` below)
 

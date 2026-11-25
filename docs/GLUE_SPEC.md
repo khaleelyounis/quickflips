@@ -71,12 +71,12 @@ Implement exactly these names; the other worker relies on them.
   - Classic uiMapIDs: Tanaris 1446 (Gadgetzan), Stranglethorn Vale 1434 (Booty Bay), Winterspring 1452 (Everlook). Verify against the forever-branch UiMap docs if possible; keep them in one table.
 - **`QF.cut()`** returns `db.opt.cut[QF.house()]`.
 - **`QF.keyFromLink(link)`** returns `Core.keyFromLink(link)`. **`QF.idKey(itemID)`** returns `tostring(itemID)`.
-- **`QF.market(key, itemID)`** returns `value, source, samples`, or nil.
+- **`QF.market(key, itemID)`** returns `value, source, samples`, or nil (phase 4: plus the history string they came from, for the Market tab).
   - It calls `Core.marketValue{ sold = Core.soldList(db.sold[house][key]), hist = db.h[house][key], lastSale = QF.lastSale(key), today = QF.today(), minDays = db.opt.minDays }`.
   - If that gives nil and `itemID` is given, it retries with key `QF.idKey(itemID)`.
 - **`QF.lastSale(key)`** returns the amount of the newest `log` entry with `e == "sold"` for that key, or nil. Sales are only logged from phase 3; it is fine that this returns nil now.
 - **`QF.deposit(vendor, dur)`** returns `Core.depositEstimate(vendor, dur, db.opt.k, QF.house() == "G", C_AuctionHouse.SupportsCopperValues())`.
-- **`QF.dealFor(price, key, itemID, vendor, link)`** looks up the market value and returns `deal, market, source`, or nil when there is no market value and no vendor flip.
+- **`QF.dealFor(price, key, itemID, vendor, link)`** looks up the market value and returns `deal, market, source`, or nil when there is no market value and no vendor flip (phase 4: plus the `Core.stats` behind them, which Sniper keeps on each deal as `st`, with the market key as `key`, for TRAP).
   - It uses `Core.deal(price, {market, cut = QF.cut(), deposit = QF.deposit(vendor, 3), str = <from Core.stats(hist,today).str>, samples, vendor, copperOK = C_AuctionHouse.SupportsCopperValues()})`.
 - **`QF.logEvent(e)`**: appends `{t = QF.now(), e = ..., name = ..., link = ..., key = ..., amt = ..., dep = ..., id = ..., house = QF.house()}` to `db.log`.
 - **`QF.ahOpen`** (boolean), kept by `AUCTION_HOUSE_SHOW` / `AUCTION_HOUSE_CLOSED`.
@@ -101,6 +101,7 @@ Implement exactly these names; the other worker relies on them.
     - `Listed · sell-through` from `Core.stats` (`listings` and `str` as a percentage);
     - `Max buy (30% return)` from `Core.maxBuy(0.3, o)`;
     - `Your last buy` from `db.log`.
+  - Phase 4 (mockup `Tooltip.dc.html`): the market value line ends in `Core.trendText`; then `Your flips` (`n · signed profit`), `Last buy / sell` (replaces `Your last buy`: the cached last buy per key / the newest flip's net for the name, `-` when one is unknown), `Open lots` (`n, bought <age> ago`, the oldest lot) and a red `TRAP: <reason>` line from `Core.isTrap`. The name's figures come from `QF.ledger().byName`, the cached build, so a tooltip never replays the log.
   - Skip any line whose value is unknown. Use `GetMoneyString(c, true)` for money.
   - It must be cheap: no loops over the whole log on every tooltip. Cache the last buy per key in a table, updated whenever `QF.logEvent` logs a buy.
 - **Slash** `/qf`:
@@ -142,6 +143,13 @@ Implement exactly these names; the other worker relies on them.
   - Then `QF.prevScan = {t, house, fps = cur, unread}`. It is kept in session memory only, never saved, and dropped after 1800 s.
 - **Finish:** print "Scan done: N listings, K items, M skipped (no item data yet)" and call `QF.onScanDone` callbacks (UI refresh).
 - **`QF.scanState()`** returns `{running = bool, nextIn = seconds or 0}` for the UI countdown.
+- **Phase 4 additions** (docs/PHASE4_SPEC.md A):
+  - The scan reads `QF.ctx()` (`{house, today, copperOK}`) and the realm hour (`GetGameTime()`, as Blizzard's GameTimeUtil does) once at start. `QF.market(key, itemID, c)`, `QF.deposit(vendor, dur, c)` and `QF.dealFor(price, key, itemID, vendor, link, c)` take that `c` (optional; default `QF.ctx()`), so judging keys makes no API calls.
+  - Per row it keeps, from what it already read, the first link, name and quality of each link key, the item class, and the vendor price (the 11th return of the one `GetItemInfo` per item).
+  - The commit adds each key's diff `new`/`early` to its class (pets are class 17); a key only the previous scan had takes the previous scan's class (`prevScan.cls`).
+  - A time-sliced `judge` pass after the commit checks link keys only (keys with listings this scan): `QF.dealFor` with the scan's `c` against `opt.defaultMinProfit`/`opt.defaultMaxPct` (market rule only, no vendor flips) into `db.scanDeals` (top 50 by profit), and `Core.floodRatio` into `db.flooded` (top 30 by ratio), both `{t, house, list}`, replaced at every finish.
+  - A scan pair (diff) adds `Core.hourAdd(day.m, hour, minutes, 1)` and per class `Core.hourAdd(day[class], hour, new, early)` to `db.hours[house][today]`, then `Core.pruneDays`. `QF.hours(cls)` is `Core.hourTotals` for the current house; `QF.observed()` is its `{minutes, days}`.
+  - Closing the AH aborts only the phases that read replicate data (wait, main, retry wait, retry).
 
 ### Sniper.lua (worker B)
 - **Saved search shape** (`db.searches[i]`):
@@ -228,6 +236,14 @@ Implement exactly these names; the other worker relies on them.
 - **No Post or Cancel buttons in this build.** Those are phase 5; their rules are already fixed.
 - **Look:** use Blizzard's own templates and fonts (`GameFontNormal` is gold and `GameFontHighlight` is white) so it looks native. Money uses `GetMoneyString`. Quality colors use `ITEM_QUALITY_COLORS[q].hex` or `C_Item.GetItemQualityColor` if present.
 - Expose `QF.togglePanel()`.
+- **Phase 4** (docs/PHASE4_SPEC.md B-C, item 124):
+  - A third tab, **Market** (MarketUI.lua, after LedgerUI.lua in the TOC), which works docked and floating. `QF.showMarket(item)` shows `{name, key, quality, link}` there: a Snipe deal (right-click), `QF.ui.ledgerItem(name)` (right-click in any Ledger view), a scan list row (click) or a name typed in the Item box and Enter (Snipe deals, both scan lists and the ledger's names; the first A-Z containing the text, an exact name first, with "1 of N matches").
+  - Shift-click is not built: on forever `ChatEdit_InsertLink` is only a deprecated alias (Blizzard_DeprecatedChatInfo, loaded with the `loadDeprecationFallbacks` CVar) and Blizzard calls `ChatFrameUtil.InsertLink` itself, so a hook on the global never runs.
+  - **Ctrl-click** on a Scan deals row while the AH is open is one `QF.openDeal` (one `SendSearchQuery`) against the default deal rule, then the Snipe tab. The ItemKey comes from `db.keymap` (an earlier item search of that link key), else `{itemID, C_Item.GetDetailedItemLevelInfo(link), 0, 0}` (a suffix variant's `itemSuffix` is not in its link). With the AH closed the row only shows the item, and its tooltip says "Open the auction house".
+  - Built once: the Item box, 8 cards, 14 bar frames with one texture each, 2 x 24 hour cells, two lists (`makeTable`, 6 rows). A refresh only sets text, colours, heights and visibility. It runs on show, on a choice, and on `onScanDone` / `onLog` while visible.
+  - Best hours use the item's class, or every class when that class shows activity in fewer than 3 hours.
+  - The Snipe deal badges show a red **TRAP** first; `makeTable` takes `t.right(item)` for right-clicks (rows then register `LeftButtonUp` and `RightButtonUp`).
+  - The logo (`Interface\AddOns\QuickFlips\Media\Icon`, 16 px) sits left of the panel title and inside the toggle button's left edge (the button is 116 px, so its centred text clears it).
 
 ## Tests (pure Lua, no game)
 Write one standalone test script per worker that loads the real addon files into a **mock WoW environment** and asserts the rules. Run each with `lua5.1 tests/<file>.lua` from the repo root; it exits 1 on failure.

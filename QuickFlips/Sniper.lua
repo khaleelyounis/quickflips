@@ -125,9 +125,10 @@ local function judge(s, row, isNew, slots)
   if name and (k.itemSuffix or 0) > 0 then QF.learnSuffix(name, nil, true) end -- a suffix variant: learn its suffix
   if name and #s.suffixes > 0 and not hasSuffix(name, s.suffixes) then return end
   local vendor = select(11, C_Item.GetItemInfo(id))
-  local deal, market, source = QF.dealFor(row.min, QF.db.keymap[row.key] or tostring(id), id, vendor)
+  local key = QF.db.keymap[row.key] or tostring(id) -- the market key: the link key an item search taught, else the itemID
+  local deal, market, source, st = QF.dealFor(row.min, key, id, vendor)
   if not deal or not isDeal(s, row.min, deal, market) then return end
-  return { row = row, deal = deal, market = market, source = source, isNew = isNew, search = s,
+  return { row = row, key = key, deal = deal, market = market, source = source, st = st, isNew = isNew, search = s,
     name = name or C_Item.GetItemInfo(id) or ("item " .. id), quality = info and info.quality or C_Item.GetItemQualityByID(id), uncollected = s.uncollected }
 end
 

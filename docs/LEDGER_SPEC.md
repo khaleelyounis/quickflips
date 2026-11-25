@@ -92,6 +92,8 @@ function QF.ledger()
   return r
 end
 ```
+- **Cache (phase 4).** The build is kept and returned again until `QF.onLog` fires, `QF.fixNames()` reports a changed name, `db.log` is another table or another length, or the build is 60 s old (the 7- and 30-day windows move). The result also has `r.links` (name -> newest link) and `r.byName[name] = { item = <its r.items row, nil when only farmed>, flips = <its flips, sell order>, open = <its open lots, oldest first> }`, so a tooltip reads one name without a walk.
+- **`QF.fixNames()` (phase 4)** checks each log entry once, as it is appended (an index into `db.log`), and keeps the nameless ones, plus a post the owned-auction fill just completed, in a pending set. Each call only retries that set and returns true when a name changed.
 
 ## LedgerUI.lua (worker B)
 - **`UI.lua` exports** its helpers at the end of the file: `QF.ui = { label = label, button = button, makeList = makeList }`. LedgerUI loads after UI.lua.

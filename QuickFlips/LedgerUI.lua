@@ -40,6 +40,12 @@ local function colored(name)
   return (c and c.hex or "|cffffffff") .. name .. "|r"
 end
 
+-- A name as the Market tab's item (MarketUI.lua), by its newest link.
+function ui.ledgerItem(name)
+  local link = QF.ledger().links[name]
+  return { name = name, link = link, key = QF.keyFromLink(link), quality = quality(link) }
+end
+
 -- The main line of each row: the key figures only.
 local FILL = {
   flips = function(r, f)
@@ -202,7 +208,8 @@ function ui.buildLedger(p)
     b:SetPoint("TOPLEFT", 10 + (i - 1) * 76, -160)
     viewBtns[v[1]] = b
     tables[v[1]] = ui.makeTable(p, { cols = COLS[v[1]], rows = 11, h = 22, icon = 18, lines = v[3], fill = FILL[v[1]],
-      detail = function(d, x) d[1]:SetText(colored(x.name)); DETAIL[v[1]](d, x) end, id = ID[v[1]], tip = tip, items = function() return rows[v[1]] end })
+      detail = function(d, x) d[1]:SetText(colored(x.name)); DETAIL[v[1]](d, x) end, id = ID[v[1]], tip = tip, items = function() return rows[v[1]] end,
+      right = function(x) QF.showMarket(ui.ledgerItem(x.name)) end })
     tables[v[1]]:SetPoint("TOPLEFT", 10, -186)
     tables[v[1]]:SetPoint("TOPRIGHT", -10, -186)
   end

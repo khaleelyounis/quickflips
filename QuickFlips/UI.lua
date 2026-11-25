@@ -1,8 +1,10 @@
 local _, ns = ...
 local QF = ns.QF or {}
 ns.QF = QF
+local Core = ns.Core
 
 local TPL = "BasicFrameTemplateWithInset" -- present on Forever (Blizzard_UIPanelTemplates, Mainline family)
+local ICON = "Interface\\AddOns\\QuickFlips\\Media\\Icon" -- the addon's logo, as the TOC's IconTexture
 local STATUS = { closed = "AH closed", busy = "busy, press again", none = "no saved searches yet", query = "searching...",
   opening = "loading listing...", target = "listing ready", nolisting = "no buyable listing",
   gone = "price went up, no longer a deal" }
@@ -81,6 +83,7 @@ end
 -- t.id(item) plus "#n" for the nth equal id, so a refresh keeps it open and equal records stay apart); it grows
 -- by t.lines grey lines r.lines[k], filled by t.detail(r.lines, item), the
 -- rows below shift down and those that no longer fit are hidden.
+-- t.right(item): a right-click on a row (the Market tab's item).
 local function makeTable(parent, t)
   local box = inset(parent)
   local head, room = t.cols[1][1] and 20 or 3, t.rows * t.h
@@ -148,6 +151,7 @@ local function makeTable(parent, t)
       at(r.cells[k], "RIGHT", -x[k], -dy)
     end
     if not t.two then r.name:SetPoint("RIGHT", r.cells[2], "LEFT", -6, 0) end
+    local onLeft = t.click and function(self) t.click(self.item, self.index) end
     if t.lines then
       r.mark = label(r, "", "GameFontNormal")
       at(r.mark, "LEFT", 6, 0)
@@ -157,15 +161,19 @@ local function makeTable(parent, t)
         r.lines[k]:SetPoint("TOPLEFT", left, -t.h - (k - 1) * 12)
         r.lines[k]:SetPoint("TOPRIGHT", -8, -t.h - (k - 1) * 12)
       end
-      r:SetScript("OnClick", function(self)
+      onLeft = function(self)
         local id = ids[self.item]
         box.open = box.open ~= id and id or nil
         local all = t.items()
         while not fits(all, box.offset + 1, self.index) do box.offset = box.offset + 1 end -- an opened bottom row scrolls into view
         box.refresh()
+      end
+    end
+    if t.right then r:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
+    if onLeft or t.right then
+      r:SetScript("OnClick", function(self, button)
+        if button == "RightButton" then t.right(self.item) elseif onLeft then onLeft(self) end
       end)
-    elseif t.click then
-      r:SetScript("OnClick", function(self) t.click(self.item, self.index) end)
     end
     if t.tip then
       r:SetScript("OnEnter", function(self)
@@ -240,7 +248,9 @@ end
 local function fillDeal(r, d)
   local k, deal = d.row.itemKey, d.deal
   setItem(r, d.name, d.quality, C_Item.GetItemIconByID(k.itemID))
-  r.tags:SetText((d.isNew and badge("NEW", GOLD) or "") .. (deal.vendorFlip and badge("VENDOR", GREEN) or "")
+  local mine = QF.ledger().byName[d.name] -- cached: no replay per row
+  local trap = Core.isTrap(mine and mine.item, d.st)
+  r.tags:SetText((trap and badge("TRAP", RED) or "") .. (d.isNew and badge("NEW", GOLD) or "") .. (deal.vendorFlip and badge("VENDOR", GREEN) or "")
     .. (d.uncollected and badge("UNCOLLECTED", PURPLE) or ""))
   r.meta:SetText((k.itemLevel or 0) > 0 and ("ilvl " .. k.itemLevel) or "")
   local profit = math.max(deal.profit, deal.vendorProfit or deal.profit)
@@ -643,6 +653,7 @@ local function createSnipe(p)
   dealList = makeTable(p, { cols = { { "Item" }, { "Price", MONEY }, { "Market", MONEY + 8 }, { "Profit", MONEY + 6 },
     { "ROI", 40 } }, rows = 11, h = 30, icon = 20, two = true, fill = fillDeal, tip = dealTip,
     items = function() return QF.snipe.deals end, click = function(d) QF.openDeal(d) end,
+    right = function(d) QF.showMarket(d) end, -- the Market tab, under the key Sniper judged it by (d.name, d.key)
     empty = "No deals yet: press your Next key or click Next search" })
   dealList:SetPoint("TOPLEFT", 156, -76)
   dealList:SetPoint("TOPRIGHT", -10, -76)
@@ -673,7 +684,12 @@ local function create()
   panel:RegisterForDrag("LeftButton")
   panel:SetScript("OnDragStart", function(self) if floating then self:StartMoving() end end)
   panel:SetScript("OnDragStop", panel.StopMovingOrSizing)
-  label(panel, "QuickFlips"):SetPoint("TOP", 0, -5)
+  local title = label(panel, "QuickFlips")
+  title:SetPoint("TOP", 0, -5)
+  local logo = panel:CreateTexture(nil, "OVERLAY")
+  logo:SetSize(16, 16)
+  logo:SetTexture(ICON)
+  logo:SetPoint("RIGHT", title, "LEFT", -4, 0)
 
   houseText = label(panel, "", "GameFontHighlightSmall")
   houseText:SetPoint("TOPLEFT", 14, -36)
@@ -683,7 +699,7 @@ local function create()
   countdown:SetPoint("RIGHT", scanBtn, "LEFT", -8, 0)
 
   -- our own tab buttons under the panel's bottom edge (no PanelTemplates, nothing on AuctionHouseFrame)
-  for i, t in ipairs({ { "snipe", "Snipe" }, { "ledger", "Ledger" } }) do
+  for i, t in ipairs({ { "snipe", "Snipe" }, { "ledger", "Ledger" }, { "market", "Market" } }) do
     pages[t[1]] = CreateFrame("Frame", nil, panel)
     pages[t[1]]:SetAllPoints()
     tabs[t[1]] = button(panel, t[2], 90, function() showTab(t[1]) end, 26)
@@ -692,6 +708,7 @@ local function create()
   end
   createSnipe(pages.snipe)
   if QF.ui.buildLedger then QF.ui.buildLedger(pages.ledger) end -- LedgerUI.lua
+  if QF.ui.buildMarket then QF.ui.buildMarket(pages.market) end -- MarketUI.lua
   createEditor()
   createConfirm()
   showTab("snipe")
@@ -706,7 +723,11 @@ local function create()
   end)
   panel:Hide() -- so the first Show runs OnShow
 
-  toggle = button(UIParent, "QuickFlips", 96, function() QF.togglePanel() end)
+  toggle = button(UIParent, "QuickFlips", 116, function() QF.togglePanel() end)
+  local icon = toggle:CreateTexture(nil, "ARTWORK") -- the logo, left of the centred text
+  icon:SetSize(16, 16)
+  icon:SetTexture(ICON)
+  icon:SetPoint("LEFT", 6, 0)
   toggle:Hide() -- shown while the AH is open
 
   local ev = CreateFrame("Frame")
@@ -760,6 +781,6 @@ QF.onAH(function(open)
   end
 end)
 
--- shared with LedgerUI.lua, which fills the Ledger tab
-QF.ui = { label = label, line = line, button = button, pick = pick, inset = inset, setItem = setItem,
+-- shared with LedgerUI.lua and MarketUI.lua, which fill the Ledger and Market tabs
+QF.ui = { label = label, line = line, button = button, pick = pick, inset = inset, setItem = setItem, showTab = showTab,
   makeTable = makeTable, money = cash, exact = money, signed = signed, plural = plural, MONEY = MONEY, GREY = GREY, RED = RED }

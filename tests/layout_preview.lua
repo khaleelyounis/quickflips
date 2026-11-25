@@ -704,13 +704,13 @@ local function deal(id, price, market, src, profit, extra)
   local d = { row = { key = id .. ":" .. it[3] .. ":0:0", itemKey = { itemID = id, itemLevel = it[3], itemSuffix = 0, battlePetSpeciesID = 0 },
       min = price, qty = 1 },
     deal = { profit = profit, roi = profit / price, net = profit + price, confidence = 1, score = profit, vendorFlip = false },
-    market = market, source = src, isNew = false, search = SEARCHES[3], name = it[1], quality = it[2], uncollected = false }
+    key = tostring(id), market = market, source = src, isNew = false, search = SEARCHES[3], name = it[1], quality = it[2], uncollected = false }
   for k, v in pairs(extra or {}) do d[k] = v end
   return d
 end
 local DEALS = {
   deal(9101, 42000, 98000, "E", 51100, { isNew = true }),
-  deal(9102, 65000, 110000, "M", 39500, { isNew = true, uncollected = true }),
+  deal(9102, 65000, 110000, "M", 39500, { isNew = true, uncollected = true, st = { obs = 6, str = 0.125 } }),
   deal(9103, 220000, 340000, "S", 103000),
   deal(9104, 950000, 1400000, "M", 380000, { uncollected = true }),
   deal(9105, 4500, nil, nil, -4600),
@@ -726,8 +726,35 @@ end
 local TODAY = math.floor(NOW / D) -- three days of Nightblade minimums: a market value for the held one
 local HIST = { F = { ["9104"] = ("%d:16650000:17000000:3:0:0:0:0;%d:16420000:16800000:4:0:0:0:0;%d:16400000:16600000:3:0:0:0:0")
   :format(TODAY - 2, TODAY - 1, TODAY) }, G = {} }
+-- Market.dc.html: 14 daily lows for the Bloodforged Chestpiece (one day missing), 68% sell-through; the war axe
+-- vanishes near expiry only (a TRAP); best hours from the mockup's shades, 12 days of scan pairs, 0-5 h unobserved
+local LOWS = { 11.2, 11.0, 10.9, 11.4, 10.6, false, 10.8, 10.2, 10.0, 10.3, 9.9, 9.7, 9.9, 9.8 }
+local pts, axe = {}, {}
+for i, g in ipairs(LOWS) do
+  if g then pts[#pts + 1] = ("%d:%d:%d:5:0:2:1:2"):format(TODAY - 14 + i, g * 10000, g * 10500) end
+  if i > 6 then axe[#axe + 1] = ("%d:%d:%d:22:0:0:1:3"):format(TODAY - 14 + i, 23000 - i * 100, 24000) end
+end
+HIST.F["9101"], HIST.F["9109"] = table.concat(pts, ";"), table.concat(axe, ";")
+local POST = { 0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 4, 4, 4, 3, 2, 1, 1 }
+local SNIPE = { 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 2, 2, 3, 2, 2, 2, 3, 3, 4, 4, 3, 3, 2, 1 }
+local function hourRow(f) local t = {}; for h = 0, 23 do t[h + 1] = table.concat({ f(h) }, ":") end; return table.concat(t, ",") end
+local HOURS = { F = {}, G = {} }
+for d = TODAY - 11, TODAY do
+  HOURS.F[d] = { m = hourRow(function(h) return h < 6 and 0 or 11, h < 6 and 0 or 1 end),
+    [4] = hourRow(function(h) return SNIPE[h + 1], POST[h + 1] end) }
+end
+local function entry(id, t)
+  t.key, t.link, t.name, t.quality = tostring(id), link(id), ITEMS[id][1], ITEMS[id][2]
+  return t
+end
 G.QuickFlipsDB = { v = 1, lastScan = NOW - 900 + 702, house = "F", searches = SEARCHES, log = LOG, mailReadAt = NOW - 14 * 60,
-  suffixSeen = SEEN, h = HIST }
+  suffixSeen = SEEN, h = HIST, sold = { F = { ["9101"] = "98000,97000,99000,100000" }, G = {} }, hours = HOURS,
+  scanDeals = { t = NOW - 702, house = "F", list = { entry(9104, { price = 950000, profit = 380000 }),
+    entry(9103, { price = 220000, profit = 103000 }), entry(9101, { price = 42000, profit = 51100 }),
+    entry(9102, { price = 65000, profit = 39500 }), entry(9109, { price = 9000, profit = 12000 }),
+    entry(9105, { price = 4500, profit = 1600 }) } },
+  flooded = { t = NOW - 702, house = "F", list = { entry(9106, { n = 14, ratio = 2.6 }), entry(9109, { n = 22, ratio = 2.2 }),
+    entry(9107, { n = 9, ratio = 2.1 }) } } }
 
 -- load the addon in toc order ---------------------------------------------------------------------
 local ns = {}
@@ -839,6 +866,7 @@ local function render(state)
       if tpl:find("InputBox") then box(r.l, r.t, w, h, "#000", "#5c5c5c", 'rx="2"') end
       local size, col = fontOf(o)
       if o.__font == nil then size, col = 12, "ffffff" end
+      if o.__tc then col = hex3(unpack(o.__tc)) end -- SetTextColor (the Market item in its quality colour)
       local ls = layout(units(o.__text, col), size, w - 12, o.__multi)
       local lh = size + 2
       local n = math.max(1, math.min(#ls, math.floor(h / lh)))
@@ -1074,6 +1102,32 @@ end)
 state("ledger_items", function()
   if not press("Items") then return "no Items view button" end
   if not press("Nightblade") then return "no Nightblade item to open" end
+end)
+local function marketBox()
+  for _, o in ipairs(objects) do
+    if o.__type == "EditBox" and visible(o) and o.__scripts.OnEnterPressed then return o end
+  end
+end
+state("market_full", function() -- typed: several names match, the first A-Z is shown
+  if not press("Market") then return "no Market tab" end
+  local box = marketBox()
+  if not box then return "no Item box on the Market tab" end
+  box.__text = "of the"
+  box.__scripts.OnEnterPressed(box)
+end)
+state("market_nodata", function()
+  if not QF.showMarket then return "no QF.showMarket" end
+  QF.showMarket({ name = ITEMS[9107][1], key = "9107", quality = 2, link = link(9107) })
+end)
+state("market_flooded", function() -- a TRAP item (sell-through) and the Flooded list
+  QF.showMarket({ name = ITEMS[9109][1], key = "9109", quality = 2, link = link(9109) })
+  if not press("Flooded markets (3)") then return "no Flooded markets button" end
+end)
+state("market_empty", function() -- no item chosen and no scan lists yet
+  QF.db.scanDeals, QF.db.flooded = nil, nil
+  QF.showMarket(nil)
+  local box = marketBox()
+  if box then box.__text = "" end -- as before any choice; showMarket(nil) keeps the last text
 end)
 
 local f = assert(io.open(OUT .. "/lint.txt", "wb"))

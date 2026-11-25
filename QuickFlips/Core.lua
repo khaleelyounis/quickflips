@@ -259,6 +259,33 @@ function C.depositEstimate(vendor, dur, k, goblin, copperOK)
   return math.max(copperOK and 1 or 100, est)
 end
 
+-- Selling. A suggested buyout matches the lowest other listing (equal prices sell newest first), else the market
+-- value, else nil; never below vendor + 1 copper, and in whole silver where the AH takes no copper.
+function C.suggestBuyout(lowest, market, vendor, copperOK)
+  local p = lowest or market
+  if not p then return nil end
+  p = math.max(p, (vendor or 0) + 1)
+  return copperOK and p or math.ceil(p / 100) * 100
+end
+
+-- The sale price that pays back cost + deposits so far.
+function C.breakEven(basis, cut) return math.ceil(basis / (1 - cut)) end
+
+-- What a sale pays before the deposit refund: the buyout less the AH cut, rounded down as the mail does.
+function C.netSale(buyout, cut) return buyout - math.floor(buyout * cut) end
+
+-- Duration index 1|2|3 (2 h / 8 h / 24 h) for an item that sells in about `days` days; 24 h without sales data.
+function C.suggestDuration(days)
+  if days and days <= 2 / 24 then return 1 end
+  if days and days <= 8 / 24 then return 2 end
+  return 3
+end
+
+-- Undercut by (yours - lowest): relisting at the lowest gains less than the cancel cost plus a new deposit.
+function C.relistLoses(yours, lowest, cut, cancelCost, deposit)
+  return (yours - lowest) * (1 - cut) < cancelCost + deposit
+end
+
 -- Sniper
 function C.browseDiff(prev, rows)
   local nextMap, flagged = {}, {}

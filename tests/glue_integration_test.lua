@@ -174,6 +174,7 @@ local G = {
 }
 G.Enum = {
   ItemClass = { Consumable = 0, Weapon = 2, Armor = 4, Tradegoods = 7, Recipe = 9, Miscellaneous = 15, Battlepet = 17 },
+  AuctionStatus = { Active = 0, Sold = 1 }, ItemCommodityStatus = { Unknown = 0, Item = 1, Commodity = 2 },
   ItemArmorSubclass = { Generic = 0, Cloth = 1, Leather = 2, Mail = 3, Plate = 4, Shield = 6 },
   InventoryType = { IndexHeadType = 1, IndexNeckType = 2, IndexShoulderType = 3, IndexChestType = 5, IndexWaistType = 6,
     IndexLegsType = 7, IndexFeetType = 8, IndexWristType = 9, IndexHandType = 10, IndexFingerType = 11, IndexTrinketType = 12,
@@ -230,7 +231,10 @@ local API = {
         violations[#violations + 1] = "PlaceBid from " .. ctx
       end
     end,
-    PostItem = false, ConfirmPostItem = false, CancelAuction = false,
+    PostItem = false, ConfirmPostItem = false, CancelAuction = false, -- the Sell tab (glue_sell_test.lua drives it)
+    QueryOwnedAuctions = query("QueryOwnedAuctions"),
+    GetItemCommodityStatus = function() return 1 end, GetItemKeyFromItem = function() end, IsSellItemValid = function() return true end,
+    CalculateItemDeposit = function() end, GetCancelCost = function() return 0 end, CanCancelAuction = function() return true end,
   },
   C_Item = {
     GetItemInfoInstant = function(id) if CLASS[id] then return id, "", "", "", 0, CLASS[id], 0 end end,
@@ -240,8 +244,10 @@ local API = {
     GetItemIconByID = function(x) return 5000 end,
     GetItemSubClassInfo = function() end, -- the editor falls back to its English labels
     GetDetailedItemLevelInfo = function() return 28 end,
+    GetItemGUID = function() end, DoesItemExist = function() return false end,
   },
   C_Map = { GetBestMapForUnit = function() return W.map end },
+  C_Container = { GetContainerNumSlots = function() return 0 end, GetContainerItemInfo = function() end }, -- empty bags
   C_TransmogCollection = { PlayerHasTransmogByItemInfo = function() return W.hasTransmog end },
   C_Timer = {
     After = function(sec, fn) W.timers[#W.timers + 1] = { at = W.time + sec, fn = fn } end,
@@ -348,7 +354,7 @@ local IK = { itemID = 3842, itemLevel = 31, itemSuffix = 0, battlePetSpeciesID =
 
 -- tests ------------------------------------------------------------------------------------------
 T("TOC and Bindings.xml", function()
-  eq(table.concat(files, ","), "Core.lua,Ledger.lua,Data.lua,Mail.lua,Scan.lua,Sniper.lua,UI.lua,LedgerUI.lua,MarketUI.lua", "TOC load order")
+  eq(table.concat(files, ","), "Core.lua,Ledger.lua,Data.lua,Mail.lua,Scan.lua,Sniper.lua,UI.lua,LedgerUI.lua,MarketUI.lua,SellUI.lua", "TOC load order")
   ok(toc:find("## Interface: 16001", 1, true), "interface 16001")
   ok(toc:find("## SavedVariables: QuickFlipsDB", 1, true), "saved variables")
   local xml = readFile(ADDON .. "Bindings.xml")
@@ -365,10 +371,10 @@ end)
 T("every cross-file QF name exists once all files are loaded", function()
   for _, k in ipairs({ "hooks", "fire", "say", "now", "today", "house", "cut", "keyFromLink", "idKey", "market",
     "lastSale", "deposit", "dealFor", "logEvent", "startScan", "scanState", "searchQuery", "openDeal", "togglePanel",
-    "itemName", "fixNames", "ledger", "toggleLedger", "ctx", "hours", "observed", "showMarket" }) do
+    "itemName", "fixNames", "ledger", "toggleLedger", "ctx", "hours", "observed", "showMarket", "showSell" }) do
     eq(type(QF[k]), "function", "QF." .. k)
   end
-  for _, k in ipairs({ "onReady", "onAH", "onScanDone", "onDeals", "onTarget", "onLog", "snipe", "auctionCache", "ui" }) do
+  for _, k in ipairs({ "onReady", "onAH", "onScanDone", "onDeals", "onTarget", "onLog", "snipe", "auctionCache", "ui", "sell" }) do
     eq(type(QF[k]), "table", "QF." .. k)
   end
 end)
@@ -1105,7 +1111,7 @@ T("audit: restricted calls, queries, Blizzard frames, globals", function()
   for _, c in ipairs(calls) do
     ok(not c.name:find("^AuctionHouseFrame:"), "called " .. c.name)
   end
-  for _, f in ipairs({ "Data.lua", "Mail.lua", "Scan.lua", "Sniper.lua", "UI.lua", "LedgerUI.lua", "MarketUI.lua" }) do
+  for _, f in ipairs({ "Data.lua", "Mail.lua", "Scan.lua", "Sniper.lua", "UI.lua", "LedgerUI.lua", "MarketUI.lua", "SellUI.lua" }) do
     local src = readFile(ADDON .. f)
     for _, bad in ipairs({ "hooksecurefunc", "securecall", "xpcall", "StaticPopup", "AuctionHouseFrame:", "AuctionHouseFrame%.",
       "Auctionator", "MailFrame", "InboxFrame" }) do

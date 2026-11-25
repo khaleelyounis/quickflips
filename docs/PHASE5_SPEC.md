@@ -56,6 +56,7 @@ If something does not exist, design around it and say so. Example: no cancel thr
   - set `QF.pendingPost = { link, key, name, amt = buyout, dep, dur, qty }`;
   - mark the post pending and disable the button;
   - clear the pending state on `AUCTION_HOUSE_AUCTION_CREATED`, on POST_ERROR, or after 10 s, then re-enable.
+  - first repeat OnClick's pure reads (slot valid, same GUID): when they fail, no call went out, so book nothing. A POST_ERROR or SHOW_ERROR fired during the call itself (before PostClick) also books nothing.
 - **On POST_WARNING** (when it exists): show a small "Confirm post" button whose OnClick holds only the `ConfirmPostItem` call with the same arguments. Never auto-confirm.
 - **After the post** is created, the item leaves "In your bags" and the auction shows in Your auctions after the next refresh.
 
@@ -76,6 +77,7 @@ If something does not exist, design around it and say so. Example: no cancel thr
   - **OnClick:** only `C_AuctionHouse.CancelAuction(id)`, with `id` read from the row.
   - **PostClick:** record a pending cancel `{auctionID, cost, name}` and disable that row's Cancel.
   - On `AUCTION_CANCELED(auctionID)` matching the pending cancel, log `{e = "fee", name, cost}`. AUCTION_CANCELED also fires for bought auctions, so act only on our pending ID.
+  - Then keep every Cancel disarmed 1 s more: the next auction moves up into the row, and a double-click's second click must not cancel it.
   - The mail's own "cancel" event still marks the lot unposted, exactly as today.
 - **Cancel throttle.** If a throttle API exists, show "Cancels left before slowdown: N". Otherwise leave the line out.
 

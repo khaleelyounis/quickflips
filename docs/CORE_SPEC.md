@@ -146,6 +146,7 @@ Each event has the shape `{t=, e=, name=, amt=, dep=, cost=}`.
 - `"buy"`: `amt` is the price paid.
 - `"post"`: `dep` is the deposit; `amt` is the buyout and is informational only.
 - `"cancel"`: `cost` is the cancel cost.
+- `"fee"` (phase 5): `cost` is what our own Cancel button paid (`GetCancelCost`); the mail's own `"cancel"` still unposts the lot.
 - `"expired"`: no amounts.
 - `"sold"`: `amt` is the money received in the mail.
 
@@ -155,6 +156,7 @@ Each event has the shape `{t=, e=, name=, amt=, dep=, cost=}`.
 - **buy:** append a new lot.
 - **post:** take the oldest lot with `posted=false`. If there is none, append a farmed lot `{cost=0, farmed=true, buyT=t}` and use it. Then `sunk += dep or 0`, `posts += 1`, `posted = true`.
 - **expired / cancel:** take the oldest lot with `posted=true`, if there is one. Then `sunk += cost or 0` and `posted = false`.
+- **fee:** take the oldest lot with `posted=true`, else the oldest lot, else ignore it. Then `sunk += cost or 0`; `posted` does not change.
 - **sold:** take the oldest `posted` lot, else the oldest lot, else a new farmed lot. Remove it and append a flip:
   - `{name, buyT, sellT=t, cost, sunk, net=amt, posts, farmed}`
   - `profit = amt - cost - sunk`

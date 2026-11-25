@@ -34,6 +34,9 @@ function L.replay(events)
         lot.sunk = lot.sunk + (ev.cost or 0)
         lot.posted = false
       end
+    elseif ev.e == "fee" then -- a cancel's cost; the mail's own "cancel" event unposts the lot
+      local lot = oldest(name, true) or oldest(name)
+      if lot then lot.sunk = lot.sunk + (ev.cost or 0) end
     elseif ev.e == "sold" then
       local lot, i = oldest(name, true)
       if not lot then lot, i = oldest(name) end

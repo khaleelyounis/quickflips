@@ -90,11 +90,11 @@ Implement exactly these names; the other worker relies on them.
   - `AUCTION_HOUSE_PURCHASE_COMPLETED(auctionID)`: if `QF.auctionCache[auctionID]` exists, log `{e="buy", id, link, key, name = (link:match("%[(.-)%]")), amt = buyout}`.
     - This also catches buys made in Blizzard's own UI; the probe confirmed the event fires for them.
     - `AUCTION_CANCELED` also fires for a bought auction, so **ignore** `AUCTION_CANCELED` for buys.
-  - **Posts from our own button:** UI.lua sets `QF.pendingPost = {link, key, name, amt = buyout, dep, dur}` in that button's PostClick. On `AUCTION_HOUSE_AUCTION_CREATED(auctionID)`, if `pendingPost` is set, log `{e = "post", id = auctionID, ...pendingPost}` and clear it.
+  - **Posts from our own button:** SellUI.lua's Post sets `QF.pendingPost = {link, key, name, amt = buyout, dep, dur, qty}` in its PostClick (docs/PHASE5_SPEC.md C). On `AUCTION_HOUSE_AUCTION_CREATED(auctionID)`, if `pendingPost` is set, log `{e = "post", id = auctionID, ...pendingPost}` and clear it.
   - **Posts from Blizzard's UI** (no `pendingPost`): log `{e="post", id=auctionID}`.
     - Fill in `link/name/key/amt` later, passively, when `OWNED_AUCTIONS_UPDATED` fires: Blizzard's Auctions tab queries this itself, and we never query for it. Read `C_AuctionHouse.GetOwnedAuctions()` and match on `auctionID`.
     - Leave `dep` as nil.
-  - Cancel from our own button: UI.lua logs `{e="cancel", id, link, key, name, cost}` in PostClick when the user clicks our Cancel. Blizzard-UI cancels are detected from mail in phase 3; skip them now.
+  - Cancel from our own button (docs/PHASE5_SPEC.md D, LEDGER_SPEC.md "Phase 5 addition"): SellUI.lua logs `{e="fee", id, name, link, cost}` when `AUCTION_CANCELED` arrives for its pending cancel, never a `cancel`; the "Auction canceled" mail stays the only cancel record, for our cancels and Blizzard's.
 - **Tooltip:** `TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, data) ... end)`.
   - Get the link with `tt:GetItem()`. If it is nil or the tooltip is forbidden, return.
   - Add a blank line and `"QuickFlips"` in gold, then double lines:
@@ -234,7 +234,7 @@ Implement exactly these names; the other worker relies on them.
   - The `if t then` is a pure read and allowed.
   - The button is enabled only when a fresh target exists (≤ 120 s), `GetMoney() >= t.buyout` and the AH is open. Its text is `"Buy " .. name .. " for " .. GetMoneyString(buyout, true)`.
   - After `AUCTION_HOUSE_PURCHASE_COMPLETED` for `t.auctionID`, print "Bought X for Y" and remove that deal from the list.
-- **No Post or Cancel buttons in this build.** Those are phase 5; their rules are already fixed.
+- **Post, Confirm post and Cancel** live on the Sell tab (SellUI.lua, docs/PHASE5_SPEC.md C-D), under the same rule 1 pattern as Buy.
 - **Look:** use Blizzard's own templates and fonts (`GameFontNormal` is gold and `GameFontHighlight` is white) so it looks native. Money uses `GetMoneyString`. Quality colors use `ITEM_QUALITY_COLORS[q].hex` or `C_Item.GetItemQualityColor` if present.
 - Expose `QF.togglePanel()`.
 - **Phase 4** (docs/PHASE4_SPEC.md B-C, item 124):

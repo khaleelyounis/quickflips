@@ -558,6 +558,24 @@ end
 local proxyMT = {}
 proxyMT.__index = function() return setmetatable({}, proxyMT) end
 proxyMT.__call = function() end
+-- Sell.dc.html: the bags (backpack slots), item searches by itemID, Your auctions and their cancel costs
+local BAGS = { 9103, 9101, 9109 } -- the insignia and the chestpiece held in bags, the war axe 9 days (STALE)
+local function key(id) return { itemID = id, itemLevel = ITEMS[id][3], itemSuffix = 0, battlePetSpeciesID = 0 } end
+local function listing(id, buyout, own) return { auctionID = buyout, itemKey = key(id), itemLink = link(id), quantity = 1,
+  buyoutAmount = buyout, containsOwnerItem = own or false, containsAccountItem = false } end
+local SEARCH = {
+  [9103] = { listing(9103, 300000, true), listing(9103, 310000), listing(9103, 315000), listing(9103, 329900), listing(9103, 340000) },
+  [9109] = { listing(9109, 20000), listing(9109, 22500) },
+  [9104] = { listing(9104, 1410000) }, [9105] = { listing(9105, 110000) },
+}
+local OWNED = { -- every status: undercut (relisting loses), lowest, sold, unchecked
+  { auctionID = 1, itemKey = key(9104), itemLink = link(9104), status = 0, quantity = 1, buyoutAmount = 1500000, timeLeftSeconds = 19 * 3600 },
+  { auctionID = 2, itemKey = key(9105), itemLink = link(9105), status = 0, quantity = 1, buyoutAmount = 104000, timeLeftSeconds = 7 * 3600 },
+  { auctionID = 3, itemKey = key(9102), itemLink = link(9102), status = 1, quantity = 1, buyoutAmount = 98000 },
+  { auctionID = 4, itemKey = key(9107), itemLink = link(9107), status = 0, quantity = 1, buyoutAmount = 32000, timeLeftSeconds = 22 * 3600 },
+}
+local CANCEL = { [1] = 62000 } -- 90000 x 0.95 = 85500 < 62000 + the 24 h deposit 24000
+
 local ALLOWED = { QuickFlipsDB = true, SLASH_QUICKFLIPS1 = true, QuickFlips_Next = true,
   BINDING_HEADER_QUICKFLIPS = true, BINDING_NAME_QUICKFLIPS_NEXT = true }
 
@@ -607,7 +625,20 @@ G = {
     GetItemSubClassInfo = function(class, sub) -- the client's armor subclass names (the longest is the real test)
       return class == 4 and ({ [0] = "Miscellaneous", "Cloth", "Leather", "Mail", "Plate", [6] = "Shields" })[sub]
     end,
+    DoesItemExist = function(loc) return BAGS[loc.bag] ~= nil end,
+    GetItemGUID = function(loc) return "Item-" .. loc.bag end,
   }),
+  -- Sell.dc.html: three unposted lots in the bags (the backpack only), the item searches and Your auctions below
+  C_Container = {
+    GetContainerNumSlots = function(bag) return bag == 0 and #BAGS or 0 end,
+    GetContainerItemInfo = function(bag, slot)
+      local id = bag == 0 and BAGS[slot]
+      if id then return { hyperlink = link(id), iconFileID = 134000 + id, quality = ITEMS[id][2], isBound = false, itemID = id } end
+    end,
+  },
+  ItemLocation = { CreateFromBagAndSlot = function(_, bag, slot)
+    return { bag = slot, IsValid = function(self) return BAGS[self.bag] ~= nil end }
+  end },
   C_AuctionHouse = stubbed("C_AuctionHouse", {
     IsThrottledMessageSystemReady = function() return true end,
     SupportsCopperValues = function() return true end,
@@ -615,6 +646,15 @@ G = {
       local it = ITEMS[k.itemID]
       if it then return { itemName = it[1], quality = it[2], isEquipment = true, isCommodity = false } end
     end,
+    GetItemKeyFromItem = function(loc) return { itemID = BAGS[loc.bag], itemLevel = ITEMS[BAGS[loc.bag]][3], itemSuffix = 0, battlePetSpeciesID = 0 } end,
+    GetItemCommodityStatus = function() return 1 end,
+    IsSellItemValid = function() return true end,
+    CalculateItemDeposit = function(loc, dur) return math.floor(ITEMS[BAGS[loc.bag]][4] * ({ 0.05, 0.2, 0.6 })[dur]) end,
+    GetNumItemSearchResults = function(k) return #(SEARCH[k.itemID] or {}) end,
+    GetItemSearchResultInfo = function(k, i) return SEARCH[k.itemID][i] end,
+    GetOwnedAuctions = function() return OWNED end,
+    GetCancelCost = function(id) return CANCEL[id] or 0 end,
+    CanCancelAuction = function() return true end,
   }),
   Enum = setmetatable({
     AuctionHouseFilter = { UncollectedOnly = 1, PoorQuality = 6, CommonQuality = 7, UncommonQuality = 8, RareQuality = 9, EpicQuality = 10 },
@@ -625,6 +665,8 @@ G = {
     InventoryType = { IndexHeadType = 1, IndexNeckType = 2, IndexShoulderType = 3, IndexChestType = 5, IndexWaistType = 6,
       IndexLegsType = 7, IndexFeetType = 8, IndexWristType = 9, IndexHandType = 10, IndexFingerType = 11, IndexTrinketType = 12,
       IndexCloakType = 16, IndexRobeType = 20, IndexHoldableType = 23 },
+    AuctionStatus = { Active = 0, Sold = 1 },
+    ItemCommodityStatus = { Unknown = 0, Item = 1, Commodity = 2 },
   }, { __index = function(_, k) note("Enum." .. k .. " is a stand-in table in the mock") return setmetatable({}, proxyMT) end }),
 }
 G._G = G
@@ -1128,6 +1170,26 @@ state("market_empty", function() -- no item chosen and no scan lists yet
   QF.showMarket(nil)
   local box = marketBox()
   if box then box.__text = "" end -- as before any choice; showMarket(nil) keeps the last text
+end)
+
+-- Sell.dc.html: an item priced from its search, Your auctions in every status; a POST_WARNING confirm; below break-even
+local function sellPicked(id)
+  if not press(ITEMS[id][1]) then return "no " .. ITEMS[id][1] .. " row in In your bags" end
+  fire("ITEM_SEARCH_RESULTS_UPDATED", key(id))
+end
+state("sell_item", function()
+  if not press("Sell") then return "no Sell tab" end
+  for _, id in ipairs({ 9104, 9105 }) do fire("ITEM_SEARCH_RESULTS_UPDATED", key(id)) end -- earlier checks (Check next)
+  fire("OWNED_AUCTIONS_UPDATED")
+  return sellPicked(9103)
+end)
+state("sell_confirm", function()
+  if not press("Post " .. ITEMS[9103][1] .. " (24 h)") then return "no armed Post button" end
+  fire("AUCTION_HOUSE_POST_WARNING")
+end)
+state("sell_below", function() -- the war axe: matching the lowest listing is below what it cost
+  fire("AUCTION_HOUSE_POST_ERROR")
+  return sellPicked(9109)
 end)
 
 local f = assert(io.open(OUT .. "/lint.txt", "wb"))

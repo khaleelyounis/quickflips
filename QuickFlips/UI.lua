@@ -304,7 +304,7 @@ local function tick()
   local fresh = t and GetTime() - t.t <= 120
   buy:SetEnabled((fresh and not pending and QF.ahOpen and GetMoney() >= t.buyout) and true or false)
   buy:SetText(pending and "Buying..." or fresh and ("Buy " .. t.name .. " for " .. money(t.buyout)) or "Buy")
-  if QF.ui.onTick then QF.ui.onTick() end
+  for _, fn in ipairs(QF.ui.onTick) do fn() end
 end
 
 local function refresh()
@@ -699,7 +699,7 @@ local function create()
   countdown:SetPoint("RIGHT", scanBtn, "LEFT", -8, 0)
 
   -- our own tab buttons under the panel's bottom edge (no PanelTemplates, nothing on AuctionHouseFrame)
-  for i, t in ipairs({ { "snipe", "Snipe" }, { "ledger", "Ledger" }, { "market", "Market" } }) do
+  for i, t in ipairs({ { "snipe", "Snipe" }, { "ledger", "Ledger" }, { "market", "Market" }, { "sell", "Sell" } }) do
     pages[t[1]] = CreateFrame("Frame", nil, panel)
     pages[t[1]]:SetAllPoints()
     tabs[t[1]] = button(panel, t[2], 90, function() showTab(t[1]) end, 26)
@@ -709,6 +709,7 @@ local function create()
   createSnipe(pages.snipe)
   if QF.ui.buildLedger then QF.ui.buildLedger(pages.ledger) end -- LedgerUI.lua
   if QF.ui.buildMarket then QF.ui.buildMarket(pages.market) end -- MarketUI.lua
+  if QF.ui.buildSell then QF.ui.buildSell(pages.sell) end -- SellUI.lua
   createEditor()
   createConfirm()
   showTab("snipe")
@@ -781,6 +782,6 @@ QF.onAH(function(open)
   end
 end)
 
--- shared with LedgerUI.lua and MarketUI.lua, which fill the Ledger and Market tabs
+-- shared with LedgerUI.lua, MarketUI.lua and SellUI.lua, which fill the other tabs; onTick: run each second while shown
 QF.ui = { label = label, line = line, button = button, pick = pick, inset = inset, setItem = setItem, showTab = showTab,
-  makeTable = makeTable, money = cash, exact = money, signed = signed, plural = plural, MONEY = MONEY, GREY = GREY, RED = RED }
+  makeTable = makeTable, money = cash, exact = money, signed = signed, plural = plural, MONEY = MONEY, GREY = GREY, RED = RED, onTick = {} }

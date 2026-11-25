@@ -1,5 +1,5 @@
 local _, ns = ...
-local QF = ns.QF
+local QF, Core = ns.QF, ns.Core
 local ui = QF.ui
 
 -- The Ledger tab of the panel (UI.lua builds the panel and calls ui.buildLedger once).
@@ -82,7 +82,7 @@ local DETAIL = {
   holding = function(d, lot)
     local basis, cut = lot.cost + lot.sunk, QF.cut()
     d[2]:SetText(bought(lot) .. " · deposits so far " .. exact(lot.sunk) .. " · posted " .. lot.posts .. "×")
-    d[3]:SetText("Break-even sale price " .. exact(math.ceil(basis / (1 - cut))))
+    d[3]:SetText("Break-even sale price " .. exact(Core.breakEven(basis, cut)))
     local key, v, src = QF.keyFromLink(led.links[lot.name])
     if key then v, src = QF.market(key) end
     d[4]:SetText(v and ("Market " .. exact(v) .. " (" .. src .. ") · profit at market "
@@ -209,7 +209,8 @@ function ui.buildLedger(p)
     viewBtns[v[1]] = b
     tables[v[1]] = ui.makeTable(p, { cols = COLS[v[1]], rows = 11, h = 22, icon = 18, lines = v[3], fill = FILL[v[1]],
       detail = function(d, x) d[1]:SetText(colored(x.name)); DETAIL[v[1]](d, x) end, id = ID[v[1]], tip = tip, items = function() return rows[v[1]] end,
-      right = function(x) QF.showMarket(ui.ledgerItem(x.name)) end })
+      right = v[1] == "holding" and function(lot) QF.showSell(lot.name) end -- a held lot goes on top of the Sell tab
+        or function(x) QF.showMarket(ui.ledgerItem(x.name)) end })
     tables[v[1]]:SetPoint("TOPLEFT", 10, -186)
     tables[v[1]]:SetPoint("TOPRIGHT", -10, -186)
   end
@@ -221,5 +222,5 @@ function ui.buildLedger(p)
   p:SetScript("OnShow", refresh)
 end
 
-ui.onTick = function() if page and page:IsVisible() then mailLine() end end
+ui.onTick[#ui.onTick + 1] = function() if page and page:IsVisible() then mailLine() end end
 QF.onLog(function() if page and page:IsVisible() then refresh() end end)

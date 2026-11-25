@@ -401,3 +401,51 @@ T("byItem: median ROI and hold, last sale; farmed and nil ROIs left out", functi
   local one = L.byItem({ { name = "C", profit = 1, held = 5, sellT = 9 } })[1]
   eq(one.medianROI, nil, "no ROI at all"); eq(one.medianHold, 5)
 end)
+
+T("replay: a fee (our Cancel's cost) adds to the oldest posted lot's sunk; posted unchanged", function()
+  local r = L.replay({
+    ev(1, "buy", "Ore", { amt = 100 }),
+    ev(2, "buy", "Ore", { amt = 200 }),
+    ev(3, "post", "Ore", { dep = 5 }), -- the first lot
+    ev(4, "post", "Ore", { dep = 6 }), -- the second
+    ev(5, "fee", "Ore", { cost = 30 }),
+  })
+  eq(r.open[1].sunk, 35, "the oldest posted lot")
+  eq(r.open[2].sunk, 6, "not the next")
+  eq(r.open[1].posted, true, "a fee leaves posted alone")
+  eq(r.open[1].posts, 1, "and is not a post")
+  r = L.replay({
+    ev(1, "buy", "Ore", { amt = 100 }),
+    ev(2, "buy", "Ore", { amt = 200 }),
+    ev(3, "post", "Ore", { dep = 5 }), -- the first lot
+    ev(4, "post", "Ore", { dep = 6 }), -- the second
+    ev(5, "cancel", "Ore", { cost = 0 }), -- the first is back in the bags; the second is still listed
+    ev(6, "fee", "Ore", { cost = 30 }),
+  })
+  eq(r.open[1].sunk, 5, "not the older unposted lot")
+  eq(r.open[2].sunk, 36, "the oldest posted one")
+  eq(r.open[1].posted, false); eq(r.open[2].posted, true)
+  r = L.replay({
+    ev(1, "buy", "Ore", { amt = 100 }),
+    ev(2, "buy", "Ore", { amt = 200 }),
+    ev(3, "fee", "Ore", { cost = 30 }),
+  })
+  eq(r.open[1].sunk, 30, "no posted lot: the oldest lot")
+  eq(r.open[2].sunk, 0)
+  eq(r.open[1].posted, false, "still unposted")
+  r = L.replay({
+    ev(1, "buy", "Silk", { amt = 100 }),
+    ev(2, "fee", "Ore", { cost = 30 }),
+  })
+  eq(#r.open, 1, "no lot of that name: ignored, no farmed lot made"); eq(r.open[1].sunk, 0)
+  r = L.replay({
+    ev(1, "buy", "Ore", { amt = 100 }),
+    ev(2, "post", "Ore", { dep = 5 }),
+    ev(3, "fee", "Ore", { cost = 30 }),
+    ev(4, "cancel", "Ore", { cost = 0 }), -- the mail's cancel unposts it
+    ev(5, "post", "Ore", { dep = 5 }),
+    ev(6, "sold", "Ore", { amt = 400 }),
+  })
+  eq(r.flips[1].sunk, 40, "deposits and the fee")
+  eq(r.flips[1].profit, 400 - 100 - 40)
+end)

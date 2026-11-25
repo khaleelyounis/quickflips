@@ -328,7 +328,7 @@ T("post with pendingPost, and a Blizzard-UI post filled from OWNED_AUCTIONS_UPDA
     { auctionID = 202, itemLink = link(3842, "Green Iron Leggings"), buyoutAmount = 8000 } }
   A.fire("OWNED_AUCTIONS_UPDATED")
   eq(e.link, link(3842, "Green Iron Leggings")); eq(e.key, "3842"); eq(e.name, "Green Iron Leggings"); eq(e.amt, 8000)
-  eq(e.dep, nil, "no deposit for Blizzard-UI posts")
+  eq(e.dep, nil, "no deposit when the time left is unknown"); eq(e.qty, nil, "no quantity given")
   A.fire("AUCTION_HOUSE_AUCTION_CREATED", 203) -- stays unfilled for the reload test
 end)
 

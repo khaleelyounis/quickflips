@@ -1,0 +1,123 @@
+local _, ns = ...
+local QF, L = ns.QF, ns.Ledger
+
+-- Auction mail is read from the inbox headers only: never opened, taken, returned or deleted.
+-- Amounts come from the header money; sold/won invoices have never been seen in game.
+local FMTS, SOLD_PATTERN
+-- The last pass's subject|money|daysLeft -> anchor time. If the client keeps daysLeft as a snapshot
+-- between inbox fetches, a group of identical mails reads exactly as before, so it keeps its anchor and
+-- its expiries; if daysLeft counts down live, some value in the group is new and the anchor is now.
+-- (Per value alone would be wrong: a later identical mail can read a value an earlier one had.)
+local prev = {}
+
+local function money(c) return GetMoneyString(c, true) end
+local function signed(c) return (c < 0 and "-" or "+") .. money(math.abs(c)) end
+
+local function newestPost(name)
+  local log = QF.db.log
+  for i = #log, 1, -1 do
+    if log[i].e == "post" and log[i].name == name then return log[i] end
+  end
+end
+
+function QF.ledger()
+  QF.fixNames()
+  local r = L.replay(L.sortEvents(QF.db.log)) -- r.flips (sell order), r.open (oldest first)
+  local now = QF.now()
+  r.s7, r.s30, r.sAll = L.summary(r.flips, now, 7), L.summary(r.flips, now, 30), L.summary(r.flips, now)
+  r.hold = L.openStats(r.open, now)
+  r.items = L.byItem(r.flips)
+  r.csv = function() return L.csv(r.flips) end
+  return r
+end
+
+-- Subjects can read "Retrieving data" until loaded: those don't parse and are read again next update.
+local function readInbox()
+  local db = QF.db
+  QF.fixNames()
+  FMTS = FMTS or { sold = AUCTION_SOLD_MAIL_SUBJECT, expired = AUCTION_EXPIRED_MAIL_SUBJECT,
+    won = AUCTION_WON_MAIL_SUBJECT, removed = AUCTION_REMOVED_MAIL_SUBJECT }
+  local mails = {}
+  for i = 1, GetInboxNumItems() do
+    local _, _, sender, subject, cash, _, daysLeft, itemCount = GetInboxHeaderInfo(i)
+    local kind, name
+    if subject and daysLeft then kind, name = L.parseSubject(subject, FMTS) end
+    cash = cash or 0
+    -- a sold mail whose money was taken stays in the inbox (money 0) until it is closed
+    if kind and not (kind == "sold" and cash == 0) then
+      mails[#mails + 1] = { i = i, kind = kind, name = name, sender = sender, subject = subject, money = cash,
+        daysLeft = daysLeft, itemCount = itemCount, group = subject .. "|" .. cash }
+    end
+  end
+  local same, cur, now = {}, {}, QF.now()
+  for _, m in ipairs(mails) do
+    m.key = m.group .. "|" .. m.daysLeft
+    same[m.group] = same[m.group] ~= false and prev[m.key] ~= nil
+  end
+  for _, m in ipairs(mails) do
+    local anchor = same[m.group] and prev[m.key] or now
+    if anchor < now then db.mailSnap = (db.mailSnap or 0) + 1 end -- telemetry: does the client snapshot?
+    cur[m.key] = anchor
+    m.expiresAt = anchor + math.floor(m.daysLeft * 86400 + 0.5)
+  end
+  if #mails > 0 then prev = cur end -- an empty pass (list refreshing) keeps the last anchors
+  -- oldest first: identical mails pair up with their stored expiries, and events log in mail order
+  table.sort(mails, function(a, b)
+    if a.expiresAt ~= b.expiresAt then return a.expiresAt < b.expiresAt end
+    return a.i < b.i
+  end)
+  local used = {}
+  for _, m in ipairs(mails) do
+    if L.newMail(db.mailSeen, used, m.subject, m.money, m.expiresAt) then
+      local raw = db.mailRaw
+      raw[#raw + 1] = { t = QF.now(), kind = m.kind, sender = m.sender, subject = m.subject, money = m.money,
+        daysLeft = m.daysLeft, itemCount = m.itemCount, inv = { GetInboxInvoiceInfo(m.i) } }
+      if #raw > 20 then table.remove(raw, 1) end
+      local name = m.name
+      if m.kind == "sold" then
+        local post = newestPost(name)
+        QF.logEvent({ e = "sold", name = name, amt = m.money, key = post and post.key, link = post and post.link })
+      elseif m.kind == "expired" then
+        QF.logEvent({ e = "expired", name = name })
+      elseif m.kind == "removed" then
+        QF.logEvent({ e = "cancel", name = name, cost = 0 })
+      end -- won: the buy was logged at AUCTION_HOUSE_PURCHASE_COMPLETED
+    end
+  end
+end
+
+-- "A buyer has been found": an estimate only, the mail is the record.
+local function saleToast(msg)
+  if issecretvalue and issecretvalue(msg) then return end -- system text can be secret in chat lockdown
+  SOLD_PATTERN = SOLD_PATTERN or L.subjectPattern(ERR_AUCTION_SOLD_S)
+  local name = msg:match(SOLD_PATTERN)
+  if not name or not QF.db then return end
+  local led = QF.ledger() -- fixes names before the post lookup
+  local post, lot = newestPost(name)
+  for _, l in ipairs(led.open) do
+    if l.name == name and l.posted then lot = l; break end
+  end
+  if post and post.amt then
+    local net = math.floor(post.amt * (1 - QF.db.opt.cut[post.house or QF.house()]))
+    if lot and not lot.farmed then
+      -- a sale refunds this post's deposit (the mail pays bid + deposit - cut)
+      QF.say("Sold " .. (post.link or name) .. ", about " .. signed(net - lot.cost - (lot.sunk - (post.dep or 0))) .. " profit")
+    else
+      QF.say("Sold " .. (post.link or name) .. " for about " .. money(net))
+    end
+  else
+    QF.say("Sold " .. name)
+  end
+  if QF.db.opt.sound and SOUNDKIT.LOOT_WINDOW_COIN_SOUND then PlaySound(SOUNDKIT.LOOT_WINDOW_COIN_SOUND) end
+end
+
+local frame = CreateFrame("Frame")
+frame:RegisterEvent("MAIL_INBOX_UPDATE")
+frame:RegisterEvent("CHAT_MSG_SYSTEM")
+frame:SetScript("OnEvent", function(_, event, msg)
+  if event == "CHAT_MSG_SYSTEM" then
+    saleToast(msg)
+  elseif QF.db then
+    readInbox()
+  end
+end)

@@ -1,5 +1,5 @@
 local _, ns = ...
-local Core = ns.Core
+local Core, Ledger = ns.Core, ns.Ledger
 local QF = ns.QF or {}
 ns.QF = QF
 
@@ -18,6 +18,8 @@ local function defaults()
     keymap = {},
     log = {},
     searches = {},
+    mailSeen = {}, -- subject|money -> {expiresAt, ...} (Ledger.newMail)
+    mailRaw = {},
   }
 end
 
@@ -35,7 +37,7 @@ end
 -- Callback lists: add with QF.onX(fn) or table.insert(QF.onX, fn); QF.fire(QF.onX, ...) calls each.
 function QF.hooks() return setmetatable({}, { __call = function(t, fn) t[#t + 1] = fn end }) end
 function QF.fire(list, ...) for _, fn in ipairs(list) do fn(...) end end
-QF.onReady, QF.onAH = QF.hooks(), QF.hooks()
+QF.onReady, QF.onAH, QF.onLog = QF.hooks(), QF.hooks(), QF.hooks()
 QF.ahOpen, QF.auctionCache = false, {}
 
 function QF.say(msg) print(TAG .. msg) end
@@ -52,7 +54,25 @@ function QF.cut() return QF.db.opt.cut[QF.house()] end
 function QF.keyFromLink(link) return Core.keyFromLink(link) end
 function QF.idKey(itemID) return tostring(itemID) end
 
-local function nameOf(link) return link and link:match("%[(.-)%]") end
+local function nameOf(link)
+  local name = link and link:match("%[(.-)%]")
+  if name ~= "" then return name end
+end
+
+-- Some links carry an empty bracket name until the item is cached.
+function QF.itemName(link)
+  if not link then return nil end
+  local name = nameOf(link) or C_Item.GetItemInfo(link)
+  if name and name ~= "" then return name end
+  local id = C_Item.GetItemInfoInstant(link)
+  if id then C_Item.RequestLoadItemDataByID(id) end
+end
+
+function QF.fixNames()
+  for _, r in ipairs(QF.db.log) do
+    if r.link and (r.name == nil or r.name == "") then r.name = QF.itemName(r.link) or r.name end
+  end
+end
 
 -- Per-key caches so the tooltip never walks the log; posts from Blizzard's UI waiting for their link.
 local lastBuy, lastSale, unfilled = {}, {}, {}
@@ -72,6 +92,7 @@ function QF.logEvent(e)
   local log = QF.db.log
   log[#log + 1] = r
   remember(r)
+  QF.fire(QF.onLog, r)
   return r
 end
 
@@ -167,6 +188,14 @@ function ev.ADDON_LOADED(name)
     db.pruned = QF.today()
   end
   for _, r in ipairs(db.log) do remember(r) end
+  for id, list in pairs(db.mailSeen) do
+    if type(list) == "table" then
+      for k = #list, 1, -1 do
+        if list[k] < QF.now() then table.remove(list, k) end
+      end
+    end
+    if type(list) ~= "table" or #list == 0 then db.mailSeen[id] = nil end
+  end
   QF.fire(QF.onReady)
 end
 
@@ -212,7 +241,7 @@ function ev.AUCTION_HOUSE_PURCHASE_COMPLETED(auctionID)
   if not c then return end
   QF.auctionCache[auctionID] = nil
   cacheN = cacheN - 1
-  QF.logEvent({ e = "buy", id = auctionID, link = c.link, key = c.key, name = nameOf(c.link), amt = c.buyout })
+  QF.logEvent({ e = "buy", id = auctionID, link = c.link, key = c.key, name = QF.itemName(c.link), amt = c.buyout })
 end
 
 function ev.AUCTION_HOUSE_AUCTION_CREATED(auctionID)
@@ -228,7 +257,14 @@ function ev.OWNED_AUCTIONS_UPDATED()
   for _, a in ipairs(C_AuctionHouse.GetOwnedAuctions()) do
     local r = unfilled[a.auctionID]
     if r and a.itemLink then
-      r.link, r.key, r.name, r.amt = a.itemLink, QF.keyFromLink(a.itemLink), nameOf(a.itemLink), a.buyoutAmount
+      r.link, r.key, r.name, r.amt = a.itemLink, QF.keyFromLink(a.itemLink), QF.itemName(a.itemLink), a.buyoutAmount
+      r.qty = a.quantity
+      -- deposit from the posted duration, worked back from the time left
+      local minS, maxS
+      if a.timeLeft then minS, maxS = C_AuctionHouse.GetTimeLeftBandInfo(a.timeLeft) end
+      local dur = Ledger.postDuration(a.timeLeftSeconds, minS, maxS, QF.now() - r.t)
+      local vendor = select(11, C_Item.GetItemInfo(a.itemLink))
+      if dur and vendor then r.dep, r.dur = QF.deposit(vendor, dur) * (a.quantity or 1), dur end
       unfilled[a.auctionID] = nil
     end
   end
@@ -254,6 +290,7 @@ local function help()
   QF.say("/qf - show or hide the panel")
   QF.say("/qf scan - full scan (once per 15 min)")
   QF.say("/qf stats - data and scan summary")
+  QF.say("/qf ledger - your flips, profit and what you hold")
   QF.say("/qf house F|G|auto - faction or goblin AH prices")
   QF.say("/qf opt <name> <number> - defaultMaxPct, defaultMinProfit, minDays, keepDays")
 end
@@ -268,6 +305,8 @@ SlashCmdList.QUICKFLIPS = function(msg)
     QF.startScan()
   elseif cmd == "stats" then
     stats()
+  elseif cmd == "ledger" then
+    if QF.toggleLedger then QF.toggleLedger() else QF.say("the ledger is not loaded.") end
   elseif cmd == "house" then
     local h = ({ f = "F", g = "G", auto = "auto" })[a:lower()]
     if h then

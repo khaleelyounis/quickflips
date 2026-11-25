@@ -1,7 +1,8 @@
 -- Integration test (Lua 5.1), from the repo root: lua5.1 tests/glue_integration_test.lua
 -- Loads every file listed in QuickFlips.toc, in order, into one mock WoW and drives the whole flow:
 -- load -> AH open -> scan -> tooltip -> saved search -> Next (key binding) -> deals -> open deal ->
--- target -> Buy -> purchase logged; then an AH close mid-scan; then the global-write audit.
+-- target -> Buy -> purchase logged -> /qf ledger -> post -> sold mail -> flip listed; then an AH close
+-- mid-scan; then the global-write audit.
 -- Every mock API and frame-method call is recorded. Exit code 1 on any failure.
 local root = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\][^/\\]+$") or "."
 local ADDON = root .. "/QuickFlips/"
@@ -41,7 +42,7 @@ end
 
 -- world ------------------------------------------------------------------------------------------
 local W = { time = 1795549090, ms = 0, money = 10 ^ 9, ready = true, map = 1456, hasTransmog = true,
-  rows = {}, browse = {}, search = {}, owned = {}, keyInfo = {}, items = {}, loaded = {},
+  rows = {}, browse = {}, search = {}, owned = {}, keyInfo = {}, items = {}, loaded = {}, inbox = {},
   timers = {}, tickers = {}, printed = {}, tooltipHooks = {} }
 local CLASS = { [3842] = 4, [9774] = 4, [12998] = 2, [2589] = 4, [118] = 0, [2000] = 15, [3843] = 4, [5000] = 4 }
 
@@ -168,6 +169,12 @@ G.Enum = {
 G.SOUNDKIT = { RAID_WARNING = 8959 }
 G.ITEM_QUALITY_COLORS = { [1] = { hex = "|cffffffff" }, [2] = { hex = "|cff1eff00" }, [3] = { hex = "|cff0070dd" }, [4] = { hex = "|cffa335ee" } }
 G.SlashCmdList = {}
+G.date = os.date
+G.AUCTION_SOLD_MAIL_SUBJECT = "Auction successful: %s"
+G.AUCTION_EXPIRED_MAIL_SUBJECT = "Auction expired: %s"
+G.AUCTION_WON_MAIL_SUBJECT = "Auction won: %s"
+G.AUCTION_REMOVED_MAIL_SUBJECT = "Auction canceled: %s"
+G.ERR_AUCTION_SOLD_S = "A buyer has been found for your auction of %s."
 G.UIParent = newObj("Frame", "UIParent", nil, nil, "UIParent")
 -- G.AuctionHouseFrame stays nil until the first AH open: Blizzard_AuctionHouseUI loads on demand
 
@@ -198,6 +205,7 @@ local API = {
     GetItemSearchResultInfo = function(_, i) return W.search[i] end,
     GetItemKeyInfo = function(k) return W.keyInfo[k.itemID] end,
     GetOwnedAuctions = function() return W.owned end,
+    GetTimeLeftBandInfo = function() end,
     SupportsCopperValues = function() return true end,
     PlaceBid = function()
       if not (ctx == "click" and ctxFrame and ctxFrame.__scripts.PostClick) then
@@ -235,7 +243,14 @@ local GLOBAL_FN = {
   GetTime = function() return W.time end,
   debugprofilestop = function() return W.ms end,
   GetMoney = function() return W.money end,
-  GetMoneyString = function(c) return c .. "c" end,
+  GetMoneyString = function(c) assert(c >= 0, "GetMoneyString got a negative"); return c .. "c" end,
+  -- the inbox is only ever read: any other mail call is an unknown global and errors
+  GetInboxNumItems = function() return #W.inbox, #W.inbox end,
+  GetInboxHeaderInfo = function(i)
+    local m = W.inbox[i]
+    return nil, nil, "Auction House", m.subject, m.money, 0, m.daysLeft, 0, false, false, false, false, false
+  end,
+  GetInboxInvoiceInfo = function() end,
   GetBindingKey = function() return nil end,
   PlaySound = function() end,
   wipe = function(t) for k in pairs(t) do t[k] = nil end return t end,
@@ -244,7 +259,7 @@ local GLOBAL_FN = {
 for k, fn in pairs(GLOBAL_FN) do G[k] = rec(k, fn) end
 
 -- strict environment: unknown reads error, every global write is recorded
-local MAYBE_NIL = { QuickFlipsDB = true, AuctionHouseFrame = true }
+local MAYBE_NIL = { QuickFlipsDB = true, AuctionHouseFrame = true, issecretvalue = true }
 local writes = {}
 local env = setmetatable({}, {
   __index = function(_, k)
@@ -308,7 +323,7 @@ local IK = { itemID = 3842, itemLevel = 31, itemSuffix = 0, battlePetSpeciesID =
 
 -- tests ------------------------------------------------------------------------------------------
 T("TOC and Bindings.xml", function()
-  eq(table.concat(files, ","), "Core.lua,Ledger.lua,Data.lua,Scan.lua,Sniper.lua,UI.lua", "TOC load order")
+  eq(table.concat(files, ","), "Core.lua,Ledger.lua,Data.lua,Mail.lua,Scan.lua,Sniper.lua,UI.lua,LedgerUI.lua", "TOC load order")
   ok(toc:find("## Interface: 16001", 1, true), "interface 16001")
   ok(toc:find("## SavedVariables: QuickFlipsDB", 1, true), "saved variables")
   local xml = readFile(ADDON .. "Bindings.xml")
@@ -324,10 +339,11 @@ end)
 
 T("every cross-file QF name exists once all files are loaded", function()
   for _, k in ipairs({ "hooks", "fire", "say", "now", "today", "house", "cut", "keyFromLink", "idKey", "market",
-    "lastSale", "deposit", "dealFor", "logEvent", "startScan", "scanState", "searchQuery", "openDeal", "togglePanel" }) do
+    "lastSale", "deposit", "dealFor", "logEvent", "startScan", "scanState", "searchQuery", "openDeal", "togglePanel",
+    "itemName", "fixNames", "ledger", "toggleLedger" }) do
     eq(type(QF[k]), "function", "QF." .. k)
   end
-  for _, k in ipairs({ "onReady", "onAH", "onScanDone", "onDeals", "onTarget", "snipe", "auctionCache" }) do
+  for _, k in ipairs({ "onReady", "onAH", "onScanDone", "onDeals", "onTarget", "onLog", "snipe", "auctionCache", "ui" }) do
     eq(type(QF[k]), "table", "QF." .. k)
   end
 end)
@@ -511,6 +527,44 @@ T("Buy: OnClick makes exactly one API call, PlaceBid; the purchase is logged", f
   ok(tooltip(GIL):find("Your last buy=15000c", 1, true), "tooltip shows the buy")
 end)
 
+T("ledger: /qf ledger opens it; buy, post and sold mail make one flip and the open window lists it", function()
+  slash("ledger")
+  local title = find(function(f) return f.__text == "QuickFlips ledger" end)
+  ok(title, "ledger window created")
+  local win = title.__parent
+  eq(win.__shown, true, "shown"); eq(win.__name, nil, "no global name")
+  local list = find(function(f) return rawget(f, "rows") and f.__parent == win end)
+  local function line(prefix) return find(function(f) return f.__parent == win and (f.__text or ""):find(prefix, 1, true) == 1 end) end
+  eq(line("Holding:").__text, "Holding: 1 items · 15000c tied up · 0 stale", "the buy is held")
+  -- post from Blizzard's UI: the link and deposit arrive with the owned-auctions list
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 601)
+  advance(30)
+  W.owned = { { auctionID = 601, itemLink = GIL, buyoutAmount = 40000, quantity = 1, timeLeftSeconds = 28800 - 30 } }
+  fire("OWNED_AUCTIONS_UPDATED")
+  local post = QF.db.log[#QF.db.log]
+  eq(post.e, "post"); eq(post.name, "Green Iron Leggings"); eq(post.dur, 2, "8 h")
+  local dep = QF.deposit(500, 2)
+  ok(dep > 0, "deposit known"); eq(post.dep, dep, "dep")
+  eq(list.rows[1].item, nil, "no flip yet")
+  local profit = 38000 - 15000 -- the sale refunds the deposit
+  fire("CHAT_MSG_SYSTEM", "A buyer has been found for your auction of Green Iron Leggings.")
+  ok(said("Sold " .. GIL .. ", about +" .. profit .. "c profit"), "toast: " .. tostring(W.printed[#W.printed]))
+  advance(3600)
+  W.inbox = { { subject = "Auction successful: Green Iron Leggings", money = 38000 + dep, daysLeft = 29.96 } }
+  local n = #QF.db.log
+  fire("MAIL_INBOX_UPDATE"); fire("MAIL_INBOX_UPDATE")
+  eq(#QF.db.log, n + 1, "one sold event")
+  local led = QF.ledger()
+  eq(#led.flips, 1, "one flip"); eq(led.flips[1].profit, profit, "profit = money - cost - dep, the toast agrees")
+  eq(#led.open, 0, "nothing held")
+  eq(list.rows[1].text.__text, "Green Iron Leggings", "window refreshed on the sale")
+  ok(list.rows[1].sub.__text:find("|cff40ff40+" .. profit .. "c|r", 1, true), "flip row: " .. list.rows[1].sub.__text)
+  ok(line("All time:").__text:find("+" .. profit .. "c · 1 flips", 1, true), "summary: " .. line("All time:").__text)
+  eq(line("Holding:").__text, "Holding: 0 items · 0c tied up · 0 stale")
+  click(find(function(f) return f.__text == "Ledger" and f.__parent == panel end))
+  eq(win.__shown, false, "the AH panel's Ledger button hides it")
+end)
+
 T("events, timers, tickers and OnUpdate never send a query (rule 2)", function()
   local queries = count("C_AuctionHouse.SendBrowseQuery") + count("C_AuctionHouse.SendSearchQuery")
   local reps = count("C_AuctionHouse.ReplicateItems")
@@ -571,9 +625,10 @@ T("audit: restricted calls, queries, Blizzard frames, globals", function()
   for _, c in ipairs(calls) do
     ok(not c.name:find("^AuctionHouseFrame:"), "called " .. c.name)
   end
-  for _, f in ipairs({ "Data.lua", "Scan.lua", "Sniper.lua", "UI.lua" }) do
+  for _, f in ipairs({ "Data.lua", "Mail.lua", "Scan.lua", "Sniper.lua", "UI.lua", "LedgerUI.lua" }) do
     local src = readFile(ADDON .. f)
-    for _, bad in ipairs({ "hooksecurefunc", "securecall", "xpcall", "StaticPopup", "AuctionHouseFrame:", "AuctionHouseFrame%.", "Auctionator" }) do
+    for _, bad in ipairs({ "hooksecurefunc", "securecall", "xpcall", "StaticPopup", "AuctionHouseFrame:", "AuctionHouseFrame%.",
+      "Auctionator", "MailFrame", "InboxFrame" }) do
       ok(not src:find(bad), f .. " contains " .. bad)
     end
   end

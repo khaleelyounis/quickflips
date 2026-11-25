@@ -271,13 +271,6 @@ T("parseSubject: kind and item name, first match, nil otherwise", function()
   eq(L.parseSubject("Auction won: Ore", { sold = "Auction successful: %s" }), nil)
 end)
 
-T("mailId: buckets expiry to 10 minutes", function()
-  eq(L.mailId("S", 100, 1234), "S|100|1200")
-  eq(L.mailId("S", 100, 1199), "S|100|600")
-  eq(L.mailId("S", 100, 1200), "S|100|1200")
-  eq(L.mailId("S", 100, 1234), L.mailId("S", 100, 1799))
-end)
-
 T("csv: header, numbers, rounding", function()
   local r = L.replay({
     ev(1000, "buy", "Linen", { amt = 500 }),
@@ -302,4 +295,89 @@ T("csv: quoting and empty roi", function()
   eq(lines[2], '"Foo, ""Bar""",0,3600,0,0,5,5,,1.0,0')
   eq(lines[3], '"Say ""hi""",0,7200,1,1,5,3,1.50,2.0,2')
   eq(lines[4], "Plain,0,1,1,0,1,0,0.00,0.0,0")
+end)
+
+T("sortEvents: stable by t, unnamed entries dropped, same tables", function()
+  local a, b, c = { t = 5, name = "A" }, { t = 3, name = "B" }, { t = 5, name = "C" }
+  local d, e = { t = 3, name = "D" }, { t = 1, name = "" }
+  local log = { a, b, { t = 0 }, c, e, d, { t = 2, name = 7 } }
+  local s = L.sortEvents(log)
+  eq(#s, 4)
+  eq(s[1], b); eq(s[2], d); eq(s[3], a); eq(s[4], c)
+  eq(#log, 7, "log untouched")
+  eq(#L.sortEvents({}), 0)
+end)
+
+T("newMail: records expiries, a re-read within 120 s matches, money and subject count", function()
+  local seen = {}
+  eq(L.newMail(seen, {}, "S", 100, 1199), true, "first read")
+  eq(#seen["S|100"], 1); eq(seen["S|100"][1], 1199)
+  eq(L.newMail(seen, {}, "S", 100, 1200), false, "+1 s, a later pass")
+  eq(L.newMail(seen, {}, "S", 100, 1079), false, "-120 s")
+  eq(L.newMail(seen, {}, "S", 100, 1320), true, "+121 s is another mail")
+  eq(L.newMail(seen, {}, "S", 101, 1199), true, "different money")
+  eq(L.newMail(seen, {}, "T", 100, 1199), true, "different subject")
+  eq(#seen["S|100"], 2)
+end)
+
+T("newMail: identical mails count once each per pass, in any later pass", function()
+  local seen, used = {}, {}
+  -- two copies sold in the same second, one a second later, one two minutes later
+  for _, e in ipairs({ 1000, 1000, 1001, 1120 }) do eq(L.newMail(seen, used, "S", 5, e), true, "new " .. e) end
+  eq(#seen["S|5"], 4)
+  for drift = -1, 1 do
+    used = {}
+    for _, e in ipairs({ 1000, 1000, 1001, 1120 }) do eq(L.newMail(seen, used, "S", 5, e + drift), false, "re-read " .. e) end
+    eq(L.newMail(seen, used, "S", 5, 1002 + drift), true, "a fifth mail 2 s after the third")
+    table.remove(seen["S|5"])
+  end
+  -- five sales just over two minutes apart, each read after the one before was taken
+  seen = {}
+  for k = 0, 4 do eq(L.newMail(seen, {}, "S", 5, 5000 + k * 121), true, "sale " .. k) end
+end)
+
+T("postDuration: by seconds left", function()
+  eq(L.postDuration(7200 - 30, nil, nil, 30), 1)
+  eq(L.postDuration(28800 - 3600, nil, nil, 3590), 2)
+  eq(L.postDuration(86400 - 50000, 0, 0, 50010), 3, "seconds win over a band")
+  eq(L.postDuration(7200 - 100, nil, nil, 700), 1, "600 s over: still in")
+  eq(L.postDuration(7200 - 100, nil, nil, 701), nil, "601 s over: nil")
+  eq(L.postDuration(7200 - 701, nil, nil, 0), nil, "601 s under: nil")
+  eq(L.postDuration(50000, nil, nil, 0), nil, "between durations")
+end)
+
+local SHORT, MEDIUM, LONG, VLONG = { 0, 1800 }, { 1800, 7200 }, { 7200, 43200 }, { 43200, 172800 }
+T("postDuration: by band", function()
+  eq(L.postDuration(nil, MEDIUM[1], MEDIUM[2], 5), 1, "fresh 2 h in Medium")
+  eq(L.postDuration(nil, LONG[1], LONG[2], 120), 2, "fresh 8 h in Long")
+  eq(L.postDuration(nil, VLONG[1], VLONG[2], 5), 3, "fresh 24 h in VeryLong")
+  eq(L.postDuration(nil, LONG[1], LONG[2], 13 * 3600), 3, "24 h auction 13 h later")
+  eq(L.postDuration(nil, SHORT[1], SHORT[2], 6000), 1, "2 h auction near its end")
+  eq(L.postDuration(nil, LONG[1], LONG[2], 0), 2, "8 h in Long at once: a 2 h is never above Medium")
+  eq(L.postDuration(nil, 7200, 43200, 43140), 3, "24 h: 60 s over the band top is still in")
+  eq(L.postDuration(nil, 7200, 43200, 43139), nil, "61 s over is not")
+  eq(L.postDuration(nil, LONG[1], LONG[2], 59), 2, "8 h in Long 59 s later")
+  eq(L.postDuration(nil, LONG[1], LONG[2], 43170), 3, "24 h auction 30 s past Long's top: the 60 s slack")
+  eq(L.postDuration(nil, 0, 172800, 30), nil, "ambiguous: a band all three fit")
+  eq(L.postDuration(nil, SHORT[1], SHORT[2], 0), nil, "no candidate")
+  eq(L.postDuration(nil, nil, nil, 10), nil, "nothing known")
+  eq(L.postDuration(nil, LONG[1], nil, 10), nil, "half a band")
+end)
+
+T("byItem: groups non-farmed flips, best first, ties by name", function()
+  local rows = L.byItem({
+    { name = "B", profit = 100 },
+    { name = "A", profit = -30, farmed = false },
+    { name = "B", profit = -20 },
+    { name = "C", profit = 500, farmed = true },
+    { name = "D", profit = 80 },
+    { name = "A", profit = 110 },
+    { name = "E", profit = 0 },
+  })
+  eq(#rows, 4)
+  eq(rows[1].name, "A"); eq(rows[1].n, 2); eq(rows[1].profit, 80); eq(rows[1].wins, 1)
+  eq(rows[2].name, "B"); eq(rows[2].n, 2); eq(rows[2].profit, 80); eq(rows[2].wins, 1)
+  eq(rows[3].name, "D"); eq(rows[3].wins, 1)
+  eq(rows[4].name, "E"); eq(rows[4].wins, 0, "zero profit is not a win")
+  eq(#L.byItem({}), 0)
 end)

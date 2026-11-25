@@ -347,6 +347,7 @@ local function create()
   hint = label(panel, "", "GameFontDisableSmall")
   hint:SetPoint("BOTTOMRIGHT", -14, 44)
   button(panel, "Next search", 120, QuickFlips_Next):SetPoint("BOTTOMLEFT", 10, 12)
+  button(panel, "Ledger", 90, function() QF.toggleLedger() end):SetPoint("BOTTOMLEFT", 136, 12)
   createBuy()
   createEditor()
   createConfirm()
@@ -399,3 +400,5 @@ QF.onAH(function(open)
     toggle:Hide()
   end
 end)
+
+QF.ui = { label = label, button = button, makeList = makeList } -- for LedgerUI.lua

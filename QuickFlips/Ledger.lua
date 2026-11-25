@@ -116,10 +116,6 @@ function L.parseSubject(subject, fmts)
   end
 end
 
-function L.mailId(subject, money, expiresAt)
-  return subject .. "|" .. money .. "|" .. (math.floor(expiresAt / 600) * 600)
-end
-
 local function csvField(s)
   if s:find('[,"]') then return '"' .. s:gsub('"', '""') .. '"' end
   return s
@@ -135,6 +131,85 @@ function L.csv(flips)
     }, ",")
   end
   return table.concat(lines, "\n")
+end
+
+-- Named events only, by time; equal times keep log order (table.sort is not stable).
+function L.sortEvents(log)
+  local idx = {}
+  for i, ev in ipairs(log) do
+    if type(ev.name) == "string" and ev.name ~= "" then idx[#idx + 1] = i end
+  end
+  table.sort(idx, function(a, b)
+    if log[a].t ~= log[b].t then return log[a].t < log[b].t end
+    return a < b
+  end)
+  local out = {}
+  for i, k in ipairs(idx) do out[i] = log[k] end
+  return out
+end
+
+-- seen[subject|money] lists each mail's expiry. A re-read can be off by up to a minute or so (a
+-- stale inbox snapshot after a /reload), while identical mails (copies of one item sold or expired
+-- together) can be seconds apart or equal, so each stored expiry matches at most one mail per inbox
+-- pass (`used`). Limit: an identical mail first read within 2 min of one already taken counts as
+-- that one (a miss); a per-mail id would fix it, and the API has none. Lists grow in arrival order, so feeding a
+-- pass's mails in expiry order pairs them up in order. Returns true for a new mail, and records it.
+function L.newMail(seen, used, subject, money, expiresAt)
+  local id = subject .. "|" .. money
+  local list, taken = seen[id] or {}, used[id] or {}
+  seen[id], used[id] = list, taken
+  for i, t in ipairs(list) do
+    if not taken[i] and math.abs(t - expiresAt) <= 120 then
+      taken[i] = true
+      return false
+    end
+  end
+  list[#list + 1] = expiresAt
+  taken[#list] = true
+  return true
+end
+
+local DURATIONS = { 7200, 28800, 86400 }
+
+function L.postDuration(left, minS, maxS, elapsed)
+  if left then
+    -- durations are 6 h+ apart, so at most one is within 600 s
+    for i, d in ipairs(DURATIONS) do
+      if math.abs(left + elapsed - d) <= 600 then return i end
+    end
+  elseif minS and maxS then
+    local hit
+    for i, d in ipairs(DURATIONS) do
+      -- time left is never above D - elapsed, so a 2 h auction is never in Long
+      if d - elapsed > minS and d - elapsed <= maxS + 60 then
+        if hit then return nil end
+        hit = i
+      end
+    end
+    return hit
+  end
+end
+
+function L.byItem(flips)
+  local rows, byName = {}, {}
+  for _, f in ipairs(flips) do
+    if not f.farmed then
+      local r = byName[f.name]
+      if not r then
+        r = { name = f.name, n = 0, profit = 0, wins = 0 }
+        byName[f.name] = r
+        rows[#rows + 1] = r
+      end
+      r.n = r.n + 1
+      r.profit = r.profit + f.profit
+      if f.profit > 0 then r.wins = r.wins + 1 end
+    end
+  end
+  table.sort(rows, function(a, b)
+    if a.profit ~= b.profit then return a.profit > b.profit end
+    return a.name < b.name
+  end)
+  return rows
 end
 
 ns.Ledger = L

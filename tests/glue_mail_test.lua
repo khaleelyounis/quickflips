@@ -1,0 +1,608 @@
+-- Mail, toast, deposit and name glue tests (Lua 5.1): lua5.1 tests/glue_mail_test.lua
+-- Loads Core, Ledger, Data and Mail in TOC order into a strict mock WoW with an inbox. Exit code 1 on any failure.
+local root = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\][^/\\]+%.lua$") or "."
+local ADDON = root .. "/QuickFlips/"
+local MINE = { ["Core.lua"] = true, ["Ledger.lua"] = true, ["Data.lua"] = true, ["Mail.lua"] = true }
+local ALLOWED = { QuickFlipsDB = true, SLASH_QUICKFLIPS1 = true }
+local MAYBE_NIL = { QuickFlipsDB = true }
+local FORBIDDEN = { "TakeInboxMoney", "TakeInboxItem", "AutoLootMailItem", "DeleteInboxItem", "ReturnInboxItem",
+  "GetInboxText", "CheckInbox", "SetOpeningAll" }
+local AH_BANNED = { "ReplicateItems", "SendBrowseQuery", "SendSearchQuery", "SendSellSearchQuery", "QueryOwnedAuctions",
+  "PlaceBid", "PostItem", "PostCommodity", "ConfirmPostItem", "ConfirmPostCommodity", "CancelAuction", "StartCommoditiesPurchase" }
+local START = 1795549090
+local SECRET = setmetatable({}, { __index = function() error("indexed a secret value") end })
+
+local passed, failed = 0, 0
+local function T(name, fn)
+  local fine, err = pcall(fn)
+  if fine then passed = passed + 1 else failed = failed + 1; print("FAIL " .. name .. ": " .. tostring(err)) end
+end
+local function eq(a, b, msg)
+  if a ~= b then error((msg or "") .. ": expected " .. tostring(b) .. ", got " .. tostring(a), 2) end
+end
+local function ok(v, msg) if not v then error(msg or "assertion failed", 2) end end
+
+-- every world shares the audit lists
+local violations, writes = {}, {}
+
+-- Mock world -----------------------------------------------------------------------------------
+local function newWorld(db)
+  local w = { time = START, map = 1456, frames = {}, printed = {}, calls = {}, inbox = {}, owned = {}, search = {},
+    items = {}, jitter = 0 }
+  local function rec(name, fn)
+    return function(...)
+      w.calls[#w.calls + 1] = { name = name, args = { ... } }
+      if fn then return fn(...) end
+    end
+  end
+  function w.count(name)
+    local n = 0
+    for _, c in ipairs(w.calls) do if c.name == name then n = n + 1 end end
+    return n
+  end
+  local function banned(name) return function() violations[#violations + 1] = name end end
+  -- Blizzard frames: any field read is a violation
+  local function untouchable(name)
+    return setmetatable({}, { __index = function(_, k) violations[#violations + 1] = name .. "." .. tostring(k) end,
+      __newindex = function(_, k) violations[#violations + 1] = name .. "." .. tostring(k) .. "=" end })
+  end
+  local function itemID(x) return type(x) == "number" and x or tonumber(tostring(x):match("item:(%d+)")) end
+
+  local G = {
+    string = string, table = table, math = math, pairs = pairs, ipairs = ipairs, tonumber = tonumber, tostring = tostring,
+    type = type, select = select, next = next, unpack = unpack, error = error, assert = assert, pcall = pcall,
+    setmetatable = setmetatable, getmetatable = getmetatable, rawget = rawget, rawset = rawset,
+  }
+  G.print = function(s) w.printed[#w.printed + 1] = tostring(s) end
+  G.wipe = function(t) for k in pairs(t) do t[k] = nil end return t end
+  G.GetServerTime = function() return w.time end
+  G.GetMoneyString = function(c) assert(c >= 0, "GetMoneyString takes no negatives"); return c .. "c" end
+  G.PlaySound = rec("PlaySound")
+  G.issecretvalue = function(v) return v == SECRET end
+  G.SOUNDKIT = { LOOT_WINDOW_COIN_SOUND = 120 }
+  G.SlashCmdList = {}
+  G.Enum = { TooltipDataType = { Item = 0 } }
+  G.TooltipDataProcessor = { AddTooltipPostCall = function() end }
+  G.C_Map = { GetBestMapForUnit = function() return w.map end }
+  G.C_Item = {
+    GetItemInfoInstant = rec("GetItemInfoInstant", function(x) return itemID(x) end),
+    RequestLoadItemDataByID = rec("RequestLoadItemDataByID"),
+    GetItemInfo = function(x)
+      local it = w.items[itemID(x)]
+      if it then return it.name, x, 2, 30, 25, "", "", 1, "", 0, it.vendor end
+    end,
+  }
+  local BANDS = { [0] = { 0, 1800 }, [1] = { 1800, 7200 }, [2] = { 7200, 43200 }, [3] = { 43200, 172800 } }
+  G.C_AuctionHouse = {
+    GetOwnedAuctions = function() return w.owned end,
+    GetTimeLeftBandInfo = rec("GetTimeLeftBandInfo", function(b) return BANDS[b][1], BANDS[b][2] end),
+    SupportsCopperValues = function() return true end,
+    GetNumItemSearchResults = function() return #w.search end,
+    GetItemSearchResultInfo = function(_, i) return w.search[i] end,
+  }
+  for _, k in ipairs(AH_BANNED) do G.C_AuctionHouse[k] = banned("C_AuctionHouse." .. k) end
+  for _, k in ipairs(FORBIDDEN) do G[k] = banned(k) end
+  G.MailFrame, G.InboxFrame, G.OpenMailFrame, G.AuctionHouseFrame =
+    untouchable("MailFrame"), untouchable("InboxFrame"), untouchable("OpenMailFrame"), untouchable("AuctionHouseFrame")
+  G.AUCTION_SOLD_MAIL_SUBJECT = "Auction successful: %s"
+  G.AUCTION_EXPIRED_MAIL_SUBJECT = "Auction expired: %s"
+  G.AUCTION_WON_MAIL_SUBJECT = "Auction won: %s"
+  G.AUCTION_REMOVED_MAIL_SUBJECT = "Auction canceled: %s"
+  G.ERR_AUCTION_SOLD_S = "A buyer has been found for your auction of %s."
+  -- inbox: m = {sender, subject, money, expires (epoch), itemCount, inv}; daysLeft is derived, plus w.jitter seconds
+  G.GetInboxNumItems = rec("GetInboxNumItems", function() return #w.inbox, #w.inbox + 3 end)
+  G.GetInboxHeaderInfo = rec("GetInboxHeaderInfo", function(i)
+    local m = w.inbox[i]
+    local days = m.expires and (m.expires + w.jitter - (w.frozen or w.time)) / 86400 -- w.frozen: a snapshot
+    return "icon", nil, m.sender, m.subject, m.money, 0, days, m.itemCount or 0, false, false, false, true, false
+  end)
+  G.GetInboxInvoiceInfo = rec("GetInboxInvoiceInfo", function(i) return unpack(w.inbox[i].inv or {}) end)
+  G.CreateFrame = function()
+    local f = { scripts = {}, events = {} }
+    function f:SetScript(k, fn) self.scripts[k] = fn end
+    function f:RegisterEvent(e) self.events[e] = true end
+    function f:UnregisterEvent(e) self.events[e] = nil end
+    w.frames[#w.frames + 1] = f
+    return f
+  end
+  G.QuickFlipsDB = db
+
+  function w.fire(event, ...)
+    for _, f in ipairs(w.frames) do
+      if f.events[event] and f.scripts.OnEvent then f.scripts.OnEvent(f, event, ...) end
+    end
+  end
+  function w.said(text)
+    for _, p in ipairs(w.printed) do if p:find(text, 1, true) then return p end end
+  end
+
+  w.env = setmetatable({}, {
+    __index = function(_, k)
+      local v = G[k]
+      if v == nil and not MAYBE_NIL[k] then error("read unknown global " .. tostring(k), 2) end
+      return v
+    end,
+    __newindex = function(_, k, v)
+      writes[#writes + 1] = k
+      if not ALLOWED[k] then error("global write '" .. tostring(k) .. "'", 2) end
+      G[k] = v
+    end,
+  })
+  w.G = G
+
+  local ns, files = {}, {}
+  for line in io.lines(ADDON .. "QuickFlips.toc") do
+    local f = line:match("^%s*([%w_]+%.lua)%s*$")
+    if f and MINE[f] then
+      local chunk = assert(loadfile(ADDON .. f))
+      setfenv(chunk, w.env)
+      chunk("QuickFlips", ns)
+      files[#files + 1] = f
+    end
+  end
+  w.files, w.QF = table.concat(files, ","), ns.QF
+  return w
+end
+
+local function link(id, name)
+  return "|cnIQ2:|Hitem:" .. id .. "::::::::1:1491:::::::::|h[" .. name .. "]|h|r"
+end
+local function mail(subject, money, expires, sender, inv)
+  return { sender = sender or "Auction House", subject = subject, money = money, expires = expires, inv = inv }
+end
+local function last(w) return w.QF.db.log[#w.QF.db.log] end
+local function count(log, e)
+  local n = 0
+  for _, r in ipairs(log) do if r.e == e then n = n + 1 end end
+  return n
+end
+
+-- Loading ------------------------------------------------------------------------------------------
+local A = newWorld(nil)
+
+T("loads Core, Ledger, Data, Mail in TOC order; events before ADDON_LOADED do nothing", function()
+  eq(A.files, "Core.lua,Ledger.lua,Data.lua,Mail.lua", "files")
+  A.inbox = { mail("Auction expired: Ore", 0, START + 86400) }
+  A.fire("MAIL_INBOX_UPDATE")
+  A.fire("CHAT_MSG_SYSTEM", "A buyer has been found for your auction of Ore.")
+  eq(#A.printed, 0, "no output")
+  A.inbox = {}
+end)
+
+T("defaults add mailSeen and mailRaw; expired mailSeen entries are dropped at load", function()
+  A.fire("ADDON_LOADED", "QuickFlips")
+  local db = A.QF.db
+  eq(type(db.mailSeen), "table"); eq(type(db.mailRaw), "table")
+  local old = { log = {}, mailSeen = { gone = { START - 1 }, mixed = { START - 5, START, START - 1 }, kept = { START + 100 },
+    scalar = START + 100 } }
+  local B = newWorld(old)
+  B.fire("ADDON_LOADED", "QuickFlips")
+  eq(old.mailSeen.gone, nil, "all past expiry: dropped")
+  eq(#old.mailSeen.mixed, 1, "past expiries dropped"); eq(old.mailSeen.mixed[1], START, "expiring now kept")
+  eq(old.mailSeen.kept[1], START + 100, "future kept")
+  eq(old.mailSeen.scalar, nil, "not a list: dropped")
+end)
+
+T("onLog fires with the new entry", function()
+  local got
+  A.QF.onLog(function(r) got = r end)
+  local r = A.QF.logEvent({ e = "buy", name = "Probe", amt = 1 })
+  eq(got, r, "callback got the entry")
+  table.remove(A.QF.db.log)
+end)
+
+-- Reading mail -----------------------------------------------------------------------------------
+local LINEN1, LINEN2, BOLT = link(2589, "Linen Cloth"), link(2589, "Linen Cloth") .. "x", link(2996, "Bolt of Linen")
+local EDGE = math.floor((START + 20 * 86400) / 600) * 600 -- a bucket edge 20 days out
+
+T("a sold mail logs one sold event from the header money and the newest same-name post", function()
+  local QF = A.QF
+  QF.logEvent({ e = "post", name = "Linen Cloth", key = "2589:old", link = LINEN1, amt = 100 })
+  A.time = A.time + 10
+  QF.logEvent({ e = "post", name = "Linen Cloth", key = "2589", link = LINEN2, amt = 120 })
+  QF.logEvent({ e = "post", name = "Bolt of Linen", key = "2996", link = BOLT, amt = 500 })
+  A.time = A.time + 100
+  A.inbox = { mail("Auction successful: Linen Cloth", 9500, EDGE - 1, nil,
+    { "seller", "Linen Cloth", "Buyer", 0, 10000, 50, 500, 0, 0, 0, 1, false }) }
+  local n = #QF.db.log
+  A.fire("MAIL_INBOX_UPDATE")
+  eq(#QF.db.log, n + 1, "one event")
+  local e = last(A)
+  eq(e.e, "sold"); eq(e.name, "Linen Cloth"); eq(e.amt, 9500); eq(e.key, "2589"); eq(e.link, LINEN2); eq(e.t, A.time)
+  eq(QF.lastSale("2589"), 9500, "lastSale")
+  eq(QF.lastSale("2589:old"), nil, "older post untouched")
+  local raw = QF.db.mailRaw[#QF.db.mailRaw]
+  eq(raw.kind, "sold"); eq(raw.money, 9500); eq(raw.sender, "Auction House"); eq(raw.subject, "Auction successful: Linen Cloth")
+  eq(raw.inv[1], "seller"); eq(raw.inv[5], 10000); eq(#raw.inv, 12, "all invoice returns packed"); eq(raw.t, A.time)
+  ok(math.abs(raw.daysLeft * 86400 - (EDGE - 1 - A.time)) < 1e-3, "daysLeft kept raw")
+end)
+
+T("the same mail is logged once: repeated updates, a /reload, and 1 s jitter across a bucket edge", function()
+  local db = A.QF.db
+  local function sold() return count(db.log, "sold") end
+  A.fire("MAIL_INBOX_UPDATE"); A.fire("MAIL_INBOX_UPDATE")
+  eq(sold(), 1, "repeated updates")
+  A.jitter = 1 -- EDGE - 1 now reads as EDGE: the next 600 s bucket
+  A.fire("MAIL_INBOX_UPDATE")
+  eq(sold(), 1, "jitter +1 over the edge")
+  local R = newWorld(db)
+  R.time = A.time + 3600
+  R.fire("ADDON_LOADED", "QuickFlips")
+  R.inbox = A.inbox
+  R.fire("MAIL_INBOX_UPDATE")
+  eq(sold(), 1, "after /reload")
+  eq(#db.mailRaw, 1, "raw captured once")
+  -- a mail stored just after an edge, re-read 1 s earlier
+  A.jitter = 0
+  A.inbox = { mail("Auction successful: Linen Cloth", 777, EDGE) }
+  A.fire("MAIL_INBOX_UPDATE")
+  eq(sold(), 2, "a different mail is logged")
+  A.jitter = -1
+  A.fire("MAIL_INBOX_UPDATE")
+  eq(sold(), 2, "jitter -1 under the edge")
+  A.jitter = 0
+end)
+
+T("a daysLeft snapshot that does not count down is logged once: 10 min later, a refetch, a stale read after /reload", function()
+  local W = newWorld(nil)
+  W.fire("ADDON_LOADED", "QuickFlips")
+  local db = W.QF.db
+  W.inbox = { mail("Auction successful: Snap", 500, START + 30 * 86400) }
+  W.fire("MAIL_INBOX_UPDATE")
+  W.time = W.time + 5
+  W.fire("MAIL_INBOX_UPDATE")
+  eq(db.mailSnap, nil, "a live countdown is not a snapshot")
+  W.frozen = W.time
+  W.time = W.time + 600
+  W.fire("MAIL_INBOX_UPDATE")
+  eq(count(db.log, "sold"), 1, "the same value 10 min later")
+  ok((db.mailSnap or 0) > 0, "snapshot noticed")
+  W.frozen = W.time -- the client fetches the inbox again
+  W.fire("MAIL_INBOX_UPDATE")
+  eq(count(db.log, "sold"), 1, "after a refetch")
+  local R = newWorld(db)
+  R.time, R.frozen = W.time + 90, W.time -- /reload, then the old snapshot read 90 s later
+  R.fire("ADDON_LOADED", "QuickFlips")
+  R.inbox = W.inbox
+  R.fire("MAIL_INBOX_UPDATE")
+  eq(count(db.log, "sold"), 1, "stale snapshot after /reload")
+end)
+
+T("identical mails minutes apart stay two, read live or by snapshot, even when one reads the other's old value", function()
+  for _, case in ipairs({ { false, false }, { true, false }, { false, true }, { true, true } }) do
+    local snapshot, oldestFirst = case[1], case[2]
+    local W = newWorld(nil)
+    W.fire("ADDON_LOADED", "QuickFlips")
+    local db = W.QF.db
+    local exp = START + 30 * 86400
+    W.inbox = { mail("Auction expired: Ore", 0, exp + 600), mail("Auction expired: Ore", 0, exp),
+      mail("Auction successful: Ore", 950, exp + 240), mail("Auction successful: Ore", 950, exp) }
+    if oldestFirst then W.inbox = { W.inbox[4], W.inbox[3], W.inbox[2], W.inbox[1] } end
+    for k = 0, 3 do -- reads exactly 240 s and 600 s apart: the later mails now read the earlier ones' old values
+      W.time = START + k * 600
+      if snapshot then W.frozen = W.time end -- each read is a fresh fetch
+      W.fire("MAIL_INBOX_UPDATE")
+      W.time = W.time + 240
+      if snapshot then W.frozen = W.time end
+      W.fire("MAIL_INBOX_UPDATE")
+    end
+    eq(count(db.log, "expired"), 2, "expired, snapshot=" .. tostring(snapshot) .. " oldestFirst=" .. tostring(oldestFirst))
+    eq(count(db.log, "sold"), 2, "sold, snapshot=" .. tostring(snapshot) .. " oldestFirst=" .. tostring(oldestFirst))
+  end
+end)
+
+T("an empty pass (list refreshing) keeps the snapshot anchors", function()
+  local W = newWorld(nil)
+  W.fire("ADDON_LOADED", "QuickFlips")
+  local db = W.QF.db
+  local inbox = { mail("Auction successful: Snap", 500, START + 30 * 86400) }
+  W.frozen, W.inbox = W.time, inbox
+  W.fire("MAIL_INBOX_UPDATE")
+  W.inbox = {}
+  W.fire("MAIL_INBOX_UPDATE")
+  W.time, W.inbox = W.time + 300, inbox -- the same snapshot back, 5 min after its fetch
+  W.fire("MAIL_INBOX_UPDATE")
+  eq(count(db.log, "sold"), 1)
+end)
+
+T("Retrieving data is skipped, then logged once its subject loads; nil subject or daysLeft skipped", function()
+  local db = A.QF.db
+  local m = mail("Retrieving data", 0, START + 5 * 86400)
+  A.inbox = { m, mail(nil, 0, START + 86400), mail("Auction expired: Ore", 0, nil) }
+  local n, seen, raw = #db.log, 0, #db.mailRaw
+  for _ in pairs(db.mailSeen) do seen = seen + 1 end
+  A.fire("MAIL_INBOX_UPDATE")
+  eq(#db.log, n, "nothing logged"); eq(#db.mailRaw, raw, "nothing captured")
+  local after = 0
+  for _ in pairs(db.mailSeen) do after = after + 1 end
+  eq(after, seen, "nothing marked seen")
+  m.subject = "Auction expired: Bolt of Linen"
+  A.fire("MAIL_INBOX_UPDATE"); A.fire("MAIL_INBOX_UPDATE")
+  eq(#db.log, n + 1, "logged once")
+  eq(last(A).e, "expired"); eq(last(A).name, "Bolt of Linen"); eq(last(A).amt, nil)
+end)
+
+T("canceled gives cancel with cost 0; won logs nothing but is seen and captured; other mail ignored", function()
+  local db = A.QF.db
+  A.inbox = { mail("Auction canceled: Bolt of Linen", 0, START + 7 * 86400) }
+  A.fire("MAIL_INBOX_UPDATE")
+  local e = last(A)
+  eq(e.e, "cancel"); eq(e.name, "Bolt of Linen"); eq(e.cost, 0)
+  local n, raw = #db.log, #db.mailRaw
+  local won = mail("Auction won: Linen Cloth", 0, START + 9 * 86400, nil, {})
+  A.inbox = { won, mail("Hello there", 500, START + 9 * 86400, "Friend"), mail("Auction won", 0, START + 86400) }
+  A.fire("MAIL_INBOX_UPDATE")
+  eq(#db.log, n, "won logs nothing")
+  eq(#db.mailRaw, raw + 1, "only won captured")
+  local r = db.mailRaw[#db.mailRaw]
+  eq(r.kind, "won"); eq(#r.inv, 0, "empty invoice")
+  local seen = db.mailSeen
+  eq(seen["Auction won: Linen Cloth|0"][1], START + 9 * 86400, "won marked seen")
+  eq(seen["Hello there|500"], nil, "other mail not marked")
+end)
+
+T("mailRaw keeps the newest 20", function()
+  local db = A.QF.db
+  A.inbox = {}
+  for i = 1, 25 do A.inbox[i] = mail("Auction expired: Item " .. i, 0, START + 10 * 86400) end
+  A.fire("MAIL_INBOX_UPDATE")
+  eq(#db.mailRaw, 20)
+  eq(db.mailRaw[1].subject, "Auction expired: Item 6"); eq(db.mailRaw[20].subject, "Auction expired: Item 25")
+end)
+
+T("identical mails each count once: in one pass, minutes apart, and on every re-read", function()
+  local W = newWorld(nil)
+  W.fire("ADDON_LOADED", "QuickFlips")
+  local db = W.QF.db
+  local exp = START + 30 * 86400
+  -- newest first, as the inbox lists them: copies posted together expire together, and copies
+  -- sold at one price two minutes or two seconds apart
+  W.inbox = { mail("Auction successful: Ore", 950, exp + 424), mail("Auction successful: Ore", 950, exp + 422),
+    mail("Auction successful: Ore", 950, exp + 420), mail("Auction successful: Ore", 950, exp + 300),
+    mail("Auction expired: Ore", 0, exp + 5), mail("Auction expired: Ore", 0, exp + 5), mail("Auction expired: Ore", 0, exp) }
+  W.fire("MAIL_INBOX_UPDATE")
+  eq(count(db.log, "expired"), 3, "expired"); eq(count(db.log, "sold"), 4, "sold")
+  for _, j in ipairs({ 0, 1, -1 }) do
+    W.jitter = j
+    W.fire("MAIL_INBOX_UPDATE")
+  end
+  local R = newWorld(db)
+  R.time = W.time + 600
+  R.fire("ADDON_LOADED", "QuickFlips")
+  R.inbox = W.inbox
+  R.fire("MAIL_INBOX_UPDATE")
+  eq(count(db.log, "expired"), 3, "re-read expired"); eq(count(db.log, "sold"), 4, "re-read sold")
+  -- one more sale two seconds after the last arrives later
+  table.insert(R.inbox, 1, mail("Auction successful: Ore", 950, exp + 426))
+  R.jitter = -1
+  R.fire("MAIL_INBOX_UPDATE")
+  eq(count(db.log, "sold"), 5, "the new sale")
+  for _, j in ipairs({ 0, -1, 1 }) do
+    R.jitter = j
+    R.fire("MAIL_INBOX_UPDATE")
+  end
+  eq(count(db.log, "sold"), 5, "re-read in inbox order (newest first) still pairs by expiry")
+end)
+
+T("a sold mail whose money was taken is not logged again; nil money reads as 0", function()
+  local W = newWorld(nil)
+  W.fire("ADDON_LOADED", "QuickFlips")
+  local db = W.QF.db
+  local m = mail("Auction successful: Ore", 950, START + 30 * 86400)
+  W.inbox = { m, mail("Auction expired: Ore", nil, START + 29 * 86400) }
+  W.fire("MAIL_INBOX_UPDATE")
+  eq(count(db.log, "sold"), 1); eq(count(db.log, "expired"), 1)
+  m.money = 0 -- TakeInboxMoney: the mail stays until it is closed
+  W.fire("MAIL_INBOX_UPDATE")
+  eq(count(db.log, "sold"), 1, "money taken: not a new sale")
+  eq(count(db.log, "expired"), 1, "nil money: still once")
+  eq(db.mailSeen["Auction successful: Ore|0"], nil, "not marked seen")
+end)
+
+-- Owned-auction fill: qty and deposit --------------------------------------------------------------
+T("owned-auction fill sets qty and dep by seconds, by band, and nil when unknown", function()
+  local QF = A.QF
+  A.items[3842] = { name = "Green Iron Leggings", vendor = 500 }
+  A.items[2589] = { name = "Linen Cloth", vendor = 10 }
+  for id = 401, 405 do A.fire("AUCTION_HOUSE_AUCTION_CREATED", id) end
+  local log = QF.db.log
+  local p = {}
+  for i = #log - 4, #log do p[log[i].id] = log[i] end
+  A.time = A.time + 120
+  local GIL = link(3842, "Green Iron Leggings")
+  A.owned = {
+    { auctionID = 401, itemLink = GIL, buyoutAmount = 8000, quantity = 1, timeLeftSeconds = 86400 - 120 },
+    { auctionID = 402, itemLink = link(2589, "Linen Cloth"), buyoutAmount = 300, quantity = 20, timeLeft = 2 },
+    { auctionID = 403, itemLink = GIL, buyoutAmount = 8000, quantity = 1 },
+    { auctionID = 404, itemLink = link(9999, "Unknown Thing"), buyoutAmount = 5, quantity = 1, timeLeftSeconds = 7000 },
+    { auctionID = 405, itemLink = GIL, buyoutAmount = 8000, quantity = 1, timeLeftSeconds = 50000 },
+  }
+  A.fire("OWNED_AUCTIONS_UPDATED")
+  eq(p[401].dur, 3); eq(p[401].dep, QF.deposit(500, 3)); eq(p[401].dep, 300); eq(p[401].qty, 1)
+  eq(p[401].name, "Green Iron Leggings"); eq(p[401].amt, 8000); eq(p[401].key, "3842")
+  eq(p[402].dur, 2, "8 h by band"); eq(p[402].dep, QF.deposit(10, 2) * 20, "per-unit deposit x quantity"); eq(p[402].qty, 20)
+  eq(A.count("GetTimeLeftBandInfo"), 1, "band read only when given")
+  eq(p[403].dep, nil, "no time left known"); eq(p[403].dur, nil); eq(p[403].qty, 1)
+  eq(p[404].dep, nil, "no vendor price"); eq(p[404].dur, nil)
+  eq(p[405].dep, nil, "duration not recognised")
+end)
+
+T("owned-auction fill 13 h after the post counts the elapsed time", function()
+  local QF = A.QF
+  A.fire("AUCTION_HOUSE_AUCTION_CREATED", 406)
+  local p = QF.db.log[#QF.db.log]
+  A.time = A.time + 13 * 3600
+  A.owned = { { auctionID = 406, itemLink = link(3842, "Green Iron Leggings"), buyoutAmount = 8000, quantity = 1,
+    timeLeftSeconds = 86400 - 46800 } }
+  A.fire("OWNED_AUCTIONS_UPDATED")
+  eq(p.dur, 3, "24 h, not 8 h"); eq(p.dep, QF.deposit(500, 3))
+end)
+
+-- Names ----------------------------------------------------------------------------------------------
+T("an empty-name link is named from GetItemInfo, or requested and fixed later", function()
+  local QF = A.QF
+  A.items[7001] = { name = "Cached Gem", vendor = 1 }
+  A.search = {
+    { auctionID = 501, itemLink = link(7001, ""), buyoutAmount = 100, quantity = 1, itemKey = { itemID = 7001 } },
+    { auctionID = 502, itemLink = link(7002, ""), buyoutAmount = 200, quantity = 1, itemKey = { itemID = 7002 } },
+  }
+  A.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 7001 })
+  A.fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 501)
+  eq(last(A).name, "Cached Gem", "from GetItemInfo")
+  local before = A.count("RequestLoadItemDataByID")
+  A.fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 502)
+  local e = last(A)
+  eq(e.name, nil, "not cached yet")
+  eq(A.count("RequestLoadItemDataByID"), before + 1, "load requested")
+  local c = A.calls[#A.calls]
+  eq(c.name, "RequestLoadItemDataByID"); eq(c.args[1], 7002)
+  A.items[7002] = { name = "Late Gem", vendor = 1 }
+  QF.fixNames()
+  eq(e.name, "Late Gem", "fixed later")
+  eq(QF.itemName(link(7001, "Shown")), "Shown", "bracket name first")
+  eq(QF.itemName(nil), nil)
+  local old = { t = 1, e = "post", link = link(7001, ""), name = "" } -- phase 1/2 stored "" for a blank link
+  table.insert(QF.db.log, old)
+  QF.fixNames()
+  eq(old.name, "Cached Gem", "an old empty-string name is fixed too")
+end)
+
+-- Sale toast -------------------------------------------------------------------------------------
+local function toast(w, name)
+  local p, n = #w.printed, #w.QF.db.log
+  w.fire("CHAT_MSG_SYSTEM", "A buyer has been found for your auction of " .. name .. ".")
+  eq(#w.QF.db.log, n, "toast logs nothing")
+  return #w.printed - p, w.printed[#w.printed]
+end
+
+T("toast: profit for a bought-and-posted item, loss signed, farmed and unknown forms, sound", function()
+  local Q = newWorld(nil)
+  Q.fire("ADDON_LOADED", "QuickFlips")
+  local QF = Q.QF
+  local GIL = link(3842, "Green Iron Leggings")
+  QF.logEvent({ e = "buy", name = "Green Iron Leggings", amt = 3000, link = GIL })
+  QF.logEvent({ e = "post", name = "Green Iron Leggings", amt = 8000, dep = 100, link = GIL })
+  local n, line = toast(Q, "Green Iron Leggings")
+  eq(n, 1, "one line")
+  eq(line, "|cffffd100QuickFlips|r Sold " .. GIL .. ", about +4600c profit", "7600 - 3000, the deposit comes back")
+  eq(Q.count("PlaySound"), 1, "sound")
+  QF.logEvent({ e = "buy", name = "Pricey", amt = 9000 })
+  QF.logEvent({ e = "post", name = "Pricey", amt = 8000, dep = 100 })
+  n, line = toast(Q, "Pricey")
+  eq(line, "|cffffd100QuickFlips|r Sold Pricey, about -1400c profit", "a loss")
+  QF.logEvent({ e = "post", name = "Peacebloom", amt = 1001, dep = 5, link = "[Peacebloom]" })
+  n, line = toast(Q, "Peacebloom")
+  eq(line, "|cffffd100QuickFlips|r Sold [Peacebloom] for about 950c", "farmed, 950.95 floored")
+  -- an older copy back in the bags and a newer one listed: the listed lot sold
+  QF.logEvent({ e = "buy", name = "Twin", amt = 100 })
+  QF.logEvent({ e = "buy", name = "Twin", amt = 300 })
+  QF.logEvent({ e = "post", name = "Twin", amt = 1000, dep = 10 })
+  QF.logEvent({ e = "post", name = "Twin", amt = 1000, dep = 10 })
+  QF.logEvent({ e = "expired", name = "Twin" })
+  n, line = toast(Q, "Twin")
+  eq(line, "|cffffd100QuickFlips|r Sold Twin, about +650c profit", "950 - 300, not the bagged 100")
+  n, line = toast(Q, "Never Posted")
+  eq(line, "|cffffd100QuickFlips|r Sold Never Posted", "no post")
+  Q.map = 1446 -- goblin AH: the post remembers its house
+  QF.logEvent({ e = "buy", name = "Goblin Ware", amt = 100 })
+  QF.logEvent({ e = "post", name = "Goblin Ware", amt = 1000, dep = 0 })
+  Q.map = 1456
+  n, line = toast(Q, "Goblin Ware")
+  eq(line, "|cffffd100QuickFlips|r Sold Goblin Ware, about +750c profit", "15% cut")
+  local sounds = Q.count("PlaySound")
+  QF.db.opt.sound = false
+  toast(Q, "Pricey")
+  eq(Q.count("PlaySound"), sounds, "sound off")
+  local p = #Q.printed
+  Q.fire("CHAT_MSG_SYSTEM", "You have been awarded 5 honor.")
+  Q.fire("CHAT_MSG_SYSTEM", "A buyer has been found for your auction of .")
+  Q.fire("CHAT_MSG_SYSTEM", SECRET)
+  eq(#Q.printed, p, "non-matching or secret system messages print nothing")
+end)
+
+-- End to end ---------------------------------------------------------------------------------------
+T("end to end: buy, post with deposit, sold mail -> one flip with profit = money - cost - dep", function()
+  local E = newWorld(nil)
+  E.fire("ADDON_LOADED", "QuickFlips")
+  local QF = E.QF
+  local GIL = link(3842, "Green Iron Leggings")
+  E.items[3842] = { name = "Green Iron Leggings", vendor = 500 }
+  E.search = { { auctionID = 11, itemLink = GIL, buyoutAmount = 3000, quantity = 1, itemKey = { itemID = 3842 } } }
+  E.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 3842 })
+  E.fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 11)
+  E.time = E.time + 600
+  E.fire("AUCTION_HOUSE_AUCTION_CREATED", 12)
+  E.time = E.time + 30
+  E.owned = { { auctionID = 12, itemLink = GIL, buyoutAmount = 8000, quantity = 1, timeLeftSeconds = 28800 - 30 } }
+  E.fire("OWNED_AUCTIONS_UPDATED")
+  local dep = QF.deposit(500, 2)
+  eq(last(E).dep, dep, "deposit by seconds")
+  E.time = E.time + 5 * 3600
+  E.inbox = { mail("Auction successful: Green Iron Leggings", 7600 + dep, E.time + 30 * 86400) }
+  E.fire("MAIL_INBOX_UPDATE")
+  local led = QF.ledger()
+  eq(#led.flips, 1); eq(#led.open, 0)
+  local f = led.flips[1]
+  eq(f.profit, 7600 - 3000, "profit: the mail refunds the deposit"); eq(f.cost, 3000); eq(f.sunk, dep); eq(f.farmed, false)
+  eq(f.held, 600 + 30 + 5 * 3600)
+  eq(led.sAll.n, 1); eq(led.s7.profit, f.profit); eq(led.s30.wins, 1)
+  eq(led.hold.lots, 0); eq(led.items[1].name, "Green Iron Leggings")
+  eq(led.csv(), "name,bought,sold,cost,sunk,net,profit,roi,held_hours,posts\n" ..
+    "Green Iron Leggings," .. f.buyT .. "," .. f.sellT .. ",3000," .. dep .. "," .. 7600 + dep .. "," .. f.profit .. ","
+    .. string.format("%.2f", f.roi) .. ",5.2,1")
+  eq(QF.lastSale("3842"), 7600 + dep, "sale feeds the market fallback")
+end)
+
+T("QF.ledger: 7/30/all summaries; nameless entries are named first or left out", function()
+  local W = newWorld(nil)
+  W.fire("ADDON_LOADED", "QuickFlips")
+  local QF, log, D = W.QF, W.QF.db.log, 86400
+  for _, ago in ipairs({ 40, 20, 3 }) do
+    local t = W.time - ago * D
+    log[#log + 1] = { t = t - 100, e = "buy", name = "Ore " .. ago, amt = 100 }
+    log[#log + 1] = { t = t, e = "sold", name = "Ore " .. ago, amt = 100 + ago }
+  end
+  log[#log + 1] = { t = W.time, e = "post", link = link(7100, ""), amt = 50 } -- not cached
+  local led = QF.ledger()
+  eq(led.s7.n, 1); eq(led.s30.n, 2); eq(led.sAll.n, 3)
+  eq(led.s7.profit, 3); eq(led.s30.profit, 23); eq(led.sAll.profit, 63)
+  eq(#led.open, 0, "the nameless post is left out")
+  W.items[7100] = { name = "Glorious Shoulder Pads of the Defender", vendor = 1 }
+  led = QF.ledger()
+  eq(#led.open, 1); eq(led.open[1].name, "Glorious Shoulder Pads of the Defender", "named on the next build")
+end)
+
+T("a nameless post is named before its sold mail is matched", function()
+  local W = newWorld(nil)
+  W.fire("ADDON_LOADED", "QuickFlips")
+  local QF, P = W.QF, link(7200, "")
+  QF.db.log[1] = { t = W.time, e = "post", link = P, key = "7200", amt = 900 }
+  W.items[7200] = { name = "Pads of the Defender", vendor = 1 }
+  W.inbox = { mail("Auction successful: Pads of the Defender", 855, START + 30 * 86400) }
+  W.fire("MAIL_INBOX_UPDATE")
+  local e = last(W)
+  eq(e.e, "sold"); eq(e.key, "7200"); eq(e.link, P)
+end)
+
+-- Slash ---------------------------------------------------------------------------------------------
+T("/qf ledger toggles the ledger, or says it is not loaded; help lists it", function()
+  local slash = A.G.SlashCmdList.QUICKFLIPS
+  A.printed = {}
+  slash("ledger"); ok(A.said("ledger is not loaded"), "not loaded")
+  local n = 0
+  A.QF.toggleLedger = function() n = n + 1 end
+  slash("LEDGER"); eq(n, 1, "toggled")
+  slash("help"); ok(A.said("/qf ledger - your flips, profit and what you hold"), "help line")
+end)
+
+-- Rules -----------------------------------------------------------------------------------------------
+T("no forbidden mail call, no AH query or restricted call, no Blizzard frame touched", function()
+  eq(#violations, 0, "violations: " .. table.concat(violations, ", "))
+end)
+
+T("no global writes beyond the allowed list", function()
+  for _, k in ipairs(writes) do ok(ALLOWED[k], "wrote " .. tostring(k)) end
+end)
+
+print(("%d passed, %d failed"):format(passed, failed))
+os.exit(failed == 0 and 0 or 1)

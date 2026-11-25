@@ -151,12 +151,18 @@ Returns `{flips = {...}, open = {...}}`. `open` holds the remaining lots, oldest
 - `L.openStats(open, now)`: returns `{lots, tiedUp, stale}`. `tiedUp` is the sum of `cost + sunk`. `stale` counts lots with `now - buyT > 7*86400` or `posts >= 3`.
 - `L.subjectPattern(fmt)`: turns a format such as `"Auction successful: %s"` into an anchored Lua pattern (`^...$`). It escapes magic characters and replaces `%s` with `(.+)`.
 - `L.parseSubject(subject, fmts)`: `fmts = {sold=, expired=, won=, removed=}` format strings. Returns `kind, itemName` for the first match, or `nil`.
-- `L.mailId(subject, money, expiresAt)`: returns `subject.."|"..money.."|"..(math.floor(expiresAt/600)*600)`.
 - `L.csv(flips)`: a header line `name,bought,sold,cost,sunk,net,profit,roi,held_hours,posts`, then one line per flip.
   - A name containing a comma or a quote is quoted, with inner quotes doubled.
   - `roi` uses 2 decimals, or is empty when nil.
   - `held_hours` is `held/3600` with 1 decimal.
   - Lines are joined with `"\n"`.
+- `L.sortEvents(log)`: a new array of the log entries whose `name` is a non-empty string, sorted by `t` ascending. Equal `t` keeps log order (stable). The entries are the same tables, not copies.
+- `L.newMail(seen, used, subject, money, expiresAt)`: `seen[subject.."|"..money]` is a list of exact mail expiries; `used` is a table the caller makes fresh for each inbox pass. Takes the first stored expiry in the list that is within 120 s of `expiresAt` and not yet in `used`, marks it used and returns false. Otherwise appends `expiresAt`, marks it used and returns true. Why: a re-read of the same mail can be off by up to about a minute (a stale inbox snapshot read after a /reload), while identical mails (copies posted, expired or sold together at one price) can be seconds apart or equal, so each stored expiry may stand for only one mail per pass. The caller feeds a pass's mails in expiry order, so they pair up with the (arrival-ordered) list in order.
+- `L.postDuration(left, minS, maxS, elapsed)`: the posted duration index `1|2|3` (7200 / 28800 / 86400 s), or `nil`.
+  - With `left` (seconds): the index whose duration is within 600 s of `left + elapsed`.
+  - Else with `minS` and `maxS` (a time-left band): the durations `D` with `D - elapsed` in `(minS, maxS + 60]` (time left is never above `D - elapsed`, so a fresh 2 h auction is never a candidate for Long). Exactly one gives its index; none or several give `nil`.
+  - Else `nil`.
+- `L.byItem(flips)`: non-farmed flips grouped by `name` into `{name, n, profit, wins}` (`wins` counts `profit > 0`), sorted by `profit` descending, ties by `name` ascending.
 
 ## Tests
 `tests/run.lua` is fixed; don't edit it. It loads `Core.lua` and `Ledger.lua` into `ns` and runs `tests/core_test.lua` and `tests/ledger_test.lua`. Each test file sees `ns`, `T(name, fn)`, `eq(actual, expected, msg)`, `near(actual, expected, eps, msg)` and the standard library.

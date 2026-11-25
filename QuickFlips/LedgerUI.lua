@@ -6,71 +6,98 @@ local ui = QF.ui
 local TPL = "BasicFrameTemplateWithInset"
 local DAY = 86400
 local RANGES = { { 7, "7 days" }, { 30, "30 days" }, { false, "All time" } }
--- key, label, rows, row height, two-line rows (flips: the long names get the whole top line)
-local VIEWS = { { "flips", "Flips", 9, 28, true }, { "holding", "Holding", 11, 22 }, { "items", "Items", 11, 22 } }
+-- key, label, detail lines of an open row (the first is the full name)
+local VIEWS = { { "flips", "Flips", 4 }, { "holding", "Holding", 4 }, { "items", "Items", 3 } }
 local M, GREY, RED = ui.MONEY, ui.GREY, ui.RED
 local COLS = {
-  flips = { { "Item" }, { "Bought", M }, { "Sold", M }, { "Profit", M + 6 }, { "ROI", 34 }, { "Held", 40 }, { "Posts", 30 } },
-  holding = { { "Item" }, { "Cost", M }, { "Held", 40 }, { "Posts", 30 }, { "Status", 92 } },
-  items = { { "Item" }, { "Flips", 40 }, { "Profit", M + 6 }, { "Won", 40 } },
+  flips = { { "Item" }, { "Bought", M }, { "Sold", M }, { "Profit", M + 6 } },
+  holding = { { "Item" }, { "Cost", M }, { "Held", 40 }, { "Status", 92 } },
+  items = { { "Item" }, { "Flips", 40 }, { "Profit", M + 6 } },
 }
 
 local page, copy, mailText, tiedText, staleText, bestText, worstText
 local cards, rangeBtns, viewBtns, tables, rows = {}, {}, {}, {}, {}
 local range, view, now, led = 1, "flips", 0, nil -- range: an index into RANGES
 
-local money, signed = ui.money, ui.signed
+local money, exact, signed = ui.money, ui.exact, ui.signed
 local function pct(x) return x and ("%d%%"):format(math.floor(x * 100 + 0.5)) or "-" end
 local function hold(s)
   if not s then return "-" end
   return s < 48 * 3600 and ("%.1f h"):format(s / 3600) or ("%.1f d"):format(s / DAY)
 end
+local function when(t) return date("%b %d %H:%M", t) end -- local time
 
 -- Ledger rows know only a name; the newest log link for it gives the icon, colour and tooltip.
 local function quality(link)
   return link and (C_Item.GetItemQualityByID(link) or tonumber(link:match("|cnIQ(%d)")))
 end
-local function item(r, name, suffix)
+local function item(r, name)
   local link = led.links[name]
-  ui.setItem(r, name, quality(link), link and C_Item.GetItemIconByID(link), suffix)
+  ui.setItem(r, name, quality(link), link and C_Item.GetItemIconByID(link))
 end
 local function colored(name)
   local c = ITEM_QUALITY_COLORS[quality(led.links[name])]
   return (c and c.hex or "|cffffffff") .. name .. "|r"
 end
 
+-- The main line of each row: the key figures only.
 local FILL = {
   flips = function(r, f)
-    item(r, f.name, f.farmed and ("  " .. GREY .. "farmed|r"))
-    local c = r.cells
-    c[2]:SetText(f.farmed and "-" or money(f.cost))
-    c[3]:SetText(money(f.net))
-    c[4]:SetText(signed(f.profit))
-    c[5]:SetText(f.farmed and "-" or pct(f.roi)) -- farmed: profit over deposits says nothing
-    c[6]:SetText(hold(f.held))
-    c[7]:SetText(f.posts)
+    item(r, f.name)
+    r.cells[2]:SetText(f.farmed and (GREY .. "farmed|r") or money(f.cost))
+    r.cells[3]:SetText(money(f.net))
+    r.cells[4]:SetText(signed(f.profit))
   end,
   holding = function(r, lot)
     local stale = now - lot.buyT > 7 * DAY or lot.posts >= 3 -- as Ledger.openStats counts them
     item(r, lot.name)
-    local c = r.cells
-    c[2]:SetText(money(lot.cost + lot.sunk))
-    c[3]:SetText(hold(now - lot.buyT))
-    c[4]:SetText(lot.posts)
-    c[5]:SetText((lot.posted and "listed" or "in bags") .. (stale and "  |cffff8000STALE|r" or ""))
+    r.cells[2]:SetText(money(lot.cost + lot.sunk))
+    r.cells[3]:SetText(hold(now - lot.buyT))
+    r.cells[4]:SetText((lot.posted and "listed" or "in bags") .. (stale and "  |cffff8000STALE|r" or ""))
   end,
   items = function(r, it)
     item(r, it.name)
     r.cells[2]:SetText(it.n)
     r.cells[3]:SetText(signed(it.profit))
-    r.cells[4]:SetText(it.wins)
   end,
+}
+
+-- An open row's grey lines, with exact money, under the full name, which the main line may cut short.
+local function bought(x)
+  return x.farmed and "Farmed: no buy recorded" or ("Bought " .. when(x.buyT) .. " for " .. exact(x.cost))
+end
+local DETAIL = {
+  flips = function(d, f)
+    d[2]:SetText(bought(f))
+    d[3]:SetText("Sold " .. when(f.sellT) .. ", mail paid " .. exact(f.net))
+    d[4]:SetText("Deposits " .. exact(f.sunk) .. " · ROI " .. (f.farmed and "-" or pct(f.roi)) -- farmed: profit over deposits says nothing
+      .. " · held " .. hold(f.held) .. " · posted " .. f.posts .. "×")
+  end,
+  holding = function(d, lot)
+    local basis, cut = lot.cost + lot.sunk, QF.cut()
+    d[2]:SetText(bought(lot) .. " · deposits so far " .. exact(lot.sunk) .. " · posted " .. lot.posts .. "×")
+    d[3]:SetText("Break-even sale price " .. exact(math.ceil(basis / (1 - cut))))
+    local key, v, src = QF.keyFromLink(led.links[lot.name])
+    if key then v, src = QF.market(key) end
+    d[4]:SetText(v and ("Market " .. exact(v) .. " (" .. src .. ") · profit at market "
+      .. signed(math.floor(v * (1 - cut)) - basis, true)) or "No market value yet")
+  end,
+  items = function(d, it)
+    d[2]:SetText(it.wins .. " won, " .. (it.n - it.wins) .. " lost · " .. signed(math.floor(it.profit / it.n + 0.5), true) .. " per flip")
+    d[3]:SetText("Median ROI " .. pct(it.medianROI) .. " · median hold " .. hold(it.medianHold) .. " · last sold " .. when(it.lastSell))
+  end,
+}
+-- What an open row is remembered by across refreshes, which rebuild every record.
+local ID = {
+  flips = function(f) return f.name .. "|" .. f.buyT .. "|" .. f.sellT .. "|" .. f.net end,
+  holding = function(lot) return lot.name .. "|" .. lot.buyT end,
+  items = function(it) return it.name end,
 }
 
 local function tip(x)
   local link = led.links[x.name]
-  if link then GameTooltip:SetHyperlink(link) end
-  return link ~= nil
+  if link then GameTooltip:SetHyperlink(link) else GameTooltip:SetText(x.name) end -- no link: the full name
+  return true
 end
 
 local function mailLine()
@@ -142,10 +169,17 @@ local function card(title, x, w)
   return v
 end
 
+-- A new range or view closes the open row.
+local function closeRows() for _, t in pairs(tables) do t.open = nil end end
+
 function ui.buildLedger(p)
   page = p
   for i, rg in ipairs(RANGES) do
-    rangeBtns[i] = ui.button(p, rg[2], 72, function() range = i; refresh() end)
+    rangeBtns[i] = ui.button(p, rg[2], 72, function()
+      range = i
+      closeRows()
+      refresh()
+    end)
     rangeBtns[i]:SetPoint("TOPLEFT", 10 + (i - 1) * 76, -58)
   end
   mailText = ui.label(p, "", "GameFontDisableSmall")
@@ -162,12 +196,13 @@ function ui.buildLedger(p)
   for i, v in ipairs(VIEWS) do
     local b = ui.button(p, v[2], 72, function()
       view, tables[v[1]].offset = v[1], 0
+      closeRows()
       refresh()
     end, 20)
     b:SetPoint("TOPLEFT", 10 + (i - 1) * 76, -160)
     viewBtns[v[1]] = b
-    tables[v[1]] = ui.makeTable(p, { cols = COLS[v[1]], rows = v[3], h = v[4], two = v[5], icon = 18, fill = FILL[v[1]], tip = tip,
-      items = function() return rows[v[1]] end })
+    tables[v[1]] = ui.makeTable(p, { cols = COLS[v[1]], rows = 11, h = 22, icon = 18, lines = v[3], fill = FILL[v[1]],
+      detail = function(d, x) d[1]:SetText(colored(x.name)); DETAIL[v[1]](d, x) end, id = ID[v[1]], tip = tip, items = function() return rows[v[1]] end })
     tables[v[1]]:SetPoint("TOPLEFT", 10, -186)
     tables[v[1]]:SetPoint("TOPRIGHT", -10, -186)
   end

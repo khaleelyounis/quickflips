@@ -30,6 +30,7 @@
     - The same item with a different uniqueID or linkLevel gives the same key.
 - `C.itemIDFromKey(key)`: the leading number, or `nil` for pet keys.
 - `C.itemKeyString(k)`: turns an AH ItemKey table `{itemID, itemLevel, itemSuffix, battlePetSpeciesID}` (missing fields count as 0) into `"id:lvl:suffix:pet"`. Used only to tell browse rows apart.
+- `C.suffixOf(name, base, isVariant)`: the suffix text of an item name, or nil. With `base` known and `name` starting with `base .. " "`, the rest of the name; otherwise, only when `isVariant` (a browse row with `itemSuffix > 0`), the last `" of ..."` tail; otherwise nil, so "Robe of Power" never gives "of Power" (docs/UI2_SPEC.md).
 
 ### Daily history codec
 One string per item key and per AH: points joined by `";"`, each `"d:min:med:n:s:early:late:new"`. All fields are integers and points are sorted by `d` ascending.
@@ -162,7 +163,7 @@ Returns `{flips = {...}, open = {...}}`. `open` holds the remaining lots, oldest
   - With `left` (seconds): the index whose duration is within 600 s of `left + elapsed`.
   - Else with `minS` and `maxS` (a time-left band): the durations `D` with `D - elapsed` in `(minS, maxS + 60]` (time left is never above `D - elapsed`, so a fresh 2 h auction is never a candidate for Long). Exactly one gives its index; none or several give `nil`.
   - Else `nil`.
-- `L.byItem(flips)`: non-farmed flips grouped by `name` into `{name, n, profit, wins}` (`wins` counts `profit > 0`), sorted by `profit` descending, ties by `name` ascending.
+- `L.byItem(flips)`: non-farmed flips grouped by `name` into `{name, n, profit, wins, medianROI, medianHold, lastSell}` (`wins` counts `profit > 0`; the medians skip nil values and are nil with none; `lastSell` is the newest `sellT`), sorted by `profit` descending, ties by `name` ascending.
 
 ## Tests
 `tests/run.lua` is fixed; don't edit it. It loads `Core.lua` and `Ledger.lua` into `ns` and runs `tests/core_test.lua` and `tests/ledger_test.lua`. Each test file sees `ns`, `T(name, fn)`, `eq(actual, expected, msg)`, `near(actual, expected, eps, msg)` and the standard library.

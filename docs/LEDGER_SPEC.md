@@ -5,14 +5,14 @@ Builds on `docs/CORE_SPEC.md` (pure `ns.Core`, `ns.Ledger`) and `docs/GLUE_SPEC.
 **Goal:** turn the silent trade log (`db.log`, phase 1) into realized profit. Sales, expiries and cancels come from auction mail; buys and posts are already captured. A ledger window shows flips, totals, what you're holding and a CSV export.
 
 **API ground truth** (local copies; verify every name you use):
-- Global strings: `<scratch>\gs\g.lua` (forever branch GlobalStrings). Confirmed there:
+- Global strings: `...\gs\g.lua` (forever branch GlobalStrings). Confirmed there:
   - `AUCTION_SOLD_MAIL_SUBJECT = "Auction successful: %s"`
   - `AUCTION_EXPIRED_MAIL_SUBJECT = "Auction expired: %s"`
   - `AUCTION_WON_MAIL_SUBJECT = "Auction won: %s"`
   - `AUCTION_REMOVED_MAIL_SUBJECT = "Auction canceled: %s"` (one L)
   - `ERR_AUCTION_SOLD_S = "A buyer has been found for your auction of %s."`
-- Blizzard's own inbox code: `<scratch>\mail\MailFrame.lua`. Header: `packageIcon, stationeryIcon, sender, subject, money, CODAmount, daysLeft, itemCount, wasRead, wasReturned, textCreated, canReply, isGM = GetInboxHeaderInfo(i)`. Invoice: `invoiceType, itemName, playerName, bid, buyout, deposit, consignment, moneyDelay, etaHour, etaMin, count, commerceAuction = GetInboxInvoiceInfo(i)`.
-- API docs: `<scratch>\docs\` (`AuctionHouseDocumentation.lua`: `OwnedAuctionInfo` has `timeLeftSeconds` (nilable) and `timeLeft` (band, nilable); `C_AuctionHouse.GetTimeLeftBandInfo(band)` returns `timeLeftMinSeconds, timeLeftMaxSeconds`. `ItemDocumentation.lua`: `C_Item.GetItemInfo`, `C_Item.GetItemInfoInstant`, `C_Item.RequestLoadItemDataByID`).
+- Blizzard's own inbox code: `...\mail\MailFrame.lua`. Header: `packageIcon, stationeryIcon, sender, subject, money, CODAmount, daysLeft, itemCount, wasRead, wasReturned, textCreated, canReply, isGM = GetInboxHeaderInfo(i)`. Invoice: `invoiceType, itemName, playerName, bid, buyout, deposit, consignment, moneyDelay, etaHour, etaMin, count, commerceAuction = GetInboxInvoiceInfo(i)`.
+- API docs: `...\docs\` (`AuctionHouseDocumentation.lua`: `OwnedAuctionInfo` has `timeLeftSeconds` (nilable) and `timeLeft` (band, nilable); `C_AuctionHouse.GetTimeLeftBandInfo(band)` returns `timeLeftMinSeconds, timeLeftMaxSeconds`. `ItemDocumentation.lua`: `C_Item.GetItemInfo`, `C_Item.GetItemInfoInstant`, `C_Item.RequestLoadItemDataByID`).
 - `...` = a temporary local scratch folder (not kept in the repo).
 - Probe facts: mail subjects can read "Retrieving data" until loaded, so re-read on `MAIL_INBOX_UPDATE`. Expired mail has no invoice. Reading headers does not mark mail read. Sold/won invoices have never been seen in game (P10 open), so **amounts come from the header `money`, never from the invoice**.
 - Never read the local Auctionator, Baganator or Syndicator folders.

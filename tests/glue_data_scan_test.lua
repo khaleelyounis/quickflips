@@ -23,7 +23,7 @@ local ITEMS = { [7414] = 4, [3842] = 4, [9774] = 4, [12998] = 2, [2589] = 15, [1
 
 local function newWorld(db)
   local w = { time = 1795549090, ms = 0, frames = {}, timers = {}, printed = {}, calls = {}, rows = {}, search = {},
-    owned = {}, map = 1456, loaded = {}, tooltip = {}, vendor = {} }
+    owned = {}, map = 1456, loaded = {}, tooltip = {}, vendor = {}, base = {} }
   local function record(name, ...) w.calls[#w.calls + 1] = { name = name, ... } end
   function w.count(name)
     local n = 0
@@ -48,7 +48,8 @@ local function newWorld(db)
     RequestLoadItemDataByID = function(id) record("RequestLoadItemDataByID", id); w.loaded[id] = true end,
     GetItemInfo = function(link)
       local id = type(link) == "number" and link or tonumber(link:match("item:(%d+)"))
-      if w.vendor[id] then return "n", link, 2, 1, 1, "", "", 1, "", 0, w.vendor[id] end
+      record("GetItemInfo", id)
+      if w.vendor[id] or w.base[id] then return w.base[id] or "n", link, 2, 1, 1, "", "", 1, "", 0, w.vendor[id] end
     end,
   }
   env.C_AuctionHouse = {
@@ -60,7 +61,7 @@ local function newWorld(db)
       if r.missing and not (r.loads and w.loaded[r.id]) then
         return "", nil, r.count, -1, nil, 1, nil, 0, 0, r.buyout, 0, nil, nil, nil, nil, 0, r.id, false
       end
-      return "x", nil, r.count, r.q, nil, 1, nil, 0, 0, r.buyout, 0, nil, nil, nil, nil, 0, r.id, true
+      return r.name or "x", nil, r.count, r.q, nil, 1, nil, 0, 0, r.buyout, 0, nil, nil, nil, nil, 0, r.id, true
     end,
     GetReplicateItemLink = function(i) return w.rows[i + 1].link end,
     GetReplicateItemTimeLeft = function(i) return w.rows[i + 1].left end,
@@ -563,6 +564,63 @@ T("rows without item data, or an empty list, never look sold or new", function()
   eq(next(U.QF.db.sold.F), nil, "nothing booked as sold")
   U.advance(1800)
   eq(U.QF.prevScan, nil, "fingerprints freed once too old to diff")
+end)
+
+-- Suffixes ------------------------------------------------------------------------------------------
+local function keys(t)
+  local out = {}
+  for k in pairs(t) do out[#out + 1] = k end
+  table.sort(out)
+  return table.concat(out, "|")
+end
+
+T("suffixes: the login pass learns from log links; scan rows learn by base subtraction, one base read per item", function()
+  local P = newWorld({ log = {
+    { t = 1, e = "buy", name = "Infiltrator Pants of the Owl", link = link(7414, "Infiltrator Pants of the Owl") },
+    { t = 2, e = "buy", name = "Green Iron Leggings", link = link(3842, "Green Iron Leggings") },
+    { t = 3, e = "buy", name = "Robe of Power" }, -- no link, nothing to read
+    { t = 4, e = "sold", name = "Infiltrator Pants of the Owl", link = link(7414, "Infiltrator Pants of the Owl") },
+    { t = 5, e = "buy", name = "Robe of Power", link = link(10130, "Robe of Power") }, -- cached, plain: no "of Power"
+    { t = 6, e = "buy", name = "Robe of Power of the Knight", link = link(10129, "Robe of Power of the Knight") }, -- base not cached
+  } })
+  P.base[7414], P.base[3842], P.base[10130] = "Infiltrator Pants", "Green Iron Leggings", "Robe of Power"
+  local before = P.count("GetItemInfo")
+  P.fire("ADDON_LOADED", "QuickFlips")
+  eq(P.count("GetItemInfo") - before, 4, "login: one base read per item, not per log entry")
+  local today = math.floor(P.time / 86400)
+  eq(keys(P.QF.db.suffixSeen), "of the Owl", "login: only the suffix variant")
+  eq(P.QF.db.suffixSeen["of the Owl"], today, "stamped with today")
+  P.fire("AUCTION_HOUSE_SHOW")
+  local function row(id, name) return { id = id, q = 2, count = 1, buyout = 9000, left = 3, link = link(id, name), name = name } end
+  P.rows = { row(7414, "Infiltrator Pants of the Eagle"), row(7414, "Infiltrator Pants of the Monkey"),
+    row(3842, "Green Iron Leggings"), row(10129, "Robe of Power of the Knight"), -- 10129: base name not cached
+    row(3842, "Rusty Green Iron Leggings of the Bear") } -- a name that does not start with its base: no guess
+  for _, r in ipairs(fillers()) do P.rows[#P.rows + 1] = r end
+  local reads = P.count("GetItemInfo")
+  P.QF.startScan()
+  local worst = runScan(P)
+  ok(worst <= 5, "a frame spent " .. worst .. " ms")
+  eq(keys(P.QF.db.suffixSeen), "of the Eagle|of the Monkey|of the Owl", "scan rows; no base, no guess")
+  eq(P.count("GetItemInfo") - reads, 4, "one base read per item per scan: 7414, 3842, 10129, 2000")
+end)
+
+T("suffixes: db.suffixSeen is written only for a new suffix or a new day; QF.suffixes is seen + saved, A-Z", function()
+  local P = newWorld(nil)
+  P.fire("ADDON_LOADED", "QuickFlips")
+  local store, writes = {}, 0
+  P.QF.db.suffixSeen = setmetatable({}, { __index = store, __newindex = function(_, k, v) writes = writes + 1; store[k] = v end })
+  P.QF.learnSuffix("Pants of the Bear", "Pants")
+  eq(writes, 1, "new"); eq(store["of the Bear"], math.floor(P.time / 86400))
+  P.QF.learnSuffix("Boots of the Bear", "Boots")
+  eq(writes, 1, "same suffix, same day: no write")
+  P.QF.learnSuffix("Pants", "Pants"); P.QF.learnSuffix(nil, "Pants"); P.QF.learnSuffix("Robe of Power", nil, false)
+  eq(writes, 1, "no suffix, no write")
+  P.time = P.time + 86400
+  P.QF.learnSuffix("Pants of the Bear", "Pants")
+  eq(writes, 2, "a new day"); eq(store["of the Bear"], math.floor(P.time / 86400))
+  P.QF.db.suffixSeen = { ["of the Owl"] = 1, ["of the Bear"] = 2 }
+  P.QF.db.searches = { { name = "a", suffixes = { "of the Monkey", "of the Bear" } }, { name = "b", suffixes = {} } }
+  eq(table.concat(P.QF.suffixes(), "|"), "of the Bear|of the Monkey|of the Owl", "union, A-Z, no duplicates")
 end)
 
 print(("%d passed, %d failed"):format(passed, failed))

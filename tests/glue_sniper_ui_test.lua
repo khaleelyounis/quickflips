@@ -155,6 +155,8 @@ local GLOBAL_FN = {
   pcall = pcall,
 }
 for k, fn in pairs(GLOBAL_FN) do G[k] = rec(k, fn) end
+local API_FNS = {} -- every C_* function as the mock built it, to prove the addon never replaces one
+for nsName in pairs(API) do for k, fn in pairs(G[nsName]) do API_FNS[nsName .. "." .. k] = fn end end
 
 local writes = {}
 local env = setmetatable({}, {
@@ -197,6 +199,8 @@ local STUBS = {
     local d = Core.deal(price, { market = m or 0, cut = 0.05, deposit = 100, samples = 5, vendor = vendor, copperOK = true })
     return d, m, m and "M"
   end,
+  learnSuffix = function() end,
+  suffixes = function() return S.sfx or {} end, -- Data.lua's A-Z union of seen and saved suffixes
 }
 for k, fn in pairs(STUBS) do QF[k] = rec("QF." .. k, fn) end
 
@@ -321,6 +325,23 @@ T("browse filters: item level, suffix, vendor flag", function()
   for _, d in ipairs(QF.snipe.deals) do ids[#ids + 1] = d.row.itemKey.itemID end
   table.sort(ids)
   eq(table.concat(ids, ","), "202,203", "ilvl < 50, wrong suffix, vendor flip with vendor=false and commodity are dropped")
+end)
+
+T("browse rows learn suffixes only when itemSuffix > 0 and the name is known; no extra API call", function()
+  db.searches = { search { name = "L", suffixes = { "of the Monkey" } } }
+  S.keyInfo[210] = { itemName = "Pants of the Bear", quality = 2 }   -- a suffix variant, filtered out by the search
+  S.keyInfo[211] = { itemName = "Robe of Power", quality = 2 }       -- itemSuffix 0: a plain name, not learned
+  S.keyInfo[212] = nil                                               -- name not known yet
+  local rows = { browseRow(210, 1000), browseRow(211, 1000), browseRow(212, 1000) }
+  rows[1].itemKey.itemSuffix, rows[3].itemKey.itemSuffix = 7, 9
+  S.browse = rows
+  local learned, infos = count("QF.learnSuffix"), count("C_AuctionHouse.GetItemKeyInfo")
+  G.QuickFlips_Next()
+  browse()
+  eq(count("QF.learnSuffix"), learned + 1, "one learn")
+  local c = lastCall("QF.learnSuffix").args
+  eq(c[1], "Pants of the Bear", "the row's name"); eq(c[2], nil, "no base"); eq(c[3], true, "a known variant")
+  eq(count("C_AuctionHouse.GetItemKeyInfo"), infos + 3, "the one key-info read per row judging already does")
 end)
 
 T("a big browse batch is judged in 5 ms slices after the event frame; a new press or AH close cancels it", function()
@@ -559,8 +580,22 @@ T("source: PlaceBid appears once, alone in the Buy OnClick", function()
   assert(not src:find("PlaceBid"), "Sniper.lua never calls PlaceBid")
 end)
 
+-- the editor's suffix boxes: their labels in order (hidden boxes left out), a box by its label, a click on it
+local function boxes(editor)
+  local t = {}
+  for _, cb in ipairs(editor.boxes) do
+    if cb.__shown then t[#t + 1] = cb.label.__text .. (cb.__checked and "+" or "") end
+  end
+  return table.concat(t, "|")
+end
+local function sfxBox(editor, text)
+  for _, cb in ipairs(editor.boxes) do if cb.__shown and cb.label.__text == text then return cb end end
+end
+local function tick(cb, v) cb.__checked = v; click(cb) end -- the client toggles a CheckButton before its OnClick
+
 T("editor stores gold as copper and percent as a fraction; validates numbers", function()
   db.searches = {}
+  S.sfx = { "of the Bear", "of the Monkey", "of the Owl" }
   local newBtn = find(function(f) return f.__text == "New" and f.__template == "UIPanelButtonTemplate" end)
   local editor = find(function(f) return rawget(f, "inputs") end)
   click(newBtn)
@@ -572,7 +607,9 @@ T("editor stores gold as copper and percent as a fraction; validates numbers", f
   inp.minProfit.__text = "2.5"
   inp.maxPct.__text = "45"
   inp.ilvlMin.__text = ""
-  inp.suffixes.__text = "of the Monkey, of the Owl ,"
+  eq(inp.suffixes, nil, "no Suffixes input any more")
+  tick(sfxBox(editor, "of the Owl"), true)
+  tick(sfxBox(editor, "of the Monkey"), true)
   chk.q4.__checked = false
   chk.c4.__checked = true
   local save = find(function(f) return f.__text == "Save" and f.__parent == editor end)
@@ -583,7 +620,7 @@ T("editor stores gold as copper and percent as a fraction; validates numbers", f
   eq(s.minProfit, 25000, "2.5 g = 25000 copper")
   eq(s.maxPct, 0.45, "45% = 0.45")
   eq(s.ilvlMin, 0, "empty = 0")
-  eq(table.concat(s.suffixes, "|"), "of the Monkey|of the Owl", "suffixes")
+  eq(table.concat(s.suffixes, "|"), "of the Monkey|of the Owl", "checked suffixes, A-Z")
   eq(table.concat(s.qualities, ","), "2,3", "qualities")
   eq(table.concat(s.classes, ","), "4", "classes")
   eq(s.rotate, true, "rotate default")
@@ -607,9 +644,100 @@ T("Tab / Shift-Tab move through the editor inputs and wrap", function()
   local function tab(eb, shift) S.shift = shift; eb.__scripts.OnTabPressed(eb); S.shift = nil; return S.focus end
   eq(tab(inp.name), inp.text, "name -> search text")
   eq(tab(inp.maxPct), inp.minProfit, "max % -> min profit")
-  eq(tab(inp.suffixes), inp.name, "last wraps to first")
+  eq(tab(inp.ilvlMin), inp.ilvlMax, "min item lvl -> max item lvl")
+  eq(tab(inp.ilvlMax), inp.name, "last wraps to first")
   eq(tab(inp.text, true), inp.name, "shift: search text -> name")
-  eq(tab(inp.name, true), inp.suffixes, "shift: first wraps to last")
+  eq(tab(inp.name, true), inp.ilvlMax, "shift: first wraps to last")
+end)
+
+T("suffix picker: the search's own checked first, then the rest A-Z, fixed while open; count, Clear, save A-Z", function()
+  db.searches = { search { name = "P", suffixes = { "of the Owl", "of the Bear" } } } -- Owl never seen in data
+  S.sfx = { "of Healing", "of the Bear", "of the Eagle", "of the Monkey" }
+  local editor = find(function(f) return rawget(f, "inputs") end)
+  local searchList = find(function(f) return rawget(f, "rows") end)
+  local save = find(function(f) return f.__text == "Save" and f.__parent == editor end)
+  local clear = find(function(f) return f.__text == "Clear" and f.__parent == editor end)
+  searchList.refresh()
+  click(searchList.rows[1]); click(find(function(f) return f.__text == "Edit" end))
+  eq(boxes(editor), "of the Bear+|of the Owl+|of Healing|of the Eagle|of the Monkey", "checked first, an unseen one kept")
+  eq(editor.sfxCount.__text, "2 checked", "count")
+  eq(editor.sfxNone.__shown, false, "no empty line")
+  tick(sfxBox(editor, "of the Eagle"), true)
+  tick(sfxBox(editor, "of the Bear"), false)
+  eq(boxes(editor), "of the Bear|of the Owl+|of Healing|of the Eagle+|of the Monkey", "the order holds while open")
+  eq(editor.sfxCount.__text, "2 checked", "count after two clicks")
+  click(save)
+  eq(table.concat(db.searches[1].suffixes, "|"), "of the Eagle|of the Owl", "saved A-Z, the unseen one kept")
+  click(searchList.rows[1]); click(find(function(f) return f.__text == "Edit" end))
+  eq(boxes(editor), "of the Eagle+|of the Owl+|of Healing|of the Bear|of the Monkey", "reopened: now Eagle comes first")
+  click(clear)
+  eq(boxes(editor), "of the Eagle|of the Owl|of Healing|of the Bear|of the Monkey", "Clear unchecks all, order kept")
+  eq(editor.sfxCount.__text, "0 checked", "count after Clear")
+  click(save)
+  eq(#db.searches[1].suffixes, 0, "none checked = any suffix")
+end)
+
+T("suffix picker: 3 x 4 boxes, the wheel scrolls a row with more than 12; empty state; editor at most 600 px", function()
+  local editor = find(function(f) return rawget(f, "inputs") end)
+  local all = {}
+  for i = 1, 20 do all[i] = ("of S%02d"):format(i) end
+  S.sfx = all
+  db.searches = {}
+  click(find(function(f) return f.__text == "New" and f.__template == "UIPanelButtonTemplate" end))
+  eq(#editor.boxes, 12, "a pool of 12")
+  local function first() return editor.boxes[1].label.__text end
+  eq(boxes(editor), table.concat(all, "|", 1, 12), "rows 1-4")
+  local grid = editor.boxes[1].__parent
+  grid.__scripts.OnMouseWheel(grid, -1)
+  eq(first(), "of S04", "one row down")
+  for _ = 1, 5 do grid.__scripts.OnMouseWheel(grid, -1) end
+  eq(boxes(editor), table.concat(all, "|", 10, 20), "stops at the last row; the empty box is hidden")
+  tick(sfxBox(editor, "of S20"), true)
+  for _ = 1, 9 do grid.__scripts.OnMouseWheel(grid, 1) end
+  eq(first(), "of S01", "back to the top")
+  eq(editor.sfxCount.__text, "1 checked|cff808080 · 20 known|r", "a box scrolled away keeps its check; more than 12 says how many")
+  click(find(function(f) return f.__text == "Clear" and f.__parent == editor end))
+  eq(editor.sfxCount.__text, "0 checked|cff808080 · 20 known|r", "Clear unchecks a box scrolled out of view too")
+  editor.inputs.name.__text = "Wide"
+  click(find(function(f) return f.__text == "Save" and f.__parent == editor end))
+  eq(#db.searches, 1, "saved"); eq(#db.searches[1].suffixes, 0, "nothing checked after Clear")
+  db.searches = {}
+  click(find(function(f) return f.__text == "New" and f.__template == "UIPanelButtonTemplate" end))
+  grid.__scripts.OnMouseWheel(grid, -1)
+  click(find(function(f) return f.__text == "New" and f.__template == "UIPanelButtonTemplate" end))
+  eq(first(), "of S01", "a reopened editor starts at the top")
+  local hit
+  for _, c in ipairs(calls) do if c.self == editor.boxes[5] and c.name:find(":SetHitRectInsets$") then hit = table.concat(c.args, ",") end end
+  eq(hit, "0,-108,0,0", "the label toggles its box: the hit area runs over the 108 px label")
+  editor.__scripts.OnMouseWheel(editor, -1) -- the dialog itself swallows the wheel elsewhere
+  eq(first(), "of S01", "the wheel outside the grid does nothing")
+  S.sfx = {}
+  click(find(function(f) return f.__text == "New" and f.__template == "UIPanelButtonTemplate" end))
+  eq(boxes(editor), "", "no boxes")
+  eq(editor.sfxNone.__shown, true, "empty line shown")
+  eq(editor.sfxNone.__text, "No suffixes seen yet. Run a Scan, or a search that finds suffix items.", "empty text")
+  local h
+  for _, c in ipairs(calls) do if c.self == editor and c.name:find(":SetSize$") then h = c.args[2] end end
+  assert(h and h <= 600, "editor height " .. tostring(h))
+  editor:Hide()
+end)
+
+T("suffix picker: a box checked and then scrolled out of view is saved", function()
+  local editor = find(function(f) return rawget(f, "inputs") end)
+  local all = {}
+  for i = 1, 20 do all[i] = ("of S%02d"):format(i) end
+  S.sfx = all
+  db.searches = {}
+  click(find(function(f) return f.__text == "New" and f.__template == "UIPanelButtonTemplate" end))
+  local grid = editor.boxes[1].__parent
+  for _ = 1, 6 do grid.__scripts.OnMouseWheel(grid, -1) end
+  tick(sfxBox(editor, "of S20"), true)
+  for _ = 1, 9 do grid.__scripts.OnMouseWheel(grid, 1) end
+  eq(editor.boxes[1].label.__text, "of S01", "S20 is out of view")
+  editor.inputs.name.__text = "Far"
+  click(find(function(f) return f.__text == "Save" and f.__parent == editor end))
+  eq(table.concat(db.searches[1].suffixes, "|"), "of S20", "the hidden check is saved")
+  db.searches = {}
 end)
 
 local function btn(text) return find(function(f) return f.__text == text and f.__template == "UIPanelButtonTemplate" end) end
@@ -794,6 +922,18 @@ T("refreshes create no frames, font strings or textures", function()
   QF.onTarget[1]()
   S.tickers[#S.tickers].fn()
   eq(created(), n, "nothing created")
+  local editor = find(function(f) return rawget(f, "inputs") end) -- the suffix picker: open, scroll, check, Clear
+  S.sfx = {}
+  for i = 1, 30 do S.sfx[i] = "of X" .. i end
+  local newBtn = find(function(f) return f.__text == "New" and f.__template == "UIPanelButtonTemplate" end)
+  click(newBtn)
+  local grid = editor.boxes[1].__parent
+  grid.__scripts.OnMouseWheel(grid, -1)
+  tick(editor.boxes[1], true)
+  click(find(function(f) return f.__text == "Clear" end))
+  click(newBtn)
+  editor:Hide()
+  eq(created(), n, "nothing created by the picker")
 end)
 
 T("panel follows the AH; ticker runs only while shown", function()
@@ -827,6 +967,9 @@ T("nothing touches AuctionHouseFrame; no pcall around PlaceBid; only allowed glo
     BINDING_HEADER_QUICKFLIPS = true, BINDING_NAME_QUICKFLIPS_NEXT = true }
   for _, k in ipairs(writes) do assert(allowed[k], "wrote global " .. k) end
   eq(type(G.QuickFlips_Next), "function", "QuickFlips_Next defined")
+  for nsName in pairs(API) do -- no wrapper can run code before PlaceBid (or any other C_ call)
+    for k, fn in pairs(G[nsName]) do eq(fn, API_FNS[nsName .. "." .. k], nsName .. "." .. k .. " is the original") end
+  end
 end)
 
 print(("glue_sniper_ui_test: %d passed, %d failed"):format(passed, failed))

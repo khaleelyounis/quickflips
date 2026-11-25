@@ -195,20 +195,24 @@ function L.postDuration(left, minS, maxS, elapsed)
 end
 
 function L.byItem(flips)
-  local rows, byName = {}, {}
+  local rows, byName, rois, holds = {}, {}, {}, {}
   for _, f in ipairs(flips) do
     if not f.farmed then
       local r = byName[f.name]
       if not r then
         r = { name = f.name, n = 0, profit = 0, wins = 0 }
-        byName[f.name] = r
+        byName[f.name], rois[f.name], holds[f.name] = r, {}, {}
         rows[#rows + 1] = r
       end
       r.n = r.n + 1
       r.profit = r.profit + f.profit
       if f.profit > 0 then r.wins = r.wins + 1 end
+      local ro, h = rois[f.name], holds[f.name]
+      ro[#ro + 1], h[#h + 1] = f.roi, f.held -- nil appends nothing
+      if not r.lastSell or f.sellT > r.lastSell then r.lastSell = f.sellT end
     end
   end
+  for _, r in ipairs(rows) do r.medianROI, r.medianHold = median(rois[r.name]), median(holds[r.name]) end
   table.sort(rows, function(a, b)
     if a.profit ~= b.profit then return a.profit > b.profit end
     return a.name < b.name

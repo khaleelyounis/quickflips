@@ -384,3 +384,20 @@ T("byItem: groups non-farmed flips, best first, ties by name", function()
   eq(rows[4].name, "E"); eq(rows[4].wins, 0, "zero profit is not a win")
   eq(#L.byItem({}), 0)
 end)
+
+T("byItem: median ROI and hold, last sale; farmed and nil ROIs left out", function()
+  local rows = L.byItem({
+    { name = "A", profit = 50, roi = 0.5, held = 3600, sellT = 300 },
+    { name = "A", profit = -10, roi = -0.1, held = 7200, sellT = 900 },
+    { name = "A", profit = 40, roi = 0.4, held = 100, sellT = 500 }, -- out of sell order: lastSell is still the max
+    { name = "A", profit = 900, roi = 9, held = 1, sellT = 5000, farmed = true },
+    { name = "B", profit = 20, held = 60, sellT = 50 },              -- no ROI (zero basis)
+    { name = "B", profit = 30, roi = 0.25, held = 120, sellT = 70 },
+  })
+  eq(rows[1].name, "A"); eq(rows[1].medianROI, 0.4, "odd count: the middle"); eq(rows[1].medianHold, 3600)
+  eq(rows[1].lastSell, 900, "newest sale, farmed excluded")
+  eq(rows[2].name, "B"); eq(rows[2].medianROI, 0.25, "nil ROI skipped"); eq(rows[2].medianHold, 90, "even count: the mean of two")
+  eq(rows[2].lastSell, 70)
+  local one = L.byItem({ { name = "C", profit = 1, held = 5, sellT = 9 } })[1]
+  eq(one.medianROI, nil, "no ROI at all"); eq(one.medianHold, 5)
+end)

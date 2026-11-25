@@ -49,6 +49,13 @@ function C.itemKeyString(k)
   return (k.itemID or 0) .. ":" .. (k.itemLevel or 0) .. ":" .. (k.itemSuffix or 0) .. ":" .. (k.battlePetSpeciesID or 0)
 end
 
+-- The suffix of an item name ("of the Bear"): what follows the base name, or, for a known suffix variant
+-- without a base name, the last " of ..." tail. Plain names such as "Robe of Power" give nil.
+function C.suffixOf(name, base, isVariant)
+  if base and name:find(base .. " ", 1, true) == 1 then return name:match("^.+", #base + 2) end -- nil for an empty tail
+  if isVariant then return name:match("^.+ (of .+)$") end
+end
+
 -- Daily history codec
 local FMT = "%.0f:%.0f:%.0f:%.0f:%.0f:%.0f:%.0f:%.0f" -- %d saturates at 2^31 on Windows Lua
 

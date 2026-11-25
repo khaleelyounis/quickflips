@@ -513,15 +513,15 @@ end
 local NOW, D = 1764000000, 86400
 local HEX = { [0] = "9d9d9d", "ffffff", "1eff00", "0070dd", "a335ee", "ff8000" }
 local ITEMS = { -- id = { name, quality, item level, vendor price }
-  [9101] = { "Bandit Cinch of the Monkey", 2, 26, 1250 },
-  [9102] = { "Cutthroat's Pants of the Eagle", 2, 32, 2100 },
+  [9101] = { "Bloodforged Chestpiece of the Defender", 2, 30, 1250 }, -- the user's names are retail-style and long
+  [9102] = { "Emerald Gauntlets of the Champion", 2, 32, 2100 },
   [9103] = { "Glimmering Mithril Insignia", 3, 44, 5000 },
   [9104] = { "Nightblade", 4, 55, 40000 },
   [9105] = { "Heavy Copper Broadaxe", 2, 13, 6100 },
-  [9106] = { "Robe of Power", 3, 38, 3000 },
+  [9106] = { "Robe of Power of the Prophet", 3, 38, 3000 },
   [9107] = { "Pattern: Red Woolen Bag", 2, 0, 250 },
   [9108] = { "Large Fang", 1, 0, 30 },
-  [9109] = { "Thick War Axe", 2, 20, 900 },
+  [9109] = { "Thick War Axe of the Knight", 2, 20, 900 },
 }
 local function link(id)
   local it = ITEMS[id]
@@ -658,7 +658,7 @@ end
 local SEARCHES = {
   search("Cheap BoE belts", { classes = { 4 } }),
   search("Mail legs < 60%", { minLevel = 20, maxLevel = 40, ilvlMin = 25, ilvlMax = 40, minProfit = 20000, classes = { 4 },
-    suffixes = { "of the Monkey", "of the Eagle", "of the Bear" } }),
+    suffixes = { "of the Monkey", "of the Eagle", "of the Bear", "of the Champion" } }), -- 4 checked in the editor
   search("BoE trinkets", { qualities = { 2, 3, 4 } }),
   search("Epic weapons", { qualities = { 4 }, classes = { 2 } }),
   search("Recipes < vendor", { classes = { 9 }, maxPct = 0 }),
@@ -683,10 +683,10 @@ local LOG = {
   ev(5, "buy", 9102, { amt = 60000 }), ev(4.9, "post", 9102, { dep = 400 }), ev(2.9, "expired", 9102),
   ev(2.8, "post", 9102, { dep = 400 }), ev(1.9, "sold", 9102, { amt = 104000 }),
   ev(4, "buy", 9107, { amt = 11000 }), ev(3.9, "post", 9107, { dep = 100 }), ev(2.1, "sold", 9107, { amt = 32000 }),
-  ev(3, "buy", 9101, { amt = 39000 }), ev(2.9, "post", 9101, { dep = 300 }), ev(2.4, "sold", 9101, { amt = 98000 }),
+  ev(3, "buy", 9101, { amt = 19900 }), ev(2.9, "post", 9101, { dep = 1397 }), ev(2.4, "sold", 9101, { amt = 44147 }), -- 1g 99s, 4g 41s 47c, +2g 28s 50c
   ev(1.2, "buy", 9105, { amt = 4500 }), ev(1.1, "post", 9105, { dep = 60 }), ev(0.6, "sold", 9105, { amt = 6100 }),
   ev(1, "post", 9108, { dep = 20 }), ev(0.8, "sold", 9108, { amt = 4500 }), -- farmed
-  ev(1, "buy", 9104, { amt = 940000 }), ev(0.9, "post", 9104, { dep = 2000 }), -- held, listed
+  ev(1, "buy", 9104, { amt = 15025330 }), ev(0.9, "post", 9104, { dep = 123456 }), -- held, listed: 1,502g 53s 30c, the longest detail line
   ev(1.5, "buy", 9107, { amt = 12000 }), ev(1.4, "post", 9107, { dep = 100 }), -- held, listed
   ev(0.5, "buy", 9101, { amt = 41000 }), -- held, in bags
   ev(0.3, "buy", 9103, { amt = 215000 }), -- held, in bags
@@ -709,7 +709,17 @@ local DEALS = {
   deal(9106, 180000, 210000, "M", -9500),
 }
 DEALS[5].deal.vendorFlip, DEALS[5].deal.vendorProfit = true, 1600
-G.QuickFlipsDB = { v = 1, lastScan = NOW - 900 + 702, house = "F", searches = SEARCHES, log = LOG, mailReadAt = NOW - 14 * 60 }
+local SEEN = {} -- about 20 suffixes seen in data, retail-style like the user's
+for _, x in ipairs({ "of the Champion", "of the Defender", "of the Knight", "of the Prophet", "of the Physician", "of the Elder",
+  "of the Channeler", "of the Monkey", "of the Eagle", "of the Owl", "of the Whale", "of the Tiger", "of the Falcon",
+  "of the Gorilla", "of the Boar", "of the Wolf", "of the Sorcerer", "of the Invoker", "of Healing", "of the Quickblade" }) do
+  SEEN[x] = math.floor(NOW / D)
+end
+local TODAY = math.floor(NOW / D) -- three days of Nightblade minimums: a market value for the held one
+local HIST = { F = { ["9104"] = ("%d:16650000:17000000:3:0:0:0:0;%d:16420000:16800000:4:0:0:0:0;%d:16400000:16600000:3:0:0:0:0")
+  :format(TODAY - 2, TODAY - 1, TODAY) }, G = {} }
+G.QuickFlipsDB = { v = 1, lastScan = NOW - 900 + 702, house = "F", searches = SEARCHES, log = LOG, mailReadAt = NOW - 14 * 60,
+  suffixSeen = SEEN, h = HIST }
 
 -- load the addon in toc order ---------------------------------------------------------------------
 local ns = {}
@@ -1047,12 +1057,15 @@ state("ledger_flips", function()
   if not press("Ledger") then return "no Ledger button or tab on the panel" end
   if #tops() > before then note("Ledger opens a separate window, not a tab of the panel: the ledger states show that window") end
   press("Flips")
+  if not press(ITEMS[9101][1]) then return "no Bloodforged Chestpiece row to open" end -- the user's example flip
 end)
 state("ledger_holding", function()
   if not press("Holding") then return "no Holding view button" end
+  if not press("Nightblade") then return "no Nightblade lot to open" end -- held, listed, with a market value
 end)
 state("ledger_items", function()
   if not press("Items") then return "no Items view button" end
+  if not press("Nightblade") then return "no Nightblade item to open" end
 end)
 
 local f = assert(io.open(OUT .. "/lint.txt", "wb"))

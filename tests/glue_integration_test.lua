@@ -247,6 +247,8 @@ for nsName, t in pairs(API) do
   G[nsName] = {}
   for k, fn in pairs(t) do G[nsName][k] = rec(nsName .. "." .. k, fn or nil) end
 end
+local API_FNS = {} -- every C_* function as the mock built it, before any addon file loads
+for nsName in pairs(API) do for k, fn in pairs(G[nsName]) do API_FNS[nsName .. "." .. k] = fn end end
 local GLOBAL_FN = {
   CreateFrame = function(otype, name, parent, tpl) return newObj(otype, name, parent, tpl) end,
   GetServerTime = function() return W.time end,
@@ -471,7 +473,9 @@ T("key binding sends one browse query; results become deals", function()
     { itemKey = { itemID = 3843, itemLevel = 31, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 10, totalQuantity = 1, containsOwnerItem = true },
     { itemKey = { itemID = 2000, itemLevel = 1, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 900, totalQuantity = 5, containsOwnerItem = false },
     { itemKey = { itemID = 5000, itemLevel = 10, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 100, totalQuantity = 1, containsOwnerItem = false },
+    { itemKey = { itemID = 7414, itemLevel = 28, itemSuffix = 12, battlePetSpeciesID = 0 }, minPrice = 900, totalQuantity = 1, containsOwnerItem = false },
   }
+  W.keyInfo[7414] = { itemName = "Infiltrator Pants of the Eagle", quality = 2, isEquipment = true } -- no market: no deal
   fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
   eq(QF.snipe.waiting, nil, "waiting cleared")
   eq(#QF.snipe.deals, 0, "judging waits for the next frame")
@@ -496,6 +500,13 @@ T("key binding sends one browse query; results become deals", function()
   ok(r2.tags.__text:find("VENDOR", 1, true), "row 2 badge")
   eq(r2.cells[4].__text, "|cff1eff00+200c|r", "vendor profit shown")
   eq(r2.cells[5].__text, "", "no ROI for a vendor flip")
+  eq(QF.db.suffixSeen["of the Eagle"], QF.today(), "the itemSuffix > 0 row taught its suffix")
+  eq(table.concat(QF.suffixes(), "|"), "of the Eagle", "and only that one")
+  click(find(function(f) return f.__text == "New" and f.__parent.__parent == panel end))
+  local editor = find(function(f) return rawget(f, "inputs") end)
+  eq(editor.boxes[1].label.__text, "of the Eagle", "the editor offers it as a checkbox")
+  eq(editor.boxes[1].__checked, false, "unchecked for a new search")
+  click(find(function(f) return f.__text == "Cancel" and f.__parent == editor end))
 end)
 
 T("open a deal: one item search; Data and Sniper both see the results", function()
@@ -658,6 +669,9 @@ T("audit: restricted calls, queries, Blizzard frames, globals", function()
     BINDING_HEADER_QUICKFLIPS = true, BINDING_NAME_QUICKFLIPS_NEXT = true }
   for _, k in ipairs(writes) do ok(allowed[k], "wrote global " .. k) end
   eq(type(G.SlashCmdList.QUICKFLIPS), "function", "slash handler")
+  for nsName in pairs(API) do -- no addon file wraps a C_ function, so nothing can run before PlaceBid
+    for k, fn in pairs(G[nsName]) do eq(fn, API_FNS[nsName .. "." .. k], nsName .. "." .. k .. " is the original") end
+  end
 end)
 
 print(("glue_integration_test: %d passed, %d failed"):format(passed, failed))

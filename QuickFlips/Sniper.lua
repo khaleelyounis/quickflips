@@ -85,6 +85,7 @@ local function judge(s, row, isNew)
   -- commodities answer item searches with COMMODITY_SEARCH_RESULTS_UPDATED and need a commodity purchase
   if info and info.isCommodity then return end
   local name = info and info.itemName
+  if name and (k.itemSuffix or 0) > 0 then QF.learnSuffix(name, nil, true) end -- a suffix variant: learn its suffix
   if name and #s.suffixes > 0 and not hasSuffix(name, s.suffixes) then return end
   local vendor = select(11, C_Item.GetItemInfo(id))
   local deal, market, source = QF.dealFor(row.min, QF.db.keymap[row.key] or tostring(id), id, vendor)

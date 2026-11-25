@@ -20,7 +20,7 @@ local function money(c) return GetMoneyString(c, true) end
 -- Table cells and totals: 100g or more shows whole gold, so "12,345g 67s 89c" fits its column. Buy shows it all.
 local function cash(c) return money(c >= 1000000 and c - c % 10000 or c) end
 -- GetMoneyString takes no negatives: the sign goes before the coins, green for 0 or more, red below 0.
-local function signed(c) return (c < 0 and RED .. "-" or GREEN .. "+") .. cash(math.abs(c)) .. "|r" end
+local function signed(c, exact) return (c < 0 and RED .. "-" or GREEN .. "+") .. (exact and money or cash)(math.abs(c)) .. "|r" end
 local function plural(n, word) return n .. " " .. word .. (n == 1 and "" or "s") end
 local function badge(text, color) return " " .. color .. text .. "|r" end
 
@@ -66,9 +66,9 @@ local function inset(parent)
 end
 
 -- Item cell: the icon with a border in the quality colour, then the name in that colour (white without one).
-local function setItem(r, name, q, icon, suffix)
+local function setItem(r, name, q, icon)
   local c = q and ITEM_QUALITY_COLORS[q]
-  r.name:SetText((c and c.hex or "|cffffffff") .. name .. "|r" .. (suffix or ""))
+  r.name:SetText((c and c.hex or "|cffffffff") .. name .. "|r")
   r.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark") -- no link or not cached yet
   r.border:SetVertexColor(c and c.r or 1, c and c.g or 1, c and c.b or 1)
 end
@@ -77,10 +77,14 @@ end
 -- fixed pool of t.rows row buttons, t.h high, scrolled with the mouse wheel. Column 1 is the item cell (an icon
 -- of t.icon px, the name); the others are right-aligned cells { label, width }, packed from the right edge.
 -- t.two: two-line rows, the name and r.tags on top, the grey r.meta line and the cells below.
+-- t.lines: accordion rows with a +/- marker. A click opens a row and closes the open one (box.open is the row's
+-- t.id(item) plus "#n" for the nth equal id, so a refresh keeps it open and equal records stay apart); it grows
+-- by t.lines grey lines r.lines[k], filled by t.detail(r.lines, item), the
+-- rows below shift down and those that no longer fit are hidden.
 local function makeTable(parent, t)
   local box = inset(parent)
-  local head = t.cols[1][1] and 20 or 3
-  box:SetHeight(head + t.rows * t.h + 3)
+  local head, room = t.cols[1][1] and 20 or 3, t.rows * t.h
+  box:SetHeight(head + room + 3)
   box.rows, box.offset = {}, 0
   local x, right = {}, 4 -- each cell's right edge, from the row's right edge
   for k = #t.cols, 2, -1 do
@@ -97,7 +101,15 @@ local function makeTable(parent, t)
       if k == 1 then fs:SetPoint("TOPLEFT", 8, -7) else fs:SetPoint("TOPRIGHT", -3 - x[k], -7) end
     end
   end
-  local left, dy = t.icon and t.icon + 8 or 4, t.two and math.floor(t.h / 4) or 0
+  local ids = {} -- item -> its open-row id, rebuilt by each refresh
+  local function height(item) return t.lines and box.open ~= nil and ids[item] == box.open and t.h + t.lines * 12 + 4 or t.h end
+  local function fits(all, from, to) -- do rows from..to fit in the box?
+    local used = 0
+    for k = from, to do used = used + height(all[k]) end
+    return used <= room
+  end
+  local mark = t.lines and 12 or 0
+  local left, dy = (t.icon and t.icon + 8 or 4) + mark, t.two and math.floor(t.h / 4) or 0
   for i = 1, t.rows do
     local r = CreateFrame("Button", nil, box)
     r:SetPoint("TOPLEFT", 3, -head - (i - 1) * t.h)
@@ -109,32 +121,52 @@ local function makeTable(parent, t)
       stripe:SetAllPoints()
       stripe:SetColorTexture(1, 1, 1, 0.035)
     end
+    -- the row's own line, anchored to its top edge so it stays put when an accordion row opens
+    local function at(region, point, ax, ay) region:SetPoint(point, r, "TOP" .. point, ax, ay - t.h / 2) end
     if t.icon then
       r.icon = r:CreateTexture(nil, "ARTWORK")
       r.icon:SetSize(t.icon, t.icon)
-      r.icon:SetPoint("LEFT", 4, 0)
+      at(r.icon, "LEFT", 4 + mark, 0)
       r.border = r:CreateTexture(nil, "OVERLAY")
       r.border:SetTexture("Interface\\Common\\WhiteIconFrame")
       r.border:SetAllPoints(r.icon)
     end
     r.name = line(r, "GameFontHighlight")
-    r.name:SetPoint("LEFT", left, dy)
+    at(r.name, "LEFT", left, dy)
     if t.two then
       r.tags = label(r, "", "GameFontHighlightSmall")
-      r.tags:SetPoint("RIGHT", -4, dy)
+      at(r.tags, "RIGHT", -4, dy)
       r.name:SetPoint("RIGHT", r.tags, "LEFT", -6, 0)
       r.meta = line(r, "GameFontDisableSmall")
-      r.meta:SetPoint("LEFT", left, -dy)
-      r.meta:SetPoint("RIGHT", -right, -dy)
-    else
-      r.name:SetPoint("RIGHT", -right, 0)
+      at(r.meta, "LEFT", left, -dy)
+      at(r.meta, "RIGHT", -right, -dy)
     end
     r.cells = {}
     for k = 2, #t.cols do
-      r.cells[k] = line(r, "GameFontHighlightSmall", t.cols[k][2], "RIGHT")
-      r.cells[k]:SetPoint("RIGHT", -x[k], -dy)
+      -- one-line rows: the first cell is as wide as its text, and the name runs up to it
+      r.cells[k] = line(r, "GameFontHighlightSmall", (t.two or k > 2) and t.cols[k][2] or nil, "RIGHT")
+      at(r.cells[k], "RIGHT", -x[k], -dy)
     end
-    if t.click then r:SetScript("OnClick", function(self) t.click(self.item, self.index) end) end
+    if not t.two then r.name:SetPoint("RIGHT", r.cells[2], "LEFT", -6, 0) end
+    if t.lines then
+      r.mark = label(r, "", "GameFontNormal")
+      at(r.mark, "LEFT", 6, 0)
+      r.lines = {}
+      for k = 1, t.lines do
+        r.lines[k] = line(r, "GameFontDisableSmall")
+        r.lines[k]:SetPoint("TOPLEFT", left, -t.h - (k - 1) * 12)
+        r.lines[k]:SetPoint("TOPRIGHT", -8, -t.h - (k - 1) * 12)
+      end
+      r:SetScript("OnClick", function(self)
+        local id = ids[self.item]
+        box.open = box.open ~= id and id or nil
+        local all = t.items()
+        while not fits(all, box.offset + 1, self.index) do box.offset = box.offset + 1 end -- an opened bottom row scrolls into view
+        box.refresh()
+      end)
+    elseif t.click then
+      r:SetScript("OnClick", function(self) t.click(self.item, self.index) end)
+    end
     if t.tip then
       r:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -150,17 +182,42 @@ local function makeTable(parent, t)
   end
   function box.refresh()
     local all = t.items()
-    box.offset = math.max(0, math.min(box.offset, #all - t.rows))
+    if t.lines then
+      local n = {}
+      ids = {}
+      for _, item in ipairs(all) do
+        local id = t.id(item)
+        n[id] = (n[id] or 0) + 1
+        ids[item] = id .. "#" .. n[id]
+      end
+    end
+    local last = #all -- the largest offset that still shows the last row whole
+    while last > 0 and fits(all, last, #all) do last = last - 1 end
+    box.offset = math.max(0, math.min(box.offset, last))
+    local y = head
     for i, r in ipairs(box.rows) do
       local k = box.offset + i
-      r.item, r.index = all[k], k
-      if all[k] then
-        t.fill(r, all[k], k)
+      local item = all[k]
+      local h = item and height(item)
+      local shown = item and y + h <= head + room
+      r.item, r.index = item, k
+      if shown then
+        if t.lines then
+          r:SetPoint("TOPLEFT", 3, -y)
+          r:SetPoint("TOPRIGHT", -3, -y)
+          r:SetHeight(h)
+          r.mark:SetText(h > t.h and "-" or "+")
+          for _, l in ipairs(r.lines) do l:SetShown(h > t.h) end
+          if h > t.h then t.detail(r.lines, item) end
+        end
+        t.fill(r, item, k)
         r:Show()
+        y = y + h
       else
         r:Hide()
+        y = math.huge -- the rows after a hidden one stay hidden
       end
-      if t.tip and GameTooltip:IsOwned(r) then r:GetScript(all[k] and "OnEnter" or "OnLeave")(r) end -- the row's new item
+      if t.tip and GameTooltip:IsOwned(r) then r:GetScript(shown and "OnEnter" or "OnLeave")(r) end -- the row's new item
     end
     if box.empty then box.empty:SetShown(#all == 0) end
   end
@@ -264,29 +321,44 @@ local FIELDS = { -- key, name (for errors), x, y, width; Tab order is this order
   { "minLevel", "Min level", 121, -128, 40 }, { "maxLevel", "Max level", 191, -128, 40 },
   { "maxPct", "Max % market", 121, -262, 40 }, { "minProfit", "Min profit (g)", 311, -262, 60 },
   { "ilvlMin", "Min item lvl", 121, -288, 40 }, { "ilvlMax", "Max item lvl", 191, -288, 40 },
-  { "suffixes", "Suffixes", 121, -314, 296 },
 }
 local LABELS = { -- text, x, y, font: each sits left of its input
   { "Name", 16, -34, "GameFontNormalSmall" },
   { "Search text", 20, -106 }, { "Required level", 20, -132 }, { "to", 168, -132 },
   { "Max % market", 20, -266 }, { "Min profit (g)", 210, -266 },
   { "Item level", 20, -292 }, { "to", 168, -292 },
-  { "Suffixes", 20, -318 },
-  { "Separate suffixes with commas, e.g. of the Monkey, of the Bear", 20, -338, "GameFontDisableSmall" },
+  { "Suffixes", 20, -318, "GameFontNormalSmall" }, { "none checked = any suffix", 72, -318, "GameFontDisableSmall" },
 }
 local Q = ITEM_QUALITY_COLORS
 local CHECKS = { -- key, label, x, y
   { "q2", Q[2].hex .. "Uncommon|r", 16, -148 }, { "q3", Q[3].hex .. "Rare|r", 116, -148 }, { "q4", Q[4].hex .. "Epic|r", 196, -148 },
   { "c" .. Enum.ItemClass.Armor, "Armor", 16, -172 }, { "c" .. Enum.ItemClass.Weapon, "Weapon", 106, -172 },
   { "c" .. Enum.ItemClass.Recipe, "Recipe", 196, -172 }, { "c" .. Enum.ItemClass.Miscellaneous, "Misc", 286, -172 },
-  { "uncollected", "Uncollected only", 16, -196 }, { "vendor", "Flag vendor flips", 16, -352 },
-  { "sound", "Play sound on a NEW deal", 16, -392 }, { "rotate", "Include in the Next rotation", 216, -392 },
+  { "uncollected", "Uncollected only", 16, -196 }, { "vendor", "Flag vendor flips", 286, -286 },
+  { "sound", "Play sound on a NEW deal", 16, -432 }, { "rotate", "Include in the Next rotation", 216, -432 },
 }
 local QUALITIES = { 2, 3, 4 }
 local CLASSES = { Enum.ItemClass.Armor, Enum.ItemClass.Weapon, Enum.ItemClass.Recipe, Enum.ItemClass.Miscellaneous }
 local FLAGS = { "uncollected", "vendor", "sound", "rotate" }
+local SFX_COLS, SFX_ROWS, SFX_W, SFX_H = 3, 4, 136, 22 -- the suffix checkbox grid
 
 local function trim(s) return (s:match("^%s*(.-)%s*$")) end
+
+-- The suffix boxes show editor.sfx.list from row sfx.offset; sfx.on is the set of checked suffixes.
+local function fillSuffixes()
+  local sf, n = editor.sfx, 0
+  sf.offset = math.max(0, math.min(sf.offset, math.ceil(#sf.list / SFX_COLS) - SFX_ROWS))
+  for _ in pairs(sf.on) do n = n + 1 end
+  for i, cb in ipairs(editor.boxes) do
+    local x = sf.list[sf.offset * SFX_COLS + i]
+    cb.sfx = x
+    cb.label:SetText(x or "")
+    cb:SetChecked(x ~= nil and sf.on[x] == true)
+    cb:SetShown(x ~= nil)
+  end
+  editor.sfxCount:SetText(n .. " checked" .. (#sf.list > #editor.boxes and (GREY .. " · " .. #sf.list .. " known|r") or ""))
+  editor.sfxNone:SetShown(#sf.list == 0)
+end
 
 local function openEditor(i)
   local o = QF.db.opt
@@ -300,7 +372,17 @@ local function openEditor(i)
   for _, f in ipairs(FIELDS) do inp[f[1]]:SetText(tostring(s[f[1]])) end -- the next three overwrite
   inp.maxPct:SetText(("%g"):format(s.maxPct * 100))
   inp.minProfit:SetText(("%g"):format(s.minProfit / 10000))
-  inp.suffixes:SetText(table.concat(s.suffixes, ", "))
+  -- suffixes: the search's own (checked) first, then the rest A-Z; the order holds while the editor is open
+  local on, list = {}, {}
+  for _, x in ipairs(s.suffixes) do
+    if not on[x] then on[x], list[#list + 1] = true, x end
+  end
+  table.sort(list)
+  for _, x in ipairs(QF.suffixes()) do
+    if not on[x] then list[#list + 1] = x end
+  end
+  editor.sfx = { list = list, on = on, offset = 0 }
+  fillSuffixes()
   for _, c in ipairs(CHECKS) do chk[c[1]]:SetChecked(false) end
   for _, q in ipairs(s.qualities) do if chk["q" .. q] then chk["q" .. q]:SetChecked(true) end end
   for _, c in ipairs(s.classes) do
@@ -328,7 +410,7 @@ local function saveEditor()
   local n = {}
   for _, f in ipairs(FIELDS) do
     local key = f[1]
-    if key ~= "name" and key ~= "text" and key ~= "suffixes" then
+    if key ~= "name" and key ~= "text" then
       local txt = trim(inp[key]:GetText())
       n[key] = txt == "" and 0 or tonumber(txt)
       if not n[key] or n[key] < 0 then return fail("Not a valid number: " .. f[2]) end
@@ -338,10 +420,8 @@ local function saveEditor()
     minLevel = math.floor(n.minLevel), maxLevel = math.floor(n.maxLevel),
     ilvlMin = math.floor(n.ilvlMin), ilvlMax = math.floor(n.ilvlMax),
     maxPct = n.maxPct / 100, minProfit = math.floor(n.minProfit * 10000 + 0.5) }
-  for sfx in inp.suffixes:GetText():gmatch("[^,]+") do
-    sfx = trim(sfx)
-    if sfx ~= "" then s.suffixes[#s.suffixes + 1] = sfx end
-  end
+  for x in pairs(editor.sfx.on) do s.suffixes[#s.suffixes + 1] = x end
+  table.sort(s.suffixes)
   for _, q in ipairs(QUALITIES) do
     if chk["q" .. q]:GetChecked() then s.qualities[#s.qualities + 1] = q end
   end
@@ -380,11 +460,11 @@ local function section(title, note, y, h)
 end
 
 local function createEditor()
-  editor = dialog(440, 480, "HIGH")
+  editor = dialog(440, 512, "HIGH")
   editor.title = label(editor, "")
   editor.title:SetPoint("TOP", 0, -5)
   section("Auction House filters", "sent with the search", -74, 152)
-  section("QuickFlips filters", "checked on each result", -234, 146)
+  section("QuickFlips filters", "checked on each result", -234, 192)
   editor.inputs, editor.checks = {}, {}
   for i, f in ipairs(FIELDS) do
     local eb = CreateFrame("EditBox", nil, editor, "InputBoxTemplate")
@@ -406,6 +486,38 @@ local function createEditor()
     label(cb, c[2], "GameFontHighlightSmall"):SetPoint("LEFT", cb, "RIGHT", 2, 0)
     editor.checks[c[1]] = cb
   end
+  -- Suffixes: "N checked" and Clear, then a grid of checkboxes the mouse wheel scrolls a row at a time
+  local clear = button(editor, "Clear", 50, function()
+    editor.sfx.on = {}
+    fillSuffixes()
+  end, 18)
+  clear:SetPoint("TOPRIGHT", -18, -313)
+  editor.sfxCount = label(body, "", "GameFontHighlightSmall")
+  editor.sfxCount:SetPoint("RIGHT", clear, "LEFT", -6, 0)
+  local grid = CreateFrame("Frame", nil, editor)
+  grid:SetPoint("TOPLEFT", 16, -332)
+  grid:SetSize(SFX_COLS * SFX_W, SFX_ROWS * SFX_H)
+  grid:EnableMouseWheel(true)
+  grid:SetScript("OnMouseWheel", function(_, delta)
+    editor.sfx.offset = editor.sfx.offset - delta
+    fillSuffixes()
+  end)
+  editor.boxes = {}
+  for i = 1, SFX_COLS * SFX_ROWS do
+    local cb = CreateFrame("CheckButton", nil, grid, "UICheckButtonTemplate")
+    cb:SetSize(SFX_H, SFX_H)
+    cb:SetPoint("TOPLEFT", (i - 1) % SFX_COLS * SFX_W, -math.floor((i - 1) / SFX_COLS) * SFX_H)
+    cb.label = line(cb, "GameFontHighlightSmall", SFX_W - SFX_H - 6) -- long suffixes end in "..."
+    cb.label:SetPoint("LEFT", cb, "RIGHT", 2, 0)
+    cb:SetHitRectInsets(0, -(SFX_W - SFX_H - 6), 0, 0) -- the label toggles the box too
+    cb:SetScript("OnClick", function(self)
+      editor.sfx.on[self.sfx] = self:GetChecked() or nil
+      fillSuffixes()
+    end)
+    editor.boxes[i] = cb
+  end
+  editor.sfxNone = label(grid, "No suffixes seen yet. Run a Scan, or a search that finds suffix items.", "GameFontDisableSmall")
+  editor.sfxNone:SetPoint("TOPLEFT", 6, -5)
   editor.err = label(editor, "", "GameFontRedSmall")
   editor.err:SetPoint("BOTTOMLEFT", 16, 42)
   delBtn = button(editor, "Delete", 90, function()
@@ -605,4 +717,4 @@ end)
 
 -- shared with LedgerUI.lua, which fills the Ledger tab
 QF.ui = { label = label, line = line, button = button, pick = pick, inset = inset, setItem = setItem,
-  makeTable = makeTable, money = cash, signed = signed, plural = plural, MONEY = MONEY, GREY = GREY, RED = RED }
+  makeTable = makeTable, money = cash, exact = money, signed = signed, plural = plural, MONEY = MONEY, GREY = GREY, RED = RED }

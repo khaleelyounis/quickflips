@@ -42,7 +42,7 @@ end
 -- One replicate row into s.agg and s.cur. Rows without item data go to the retry list (main pass)
 -- or are dropped and counted (retry pass).
 local function readRow(s, i, isRetry)
-  local _, _, count, quality, _, _, _, _, _, buyout, _, _, _, owner, _, _, itemID, hasAllInfo =
+  local name, _, count, quality, _, _, _, _, _, buyout, _, _, _, owner, _, _, itemID, hasAllInfo =
     C_AuctionHouse.GetReplicateItemInfo(i)
   if buyout == 0 or count == 0 then return end
   local cls = select(6, C_Item.GetItemInfoInstant(itemID))
@@ -61,6 +61,12 @@ local function readRow(s, i, isRetry)
     return
   end
   if quality < 2 then return end
+  local base = s.base[itemID] -- the item's own name, once per item per scan: the rest of the row's name is its suffix
+  if base == nil then
+    base = C_Item.GetItemInfo(itemID) or false
+    s.base[itemID] = base
+  end
+  if base and name ~= base then QF.learnSuffix(name, base) end
   local key = QF.keyFromLink(C_AuctionHouse.GetReplicateItemLink(i))
   if not key then return unread(s, itemID, cls) end
   local unit = math.floor(buyout / count)
@@ -75,10 +81,10 @@ local function readRow(s, i, isRetry)
     s.cur[key] = fps
     s.items = s.items + 1
   end
-  local base = Core.fingerprint(key, owner or "", buyout, count)
-  local nth = (s.seen[base] or 0) + 1
-  s.seen[base] = nth
-  fps[base .. "#" .. nth] = { key = key, seller = owner or "", buyout = unit, bucket = C_AuctionHouse.GetReplicateItemTimeLeft(i) }
+  local fp = Core.fingerprint(key, owner or "", buyout, count)
+  local nth = (s.seen[fp] or 0) + 1
+  s.seen[fp] = nth
+  fps[fp .. "#" .. nth] = { key = key, seller = owner or "", buyout = unit, bucket = C_AuctionHouse.GetReplicateItemTimeLeft(i) }
 end
 
 local function beginCommit(s)
@@ -202,7 +208,7 @@ function QF.startScan()
   end
   db.lastScan = QF.now()
   local s = { t = db.lastScan, house = QF.house(), today = QF.today(), keepDays = db.opt.keepDays, phase = "wait",
-    agg = {}, keys = {}, cur = {}, seen = {}, retry = {}, asked = {}, unread = {}, listings = 0, items = 0, skipped = 0 }
+    agg = {}, keys = {}, cur = {}, seen = {}, retry = {}, asked = {}, unread = {}, base = {}, listings = 0, items = 0, skipped = 0 }
   s.h, s.sold = db.h[s.house], db.sold[s.house]
   scan = s
   frame:RegisterEvent("REPLICATE_ITEM_LIST_UPDATE")

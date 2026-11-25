@@ -20,6 +20,7 @@ local function defaults()
     searches = {},
     mailSeen = {}, -- subject|money -> {expiresAt, ...} (Ledger.newMail)
     mailRaw = {},
+    suffixSeen = {}, -- "of the Bear" -> QF.today() it was last seen (QF.learnSuffix)
   }
 end
 
@@ -72,6 +73,27 @@ function QF.fixNames()
   for _, r in ipairs(QF.db.log) do
     if r.link and (r.name == nil or r.name == "") then r.name = QF.itemName(r.link) or r.name end
   end
+end
+
+-- Suffixes seen in data that already arrives (browse rows, scan rows, log links), for the editor's
+-- checkboxes. db.suffixSeen is written only when a suffix is new or first seen today.
+function QF.learnSuffix(name, base, isVariant)
+  local sfx = name and Core.suffixOf(name, base, isVariant)
+  if not sfx then return end
+  local seen, today = QF.db.suffixSeen, QF.today()
+  if seen[sfx] ~= today then seen[sfx] = today end
+end
+
+-- Every suffix seen, plus every saved search's own, A-Z.
+function QF.suffixes()
+  local set, out = {}, {}
+  for sfx in pairs(QF.db.suffixSeen) do set[sfx] = true end
+  for _, s in ipairs(QF.db.searches) do
+    for _, sfx in ipairs(s.suffixes) do set[sfx] = true end
+  end
+  for sfx in pairs(set) do out[#out + 1] = sfx end
+  table.sort(out)
+  return out
 end
 
 -- Per-key caches so the tooltip never walks the log; posts from Blizzard's UI waiting for their link.
@@ -187,7 +209,15 @@ function ev.ADDON_LOADED(name)
     Core.prune(db.h.G, QF.today(), db.opt.keepDays)
     db.pruned = QF.today()
   end
-  for _, r in ipairs(db.log) do remember(r) end
+  local bases = {} -- one GetItemInfo per item
+  for _, r in ipairs(db.log) do
+    remember(r)
+    local id = r.link and tonumber(r.link:match("item:(%d+)")) -- suffixes from the log, as scan rows learn them
+    if id then
+      if bases[id] == nil then bases[id] = C_Item.GetItemInfo(id) or false end
+      if bases[id] then QF.learnSuffix(nameOf(r.link), bases[id]) end
+    end
+  end
   for id, list in pairs(db.mailSeen) do
     if type(list) == "table" then
       for k = #list, 1, -1 do

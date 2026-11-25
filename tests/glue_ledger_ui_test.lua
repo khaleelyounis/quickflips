@@ -83,6 +83,7 @@ function M.SetAlpha(f, a) f.__alpha = a end
 function M.SetTexture(f, t) f.__tex = t end
 function M.SetVertexColor(f, ...) f.__vc = { ... } end
 function M.SetMotionScriptsWhileDisabled(f, v) f.__motion = v end
+function M.SetHeight(f, h) f.__h = h end
 
 local Obj, newObj = {}
 function M.GetFontString(f) f.__fs = f.__fs or newObj("FontString", nil, f); return f.__fs end
@@ -143,6 +144,7 @@ local GLOBAL_FN = {
   GetMoneyString = function(c) assert(c >= 0, "GetMoneyString got a negative"); return c .. "c" end,
   GetBindingKey = function() end,
   print = function() end,
+  date = function(fmt, t) assert(fmt == "%b %d %H:%M", "date format " .. fmt); return "<" .. t .. ">" end, -- WoW's global date
 }
 for k, fn in pairs(GLOBAL_FN) do G[k] = rec(k, fn) end
 
@@ -181,6 +183,7 @@ QF.cut = function() return 0.05 end
 QF.scanState = function() return { running = false, nextIn = 0 } end
 QF.keyFromLink = function(link) return ns.Core.keyFromLink(link) end
 QF.fixNames = function() end
+QF.market = rec("QF.market", function(key) if S.market and S.market[key] then return S.market[key], "M", 3 end end)
 
 load("Mail.lua")
 QF.ledger = rec("QF.ledger", QF.ledger)
@@ -193,7 +196,8 @@ local function setAH(open)
   for _, fn in ipairs(ahCallbacks) do fn(open) end
 end
 local function link(id, name, q) return "|cnIQ" .. q .. ":|Hitem:" .. id .. "::::::::20:::::|h[" .. name .. "]|h|r" end
-local LINK_A, LINK_B_OLD, LINK_B = link(100, "A", 3), link(200, "B", 2), link(201, "B", 4)
+local LINK_A, LINK_B_OLD, LINK_B, LINK_E = link(100, "A", 3), link(200, "B", 2), link(201, "B", 4), link(300, "E", 2)
+S.market = { ["300"] = 1000 } -- E has a market value, D (no link) and G (no link) none
 S.cached[201] = 4 -- B's newest link is cached; A's is not, so its colour comes from the link
 local function ev(t, e, name, extra)
   local r = { t = t, e = e, name = name }
@@ -209,7 +213,7 @@ db.log = {
   ev(NOW - 9 * D, "buy", "B", { amt = 2000, link = LINK_B_OLD }), -- bought before the 7-day cut, sold after it
   ev(NOW - 8 * D, "buy", "D", { amt = 3000 }),                   -- held 8 d: stale, in bags
   ev(NOW - 5 * D + 60, "post", "B", { dep = 100 }),
-  ev(NOW - 2 * D, "buy", "E", { amt = 500 }),                    -- 3 posts: stale, listed
+  ev(NOW - 2 * D, "buy", "E", { amt = 500, link = LINK_E }),     -- 3 posts: stale, listed
   ev(NOW - 2 * D, "sold", "B", { amt = 1000, link = LINK_B }),   -- -1100, roi -0.52, held 7 d
   ev(NOW - 2 * D + 10, "post", "E", { dep = 20 }),
   ev(NOW - 2 * D + 20, "expired", "E"),
@@ -237,8 +241,22 @@ local function shownRows()
 end
 local function cells(r)
   local t = {}
-  for k = 2, #r.cells do t[#t + 1] = tostring(r.cells[k].__text) end
+  for k = 2, 9 do t[#t + 1] = r.cells[k] and tostring(r.cells[k].__text) end -- cells start at 2, so # is unreliable
   return table.concat(t, " | ")
+end
+-- an accordion row: its shown detail lines, its marker, and its current top offset in the table
+local function details(r)
+  local t = {}
+  for _, l in ipairs(r.lines) do if l.__shown then t[#t + 1] = l.__text end end
+  return table.concat(t, "\n")
+end
+local function topY(r)
+  for i = #r.__points, 1, -1 do if r.__points[i][1] == "TOPLEFT" then return r.__points[i][3] end end
+end
+local function openRows()
+  local t = {}
+  for i, r in ipairs(shownRows()) do if r.mark.__text == "-" then t[#t + 1] = i end end
+  return table.concat(t, ",")
 end
 local function text(prefix)
   local f = find(function(x) return x.__parent and x.__type == "FontString" and type(x.__text) == "string"
@@ -364,7 +382,7 @@ T("range: 7 days hides older flips and picks the 7-day cards; 30 days and All ti
   eq(btn("30 days").__alpha, 0.7, "others dimmed")
   local r = shownRows()
   eq(#r, 2, "two flips sold within 7 days")
-  eq(r[1].name.__text, "|cffffffffC|r  |cff808080farmed|r", "newest first, farmed suffix, white without a link")
+  eq(r[1].name.__text, "|cffffffffC|r", "newest first, no name suffix for farmed, white without a link")
   eq(r[2].name.__text, "|cffa335eeB|r", "B")
   eq(card("Realized profit"), RED .. "-1100c|r", "7-day profit, red with minus")
   eq(card("Win rate"), "0%", "win rate")
@@ -392,22 +410,41 @@ end)
 T("range cut is exactly 7 and 30 days; 100g+ cells and the tied-up line show whole gold", function()
   local saved = db.log
   db.log = {
-    ev(NOW - 31 * D, "buy", "W", { amt = 1502530 }), ev(NOW - 30.1 * D, "sold", "W", { amt = 3005060 }),
+    ev(NOW - 31 * D, "buy", "W", { amt = 1502530 }), ev(NOW - 30.5 * D, "post", "W", { dep = 1203040 }),
+    ev(NOW - 30.4 * D, "expired", "W"), ev(NOW - 30.3 * D, "post", "W", { dep = 0 }), -- relisted: posted twice
+    ev(NOW - 30.1 * D, "sold", "W", { amt = 5005060 }),
     ev(NOW - 31 * D, "buy", "X", { amt = 1 }), ev(NOW - 29.9 * D, "sold", "X", { amt = 2 }),
     ev(NOW - 8 * D, "buy", "Y", { amt = 1 }), ev(NOW - 7.1 * D, "sold", "Y", { amt = 2 }),
     ev(NOW - 8 * D, "buy", "V", { amt = 1 }), ev(NOW - 6.9 * D, "sold", "V", { amt = 2 }),
-    ev(NOW - H, "buy", "U", { amt = 1502530 }),
+    ev(NOW - H, "buy", "U", { amt = 1502530, link = link(400, "U", 2) }),
+    ev(NOW - 0.5 * H, "post", "U", { dep = 1203040 }),
+    ev(NOW - 0.25 * H, "post", "Q", { dep = 30 }), -- posted with no buy: a farmed open lot
   }
+  S.market["400"] = 4004050
   click(btn("Flips"))
   click(btn("7 days"))
   eq(#shownRows(), 1, "6.9 d in, 7.1 d out")
   click(btn("30 days"))
   eq(#shownRows(), 3, "29.9 d in, 30.1 d out")
   click(btn("All time"))
-  eq(cells(shownRows()[4]), "1500000c | 3000000c | " .. GREEN .. "+1500000c|r | 100% | 21.6 h | 0", "100g+ cells show whole gold")
-  eq(text("Gold tied up"), "Gold tied up: 1500000c in 1 open lot", "tied-up line rounds")
+  eq(cells(shownRows()[4]), "1500000c | 5000000c | " .. GREEN .. "+2290000c|r", "100g+ cells show whole gold")
+  click(shownRows()[4])
+  eq(details(shownRows()[4]), "|cffffffffW|r\nBought <" .. (NOW - 31 * D) .. "> for 1502530c\nSold <" .. (NOW - 30.1 * D) .. ">, mail paid 5005060c"
+    .. "\nDeposits 1203040c · ROI 85% · held 21.6 h · posted 2×", "details show exact money and the post count")
+  eq(text("Gold tied up"), "Gold tied up: 2700000c in 2 open lots", "tied-up line rounds")
   click(btn("Holding"))
-  eq(cells(shownRows()[1]), "1500000c | 1.0 h | 0 | in bags", "Holding cost rounds")
+  eq(cells(shownRows()[1]), "2700000c | 1.0 h | listed", "Holding cost rounds")
+  click(shownRows()[1])
+  eq(details(shownRows()[1]), GREEN .. "U|r\nBought <" .. (NOW - H) .. "> for 1502530c · deposits so far 1203040c · posted 1×"
+    .. "\nBreak-even sale price 2847969c\nMarket 4004050c (M) · profit at market " .. GREEN .. "+1098277c|r",
+    "exact: ceil(2705570 / 0.95); floor(4004050 x 0.95) - 2705570")
+  click(shownRows()[2])
+  eq(details(shownRows()[2]), "|cffffffffQ|r\nFarmed: no buy recorded · deposits so far 30c · posted 1×\nBreak-even sale price 32c"
+    .. "\nNo market value yet", "a farmed open lot")
+  click(btn("Items"))
+  click(shownRows()[1])
+  eq(details(shownRows()[1]):match("^[^\n]*\n([^\n]*)"), "1 won, 0 lost · " .. GREEN .. "+2299490c|r per flip", "exact average")
+  S.market["400"] = nil
   db.log = saved
   click(btn("Flips"))
   click(btn("7 days"))
@@ -443,12 +480,12 @@ T("Flips columns: Bought ('-' farmed), Sold, signed Profit, ROI, Held, Posts", f
   for _, f in ipairs(frames) do
     if f.__parent == list() and f.__type == "FontString" and f.__text and f.__text ~= "" then header[#header + 1] = f.__text end
   end
-  eq(table.concat(header, ","), "Item,Bought,Sold,Profit,ROI,Held,Posts", "columns")
+  eq(table.concat(header, ","), "Item,Bought,Sold,Profit", "columns: the key figures only")
   local r = shownRows()
-  eq(cells(r[1]), "- | 500c | " .. GREEN .. "+490c|r | - | 2.0 h | 1", "farmed C: no buy, no ROI")
-  eq(cells(r[2]), "2000c | 1000c | " .. RED .. "-1100c|r | -52% | 7.0 d | 1", "loss B")
-  eq(cells(r[3]), "1000c | 1500c | " .. GREEN .. "+450c|r | 43% | 1.0 h | 1", "A")
-  eq(cells(r[4]), "100c | 300c | " .. GREEN .. "+200c|r | 200% | 24.0 h | 0", "Z")
+  eq(cells(r[1]), GREY .. "farmed|r | 500c | " .. GREEN .. "+490c|r", "farmed C: grey 'farmed' under Bought")
+  eq(cells(r[2]), "2000c | 1000c | " .. RED .. "-1100c|r", "loss B")
+  eq(cells(r[3]), "1000c | 1500c | " .. GREEN .. "+450c|r", "A")
+  eq(cells(r[4]), "100c | 300c | " .. GREEN .. "+200c|r", "Z")
 end)
 
 T("links: names, icons, borders and tooltips from the newest log link; white without one", function()
@@ -456,10 +493,15 @@ T("links: names, icons, borders and tooltips from the newest log link; white wit
   eq(r[2].name.__text, "|cffa335eeB|r", "B coloured by its newest (cached) link")
   eq(r[2].icon.__tex, 2201, "icon from the newest link")
   eq(r[2].border.__vc[1], 0.6, "border tinted")
+  eq(r[2].border.__tex, "Interface\\Common\\WhiteIconFrame", "border texture path")
+  eq(lastCall("Button:SetHighlightTexture").args[1], "Interface\\QuestFrame\\UI-QuestTitleHighlight", "row highlight path")
   eq(r[3].name.__text, "|cff0070ddA|r", "uncached link: the colour code in the link")
   eq(r[3].icon.__tex, 2100, "A icon")
   eq(r[1].icon.__tex, "Interface\\Icons\\INV_Misc_QuestionMark", "no link: a question mark")
   eq(r[1].border.__vc[1], 1, "white border")
+  local right
+  for _, pt in ipairs(r[1].name.__points) do if pt[1] == "RIGHT" then right = pt[2] end end
+  eq(right, r[1].cells[2], "the name ends before the first cell, so a long one ends in '...'")
   eq(QF.ledger().links.B, LINK_B, "QF.ledger().links: newest link per name")
   r[3].__scripts.OnEnter(r[3])
   eq(lastCall("GameTooltip:SetHyperlink").args[1], LINK_A, "tooltip from the link")
@@ -467,7 +509,8 @@ T("links: names, icons, borders and tooltips from the newest log link; white wit
   local n = count("GameTooltip:SetHyperlink")
   r[1].__scripts.OnEnter(r[1])
   eq(count("GameTooltip:SetHyperlink"), n, "no link, no item tooltip")
-  eq(calls[#calls].name, "GameTooltip:Hide", "nothing to show")
+  eq(lastCall("GameTooltip:SetText").args[1], "C", "no link: the full name as the tooltip")
+  eq(calls[#calls].name, "GameTooltip:Show", "shown")
   r[1].__scripts.OnLeave(r[1])
   eq(calls[#calls].name, "GameTooltip:Hide", "hidden on leave")
 end)
@@ -481,9 +524,9 @@ T("Holding: oldest first, cost + deposits, held, posts, listed / in bags with a 
   local r = shownRows()
   eq(#r, 3, "three open lots")
   eq(r[1].name.__text, "|cffffffffD|r", "D oldest")
-  eq(cells(r[1]), "3000c | 8.0 d | 0 | in bags  |cffff8000STALE|r", "stale by age")
-  eq(cells(r[2]), "560c | 2.0 d | 3 | listed  |cffff8000STALE|r", "stale by 3 posts; cost + deposits; 48 h as days")
-  eq(cells(r[3]), "700c | 1.0 h | 0 | in bags", "fresh lot")
+  eq(cells(r[1]), "3000c | 8.0 d | in bags  |cffff8000STALE|r", "stale by age")
+  eq(cells(r[2]), "560c | 2.0 d | listed  |cffff8000STALE|r", "stale by 3 posts; cost + deposits; 48 h as days")
+  eq(cells(r[3]), "700c | 1.0 h | in bags", "fresh lot")
 end)
 
 T("Items: best first; Best and Worst lines, Worst hidden under 2 items", function()
@@ -491,9 +534,9 @@ T("Items: best first; Best and Worst lines, Worst hidden under 2 items", functio
   local r = shownRows()
   eq(#r, 3, "three items, farmed excluded")
   eq(r[1].name.__text, "|cff0070ddA|r", "best")
-  eq(cells(r[1]), "1 | " .. GREEN .. "+450c|r | 1", "A")
+  eq(cells(r[1]), "1 | " .. GREEN .. "+450c|r", "A")
   eq(r[3].name.__text, "|cffa335eeB|r", "worst")
-  eq(cells(r[3]), "1 | " .. RED .. "-1100c|r | 0", "B")
+  eq(cells(r[3]), "1 | " .. RED .. "-1100c|r", "B")
   eq(text("Best:"), "Best: |cff0070ddA|r " .. GREEN .. "+450c|r over 1 flip", "best line")
   eq(text("Worst:"), "Worst: |cffa335eeB|r " .. RED .. "-1100c|r over 1 flip", "worst line")
   local saved = db.log
@@ -502,6 +545,201 @@ T("Items: best first; Best and Worst lines, Worst hidden under 2 items", functio
   click(btn("Items"))
   eq(text("Best:"), "Best: |cffffffffA|r " .. GREEN .. "+4c|r over 2 flips", "plural")
   eq(text("Worst:"), nil, "no Worst line with one item")
+  db.log = saved
+  click(btn("Flips"))
+end)
+
+T("accordion: one line per row with +; a click opens and closes it, one open at a time, rows below shift down", function()
+  click(btn("All time"))
+  click(btn("Flips"))
+  local r = shownRows()
+  eq(#r, 4, "four flips")
+  for _, x in ipairs(r) do
+    eq(x.mark.__text, "+", "closed"); eq(x.__h, 22, "one 22 px line"); eq(details(x), "", "no details")
+  end
+  eq(topY(r[2]), -42, "row 2 under row 1 (20 px header)")
+  local builds = count("QF.ledger")
+  click(r[1])
+  eq(r[1].mark.__text, "-", "open"); eq(r[1].__h, 74, "the name and three detail lines")
+  eq(topY(r[2]), -94, "row 2 shifted down"); eq(topY(r[3]), -116, "row 3 too")
+  eq(count("QF.ledger"), builds, "opening a row rebuilds nothing")
+  click(r[3])
+  eq(openRows(), "3", "opening another closes the first")
+  eq(r[1].__h, 22, "row 1 back to one line"); eq(details(r[1]), "", "its details hidden")
+  eq(topY(r[2]), -42, "row 2 back up")
+  click(r[3])
+  eq(openRows(), "", "a second click closes it")
+end)
+
+T("accordion: Flips details (bought, sold, mail paid, deposits, ROI, held, posts), farmed too", function()
+  local r = shownRows()
+  click(r[3])
+  eq(details(r[3]), "|cff0070ddA|r\nBought <" .. (NOW - 10 * D) .. "> for 1000c\nSold <" .. (NOW - 10 * D + H) .. ">, mail paid 1500c"
+    .. "\nDeposits 50c · ROI 43% · held 1.0 h · posted 1×", "A")
+  click(r[1])
+  eq(details(r[1]), "|cffffffffC|r\nFarmed: no buy recorded\nSold <" .. (NOW - D + 2 * H) .. ">, mail paid 500c"
+    .. "\nDeposits 10c · ROI - · held 2.0 h · posted 1×", "farmed C")
+  eq(cells(r[1]), GREY .. "farmed|r | 500c | " .. GREEN .. "+490c|r", "the main line keeps its figures")
+  click(r[1])
+end)
+
+T("accordion: Holding details: deposits, break-even, market and profit at market, or no market", function()
+  click(btn("Holding"))
+  local r = shownRows()
+  click(r[2])
+  eq(details(r[2]), GREEN .. "E|r\nBought <" .. (NOW - 2 * D) .. "> for 500c · deposits so far 60c · posted 3×\nBreak-even sale price 590c"
+    .. "\nMarket 1000c (M) · profit at market " .. GREEN .. "+390c|r", "E: ceil(560 / 0.95); 1000 x 0.95 - 560")
+  eq(lastCall("QF.market").args[1], "300", "by the row's link key")
+  QF.cut = function() return 0.15 end -- the goblin AH
+  click(r[2]); click(r[2])
+  eq(details(r[2]):match("\n(Break.*)"), "Break-even sale price 659c\nMarket 1000c (M) · profit at market " .. GREEN .. "+290c|r",
+    "QF.cut(): ceil(560 / 0.85); 1000 x 0.85 - 560")
+  QF.cut = function() return 0.05 end
+  S.market["300"] = 500
+  click(r[2]); click(r[2])
+  eq(details(r[2]):match("[^\n]*$"), "Market 500c (M) · profit at market " .. RED .. "-85c|r", "a loss at market")
+  S.market["300"] = nil
+  click(r[2]); click(r[2])
+  eq(details(r[2]):match("[^\n]*$"), "No market value yet", "linked, no value")
+  S.market["300"] = 1000
+  click(r[1])
+  eq(details(r[1]), "|cffffffffD|r\nBought <" .. (NOW - 8 * D) .. "> for 3000c · deposits so far 0c · posted 0×\nBreak-even sale price 3158c"
+    .. "\nNo market value yet", "D: no link")
+  click(r[1])
+end)
+
+T("accordion: Items details: won and lost, average per flip, median ROI and hold, last sold", function()
+  click(btn("Items"))
+  local r = shownRows()
+  click(r[1])
+  eq(details(r[1]), "|cff0070ddA|r\n1 won, 0 lost · " .. GREEN .. "+450c|r per flip\nMedian ROI 43% · median hold 1.0 h · last sold <"
+    .. (NOW - 10 * D + H) .. ">", "A")
+  eq(r[1].__h, 62, "the name and two detail lines")
+  click(r[3])
+  eq(details(r[3]), "|cffa335eeB|r\n0 won, 1 lost · " .. RED .. "-1100c|r per flip\nMedian ROI -52% · median hold 7.0 d · last sold <"
+    .. (NOW - 2 * D) .. ">", "B")
+  local saved = db.log
+  db.log = { ev(NOW - 9 * H, "buy", "A", { amt = 1 }), ev(NOW - 8 * H, "sold", "A", { amt = 3 }),
+    ev(NOW - 7 * H, "buy", "A", { amt = 1 }), ev(NOW - 3 * H, "sold", "A", { amt = 4 }),
+    ev(NOW - 2 * H, "buy", "A", { amt = 1 }), ev(NOW - H, "sold", "A", { amt = 1 }) }
+  click(btn("Items"))
+  click(shownRows()[1])
+  eq(details(shownRows()[1]), "|cffffffffA|r\n2 won, 1 lost · " .. GREEN .. "+2c|r per flip\nMedian ROI 200% · median hold 1.0 h · last sold <"
+    .. (NOW - H) .. ">", "3 flips: average 5 / 3 rounds to 2, medians of ROI (2, 3, 0) and hold (1, 4, 1 h)")
+  db.log = saved
+  click(btn("Flips"))
+end)
+
+T("accordion: a range or view change closes the open row; a refresh keeps it open by its record", function()
+  local r = shownRows()
+  click(r[2])
+  eq(r[2].item.name, "B", "B open")
+  local saved = #db.log
+  db.log[saved + 1] = ev(NOW - 60, "buy", "N", { amt = 5 })
+  db.log[saved + 2] = ev(NOW - 30, "sold", "N", { amt = 9 })
+  for _, fn in ipairs(QF.onLog) do fn(db.log[#db.log]) end -- new mail: every record is rebuilt
+  eq(shownRows()[1].item.name, "N", "the new sale on top")
+  eq(openRows(), "3", "B is still open, one row lower")
+  db.log[saved + 1], db.log[saved + 2] = nil, nil
+  click(btn("30 days"))
+  eq(openRows(), "", "a range change closes it")
+  click(shownRows()[1])
+  click(btn("Holding"))
+  click(btn("Flips"))
+  eq(openRows(), "", "a view change closes it")
+  click(btn("All time"))
+end)
+
+T("accordion: repeat flips and lots of one item open one at a time and stay open by their own record", function()
+  local saved = db.log
+  db.log = {
+    ev(NOW - 9 * H, "buy", "R", { amt = 100 }), ev(NOW - 8 * H, "sold", "R", { amt = 300 }),
+    ev(NOW - 7 * H, "buy", "R", { amt = 100 }), ev(NOW - 6 * H, "sold", "R", { amt = 300 }),
+    ev(NOW - 5 * H, "buy", "R", { amt = 100 }), ev(NOW - 5 * H, "buy", "R", { amt = 100 }), -- two lots in one second
+    ev(NOW - 4 * H, "buy", "R", { amt = 100 }),
+  }
+  local function mail(t, amt)
+    db.log[#db.log + 1] = ev(t, "sold", "R", { amt = amt }) -- sells the oldest R lot
+    for _, fn in ipairs(QF.onLog) do fn(db.log[#db.log]) end
+  end
+  click(btn("Holding"))
+  eq(#shownRows(), 3, "three R lots")
+  click(shownRows()[1])
+  eq(openRows(), "1", "one of two lots bought in the same second opens, not both")
+  click(shownRows()[3])
+  eq(openRows(), "3", "another R lot closes it")
+  mail(NOW - 2 * H, 400)
+  eq(#shownRows(), 2, "the oldest lot sold")
+  eq(openRows(), "2", "the open lot stays open, one row higher")
+  click(btn("Flips"))
+  eq(#shownRows(), 3, "three R flips")
+  click(shownRows()[1]) -- the flip of one of the two lots bought in the same second
+  eq(openRows(), "1", "one R flip opens, not all")
+  mail(NOW - H, 500) -- its twin sells: same name and buy time, a new row on top
+  eq(openRows(), "2", "the twin's sale on top: the same flip stays open, one row lower")
+  db.log = saved
+  click(btn("Flips"))
+end)
+
+T("accordion: an open item or lot stays open when its own figures change", function()
+  local saved = #db.log
+  local function add(...)
+    db.log[#db.log + 1] = ev(...)
+    for _, fn in ipairs(QF.onLog) do fn(db.log[#db.log]) end
+  end
+  local function openName()
+    for _, x in ipairs(shownRows()) do if x.mark.__text == "-" then return x.item.name end end
+  end
+  click(btn("All time"))
+  click(btn("Items"))
+  for _, x in ipairs(shownRows()) do if x.item.name == "A" then click(x) end end
+  add(NOW - 60, "buy", "N", { amt = 5 }); add(NOW - 50, "sold", "N", { amt = 9 })
+  eq(openName(), "A", "a sale of another item: A stays open")
+  add(NOW - 40, "buy", "A", { amt = 10 }); add(NOW - 30, "sold", "A", { amt = 900 })
+  eq(openName(), "A", "a new sale of A itself (flips and profit change): still open")
+  click(btn("Holding"))
+  for _, x in ipairs(shownRows()) do if x.item.name == "D" then click(x) end end
+  add(NOW - 20, "post", "D", { dep = 7 })
+  eq(openName(), "D", "D posted (deposits and post count change): still open")
+  add(NOW - 10, "expired", "D")
+  eq(openName(), "D", "D expired: still open")
+  for i = #db.log, saved + 1, -1 do db.log[i] = nil end
+  click(btn("Flips"))
+end)
+
+T("accordion: rows that no longer fit are hidden, the wheel reaches them, an opened bottom row scrolls into view", function()
+  local saved = db.log
+  db.log = {}
+  for i = 1, 12 do
+    local name = ("F%02d"):format(i)
+    db.log[#db.log + 1] = ev(NOW - 100 * H + i * H, "buy", name, { amt = 100 })
+    db.log[#db.log + 1] = ev(NOW - 50 * H + i * H, "sold", name, { amt = 200 })
+  end
+  click(btn("Flips"))
+  local tbl = list()
+  eq(#shownRows(), 11, "11 one-line rows fill the table")
+  click(tbl.rows[1])
+  eq(#shownRows(), 8, "F12 open (74 px): three rows no longer fit")
+  eq(tbl.rows[9].__shown, false, "hidden")
+  for _ = 1, 10 do tbl.__scripts.OnMouseWheel(tbl, -1) end
+  local r = shownRows()
+  eq(#r, 11, "scrolled one row: F12 (open) above, all rows to F01 fit")
+  eq(r[11].item.name, "F01", "the wheel reaches the last row")
+  click(r[11])
+  r = shownRows()
+  eq(r[#r].item.name, "F01", "the opened bottom row scrolled into view")
+  eq(r[#r].mark.__text, "-", "and is open"); eq(#r, 8, "with the rows above it")
+  for _ = 1, 10 do tbl.__scripts.OnMouseWheel(tbl, 1) end
+  eq(shownRows()[1].item.name, "F12", "back to the top"); eq(#shownRows(), 11, "the open F01 is below the fold")
+  click(btn("Flips"))
+  click(tbl.rows[8])
+  eq(#shownRows(), 8, "F05 open as row 8: 7 x 22 + 74 fits")
+  db.log[#db.log + 1] = ev(NOW - 60, "buy", "N", { amt = 5 })
+  db.log[#db.log + 1] = ev(NOW - 30, "sold", "N", { amt = 9 })
+  for _, fn in ipairs(QF.onLog) do fn(db.log[#db.log]) end -- new mail pushes the open F05 to row 9, where it no longer fits
+  eq(tbl.rows[9].__shown, false, "the open F05 is hidden")
+  eq(tbl.rows[10].__shown, false, "and the one-line row after it stays hidden, not drawn in its place")
+  eq(#shownRows(), 8, "rows 1-8 only")
   db.log = saved
   click(btn("Flips"))
 end)
@@ -544,6 +782,17 @@ T("refreshes create no frames, font strings or textures", function()
   click(btn("7 days"))
   eq(count("QF.ledger"), builds + 5, "five refreshes")
   eq(created(), n, "nothing created")
+  click(btn("All time"))
+  for _, v in ipairs({ "Flips", "Holding", "Items" }) do -- open, switch, close, scroll and refresh with a row open
+    click(btn(v))
+    local t = list()
+    click(t.rows[1]); click(t.rows[2]); click(t.rows[2]); click(t.rows[1])
+    t.__scripts.OnMouseWheel(t, -1); t.__scripts.OnMouseWheel(t, 1)
+    for _, fn in ipairs(QF.onLog) do fn(db.log[#db.log]) end
+  end
+  click(btn("Flips"))
+  click(btn("7 days"))
+  eq(created(), n, "nothing created by opening, closing or scrolling rows")
 end)
 
 T("onLog refreshes only while the Ledger tab is visible", function()

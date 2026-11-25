@@ -604,6 +604,9 @@ G = {
       return it and it[2]
     end,
     GetItemIconByID = function(x) return idOf(x) and 134000 + idOf(x) end,
+    GetItemSubClassInfo = function(class, sub) -- the client's armor subclass names (the longest is the real test)
+      return class == 4 and ({ [0] = "Miscellaneous", "Cloth", "Leather", "Mail", "Plate", [6] = "Shields" })[sub]
+    end,
   }),
   C_AuctionHouse = stubbed("C_AuctionHouse", {
     IsThrottledMessageSystemReady = function() return true end,
@@ -618,6 +621,10 @@ G = {
     AuctionHouseSortOrder = { Price = 0, Name = 1, Level = 2, Bid = 3, Buyout = 4 },
     ItemClass = { Consumable = 0, Container = 1, Weapon = 2, Gem = 3, Armor = 4, Reagent = 5, Projectile = 6, Tradegoods = 7,
       ItemEnhancement = 8, Recipe = 9, Quiver = 11, Questitem = 12, Key = 13, Miscellaneous = 15, Glyph = 16, Battlepet = 17 },
+    ItemArmorSubclass = { Generic = 0, Cloth = 1, Leather = 2, Mail = 3, Plate = 4, Shield = 6 },
+    InventoryType = { IndexHeadType = 1, IndexNeckType = 2, IndexShoulderType = 3, IndexChestType = 5, IndexWaistType = 6,
+      IndexLegsType = 7, IndexFeetType = 8, IndexWristType = 9, IndexHandType = 10, IndexFingerType = 11, IndexTrinketType = 12,
+      IndexCloakType = 16, IndexRobeType = 20, IndexHoldableType = 23 },
   }, { __index = function(_, k) note("Enum." .. k .. " is a stand-in table in the mock") return setmetatable({}, proxyMT) end }),
 }
 G._G = G
@@ -657,7 +664,8 @@ local function search(name, t)
 end
 local SEARCHES = {
   search("Cheap BoE belts", { classes = { 4 } }),
-  search("Mail legs < 60%", { minLevel = 20, maxLevel = 40, ilvlMin = 25, ilvlMax = 40, minProfit = 20000, classes = { 4 },
+  search("Mail legs < 60%", { minLevel = 20, maxLevel = 40, ilvlMin = 25, ilvlMax = 40, minProfit = 20000,
+    classes = { 4, { class = 4, sub = 3 }, { class = 4, sub = 4 }, { class = 4, inv = 7 }, { class = 4, inv = 5 } }, -- Mail, Plate; Legs, Chest
     suffixes = { "of the Monkey", "of the Eagle", "of the Bear", "of the Champion" } }), -- 4 checked in the editor
   search("BoE trinkets", { qualities = { 2, 3, 4 } }),
   search("Epic weapons", { qualities = { 4 }, classes = { 2 } }),

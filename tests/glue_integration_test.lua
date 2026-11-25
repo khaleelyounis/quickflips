@@ -169,6 +169,10 @@ local G = {
 }
 G.Enum = {
   ItemClass = { Consumable = 0, Weapon = 2, Armor = 4, Tradegoods = 7, Recipe = 9, Miscellaneous = 15, Battlepet = 17 },
+  ItemArmorSubclass = { Generic = 0, Cloth = 1, Leather = 2, Mail = 3, Plate = 4, Shield = 6 },
+  InventoryType = { IndexHeadType = 1, IndexNeckType = 2, IndexShoulderType = 3, IndexChestType = 5, IndexWaistType = 6,
+    IndexLegsType = 7, IndexFeetType = 8, IndexWristType = 9, IndexHandType = 10, IndexFingerType = 11, IndexTrinketType = 12,
+    IndexCloakType = 16, IndexRobeType = 20, IndexHoldableType = 23 },
   TooltipDataType = { Item = 0 },
   AuctionHouseFilter = { UncollectedOnly = 1, PoorQuality = 6, CommonQuality = 7, UncommonQuality = 8, RareQuality = 9, EpicQuality = 10 },
   AuctionHouseSortOrder = { Price = 0, Name = 1, Level = 2, Bid = 3, Buyout = 4 },
@@ -229,6 +233,7 @@ local API = {
     GetItemInfo = itemInfo,
     GetItemQualityByID = function() return 2 end,
     GetItemIconByID = function(x) return 5000 end,
+    GetItemSubClassInfo = function() end, -- the editor falls back to its English labels
   },
   C_Map = { GetBestMapForUnit = function() return W.map end },
   C_TransmogCollection = { PlayerHasTransmogByItemInfo = function() return W.hasTransmog end },

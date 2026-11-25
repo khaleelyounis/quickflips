@@ -18,6 +18,11 @@
 | 9 | Ledger tab | Open a **Holding** row | it shows the buy date and price, deposits so far, the **break-even sale price**, and the market value with the profit at market (or "No market value yet") |
 | 10 | Ledger tab | Open an **Items** row | it shows won and lost counts, the average per flip, the median ROI, the median hold and when it last sold |
 | 11 | Ledger tab | With a row open, switch to 30 days, or to another view | the open row closes |
+| 12 | editor | Look at the **Armor type** and **Slot** rows, then untick **Armor** | no label touches the next box or the right edge. Without Armor the boxes and both row labels are grey |
+| 13 | Snipe tab | Edit a search: tick **Armor**, **Plate** and **Legs**, **Save**, press **Next** | only plate legs show |
+| 14 | Snipe tab | Untick **Plate** so only **Legs** is ticked, **Save**, press **Next** | only legs show, of any armor type |
+
+Note for 13-14: Blizzard files cloaks under Cloth, and rings, necks, trinkets and off-hands under the last armor type box (the game calls it "Miscellaneous"). Shields have no slot box. So Plate + Back, Mail + Finger or Shield + any slot finds nothing; tick the slot alone instead.
 
 ## When you're done
 1. **`/reload`**.

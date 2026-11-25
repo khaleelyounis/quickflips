@@ -17,7 +17,7 @@ end
 local calls = {}
 local function rec(name, fn)
   return function(...)
-    calls[#calls + 1] = { name = name, args = { ... } }
+    calls[#calls + 1] = { name = name, args = { ... }, n = select("#", ...) }
     if fn then return fn(...) end
   end
 end
@@ -59,6 +59,7 @@ function M.LockHighlight(f) f.__locked = true end
 function M.SetFrameStrata(f, s) f.__strata = s end
 function M.UnlockHighlight(f) f.__locked = false end
 function M.SetTexture(f, t) f.__tex = t end
+function M.SetFontObject(f, font) f.__font = font end
 function M.SetVertexColor(f, ...) f.__vc = { ... } end
 function M.IsOwned(f, owner) return S.tipOwner == owner end
 
@@ -100,6 +101,10 @@ G.Enum = {
   AuctionHouseFilter = { UncollectedOnly = 1, PoorQuality = 6, CommonQuality = 7, UncommonQuality = 8, RareQuality = 9, EpicQuality = 10 },
   AuctionHouseSortOrder = { Price = 0, Buyout = 4 },
   ItemClass = { Weapon = 2, Armor = 4, Recipe = 9, Miscellaneous = 15 },
+  ItemArmorSubclass = { Generic = 0, Cloth = 1, Leather = 2, Mail = 3, Plate = 4, Shield = 6 }, -- forever's values
+  InventoryType = { IndexHeadType = 1, IndexNeckType = 2, IndexShoulderType = 3, IndexChestType = 5, IndexWaistType = 6,
+    IndexLegsType = 7, IndexFeetType = 8, IndexWristType = 9, IndexHandType = 10, IndexFingerType = 11, IndexTrinketType = 12,
+    IndexCloakType = 16, IndexRobeType = 20, IndexHoldableType = 23 },
 }
 G.SOUNDKIT = { RAID_WARNING = 8959 }
 G.ITEM_QUALITY_COLORS = { [2] = { hex = "|cff1eff00", r = 0.1, g = 1, b = 0 }, [3] = { hex = "|cff0070dd", r = 0, g = 0.4, b = 0.9 },
@@ -126,6 +131,9 @@ local API = {
     end,
     GetItemQualityByID = function() return 2 end,
     GetItemIconByID = function(id) return 1000 + id end,
+    GetItemSubClassInfo = function(class, sub) return class == 4 and ({ [0] = "Miscellaneous", [1] = "", [6] = "Shields" })[sub] end,
+    GetItemInfoInstant = function(id) local it = S.items[id]; if it then return id, "", "", "", 0, it.class or 4, 0 end end,
+    GetItemInventoryTypeByID = function(id) return S.items[id] and S.items[id].inv end,
   },
   C_TransmogCollection = { PlayerHasTransmogByItemInfo = function() return S.hasTransmog end },
   C_Timer = {
@@ -261,6 +269,7 @@ T("Next: one SendBrowseQuery per press, none when closed, busy or empty; rotatio
   end
   eq(table.concat(order), "ACA", "rotation skips rotate=false and wraps")
   local q = lastCall("C_AuctionHouse.SendBrowseQuery").args[1]
+  eq(lastCall("C_AuctionHouse.SendBrowseQuery").n, 1, "the query alone, not searchQuery's slot check too")
   eq(q.searchString, "", "searchString")
   eq(q.sorts[1].sortOrder, 0, "sort by Price")
   eq(q.sorts[1].reverseSort, false, "ascending")
@@ -648,6 +657,236 @@ T("Tab / Shift-Tab move through the editor inputs and wrap", function()
   eq(tab(inp.ilvlMax), inp.name, "last wraps to first")
   eq(tab(inp.text, true), inp.name, "shift: search text -> name")
   eq(tab(inp.name, true), inp.ilvlMax, "shift: first wraps to last")
+  local order, back, at = { "name", "text", "minLevel", "maxLevel", "maxPct", "minProfit", "ilvlMin", "ilvlMax" }, {}, inp.name
+  for i, k in ipairs(order) do
+    eq(at, inp[k], "Tab step " .. i)
+    at = tab(at)
+  end
+  eq(at, inp.name, "the full cycle wraps")
+  for i = #order, 1, -1 do back[#back + 1] = order[i] end
+  for i, k in ipairs(back) do at = tab(at, true); eq(at, inp[k], "Shift-Tab step " .. i) end
+  for i = 2, #order do -- the Tab order is the reading order: top to bottom, left to right
+    local a, b = inp[order[i - 1]].__points[1], inp[order[i]].__points[1]
+    assert(b[3] < a[3] or (b[3] == a[3] and b[2] > a[2]), order[i] .. " reads after " .. order[i - 1])
+  end
+end)
+
+-- armor types and slots: the query's class filters as "class:sub:inv", and an armor entry
+local function classFilters(classes)
+  local q, check = QF.searchQuery(search { classes = classes })
+  local t = {}
+  for i, f in ipairs(q.itemClassFilters) do t[i] = f.classID .. ":" .. tostring(f.subClassID) .. ":" .. tostring(f.inventoryType) end
+  return table.concat(t, " "), check
+end
+local function AR(sub, inv) return { class = 4, sub = sub, inv = inv } end
+local function keys(set)
+  local t = {}
+  for k in pairs(set or {}) do t[#t + 1] = k end
+  table.sort(t)
+  return table.concat(t, ",")
+end
+
+T("searchQuery: Armor alone is plain; types replace it; without Armor types and slots are ignored; Weapon as before", function()
+  eq(classFilters({ 4 }), "4:nil:nil", "plain Armor")
+  eq(select(2, classFilters({ 4 })), nil, "no client check")
+  eq(classFilters({ 4, AR(3), AR(4) }), "4:3:nil 4:4:nil", "two types: two subclass entries, no plain Armor")
+  eq(classFilters({ 2, AR(3), AR(nil, 7) }), "2:nil:nil", "types and slots ignored while Armor is unchecked")
+  eq(classFilters({ AR(3), AR(nil, 7) }), "", "nothing without Armor")
+  eq(classFilters({ 4, 2, AR(3) }), "4:3:nil 2:nil:nil", "mixed with Weapon, in place")
+  eq(classFilters({ 2, 4, AR(3) }), "2:nil:nil 4:3:nil", "Armor second stays second")
+  eq(classFilters({ 4, 2 }), "4:nil:nil 2:nil:nil", "an old search sends what it always did")
+  eq(classFilters({ { class = 2, sub = 7, inv = 13 } }), "2:7:13", "any table entry maps inv to inventoryType")
+  eq(classFilters({ 4, { class = 2, sub = 7 } }), "4:nil:nil 2:7:nil", "a weapon subclass entry is no armor type")
+end)
+
+T("searchQuery: slots only, Chest adds Robe, types x slots, and the 49-filter cap falls back to types", function()
+  eq(classFilters({ 4, AR(nil, 7), AR(nil, 1) }), "4:nil:7 4:nil:1", "slots only")
+  eq(classFilters({ 4, AR(nil, 5) }), "4:nil:5 4:nil:20", "Chest sends Robe too")
+  eq(classFilters({ 4, AR(3), AR(4), AR(nil, 7), AR(nil, 5) }), "4:3:7 4:3:5 4:3:20 4:4:7 4:4:5 4:4:20", "every type x slot pair")
+  eq(classFilters({ 4, AR(3, 7) }), "4:3:7", "one entry with both")
+  local all = { 4 }
+  for _, t in ipairs({ 1, 2, 3, 4, 6, 0 }) do all[#all + 1] = AR(t) end
+  for _, i in ipairs({ 1, 2, 3, 16, 9, 10, 6, 7 }) do all[#all + 1] = AR(nil, i) end
+  all[#all + 1] = 2
+  local q, check = QF.searchQuery(search { classes = all })
+  eq(#q.itemClassFilters, 49, "6 x 8 pairs + Weapon = 49, as many as Blizzard's own Mainline Armor category sends")
+  eq(check, nil, "the server filters them all")
+  all[#all + 1] = 9
+  local f
+  f, check = classFilters(all)
+  eq(f, "4:1:nil 4:2:nil 4:3:nil 4:4:nil 4:6:nil 4:0:nil 2:nil:nil 9:nil:nil", "50: types only, Weapon and Recipe kept")
+  eq(keys(check), "1,2,3,6,7,9,10,16", "the slots are checked on each result")
+  f, check = classFilters({ 4, AR(1), AR(2), AR(3), AR(4), AR(nil, 1), AR(nil, 2), AR(nil, 3), AR(nil, 16), AR(nil, 5), AR(nil, 9),
+    AR(nil, 10), AR(nil, 6), AR(nil, 7), AR(nil, 8), AR(nil, 11), AR(nil, 12), AR(nil, 23) })
+  eq(f, "4:1:nil 4:2:nil 4:3:nil 4:4:nil", "4 x 14 = 56: types only")
+  eq(keys(check), "1,2,3,5,6,7,8,9,10,11,12,16,20,23", "Robe checked with Chest")
+end)
+
+T("browse: past the cap the armor slot is checked on each result; under it nothing extra is called", function()
+  local classes = { 4, 2 }
+  for _, t in ipairs({ 1, 2, 3, 4, 6, 0 }) do classes[#classes + 1] = AR(t) end
+  for _, i in ipairs({ 1, 2, 3, 16, 5, 9, 10, 6, 7, 8, 11, 12 }) do classes[#classes + 1] = AR(nil, i) end -- no Off-hand
+  db.searches = { search { name = "Wide", classes = classes } }
+  for id = 300, 304 do MARKET[tostring(id)] = 100000 end
+  S.items[300] = { name = "Legs", inv = 7 }
+  S.items[301] = { name = "Orb", inv = 23 } -- an armor off-hand: not checked
+  S.items[302] = { name = "Axe", inv = 13, class = 2 } -- a weapon: the armor slots do not apply
+  S.items[303] = { name = "Robe", inv = 20 }
+  S.browse = { browseRow(300, 1000), browseRow(301, 1000), browseRow(302, 1000), browseRow(303, 1000) }
+  G.QuickFlips_Next()
+  browse()
+  local ids = {}
+  for _, d in ipairs(QF.snipe.deals) do ids[#ids + 1] = d.row.itemKey.itemID end
+  table.sort(ids)
+  eq(table.concat(ids, ","), "300,302,303", "the off-hand is dropped; legs, the weapon and the robe (Chest) stay")
+  db.searches = { search { name = "Narrow", classes = { 4, AR(3), AR(nil, 7) } } }
+  local before = count("C_Item.GetItemInventoryTypeByID") + count("C_Item.GetItemInfoInstant")
+  G.QuickFlips_Next()
+  browse()
+  eq(#QF.snipe.deals, 4, "the server filtered: every row is judged as before")
+  eq(count("C_Item.GetItemInventoryTypeByID") + count("C_Item.GetItemInfoInstant"), before, "no client check")
+  db.searches = {}
+end)
+
+-- a search exactly as the user's saved file holds it, as a string with sorted keys and exact numbers
+local function dump(v)
+  if type(v) == "number" then return ("%.17g"):format(v) end
+  if type(v) ~= "table" then return type(v) == "string" and ("%q"):format(v) or tostring(v) end
+  local ks, t = {}, {}
+  for k in pairs(v) do ks[#ks + 1] = k end
+  table.sort(ks, function(a, b) return tostring(a) < tostring(b) end)
+  for _, k in ipairs(ks) do t[#t + 1] = tostring(k) .. "=" .. dump(v[k]) end
+  return "{" .. table.concat(t, ",") .. "}"
+end
+local function armorBoxes(editor) -- the checked type and slot boxes, whether they are enabled, and any other box greyed
+  local t, on, off = {}, nil, {}
+  for k, cb in pairs(editor.checks) do
+    if k:find("^[si]%d") then
+      if cb.__checked then t[#t + 1] = k end
+      if on == nil then on = cb.__enabled elseif on ~= cb.__enabled then on = "mixed" end
+    elseif cb.__enabled ~= true then off[#off + 1] = k end
+  end
+  table.sort(t); table.sort(off)
+  return table.concat(t, ","), on, table.concat(off, ",")
+end
+local function editSearch(i)
+  local searchList = find(function(f) return rawget(f, "rows") end)
+  searchList.refresh()
+  click(searchList.rows[i])
+  click(find(function(f) return f.__text == "Edit" and f.__template == "UIPanelButtonTemplate" end))
+end
+
+T("editor: Armor type and Slot boxes, labelled by the client, greyed and enabled with Armor; clicks send nothing", function()
+  local editor = find(function(f) return rawget(f, "inputs") end)
+  local chk = editor.checks
+  db.searches = {}
+  local ah = 0
+  for _, c in ipairs(calls) do if c.name:find("^C_AuctionHouse%.") then ah = ah + 1 end end
+  click(find(function(f) return f.__text == "New" and f.__template == "UIPanelButtonTemplate" end))
+  local labels = {}
+  for _, k in ipairs({ "s1", "s2", "s3", "s4", "s6", "s0", "i1", "i2", "i3", "i16", "i5", "i9", "i10", "i6", "i7", "i8", "i11",
+    "i12", "i23" }) do labels[#labels + 1] = chk[k].label.__text end
+  eq(table.concat(labels, ","), "Cloth,Leather,Mail,Plate,Shields,Miscellaneous,Head,Neck,Shoulder,Back,Chest,Wrist,Hands,"
+    .. "Waist,Legs,Feet,Finger,Trinket,Off-hand", "6 types (client names, English without one) and 13 slots")
+  local n = 0
+  for k in pairs(chk) do if k:find("^[si]%d") then n = n + 1 end end
+  eq(n, 19, "no other type or slot boxes")
+  local set, on, off = armorBoxes(editor)
+  eq(set, "", "a new search has none checked"); eq(on, false, "greyed out without Armor")
+  eq(off, "", "Armor and every other box stay enabled")
+  eq(chk.s3.label.__font, "GameFontDisableSmall", "grey label")
+  for _, l in ipairs(editor.armorLabels) do eq(l.__font, "GameFontDisableSmall", "grey row label " .. l.__text) end
+  eq(#editor.armorLabels, 2, "the Armor type and Slot row labels")
+  for k, cb in pairs(chk) do
+    local w
+    for _, c in ipairs(calls) do if c.self == cb and c.name:find(":SetSize$") then w = c.args[1] end end
+    eq(w, k:find("^[si]%d") and 22 or 24, k .. " box size")
+  end
+  tick(chk.c4, true)
+  set, on = armorBoxes(editor)
+  eq(on, true, "Armor checked enables them all")
+  eq(chk.i23.label.__font, "GameFontHighlightSmall", "white label")
+  for _, l in ipairs(editor.armorLabels) do eq(l.__font, "GameFontHighlightSmall", "white row label " .. l.__text) end
+  chk.s3.__checked, chk.i7.__checked = true, true -- plain boxes: the client toggles them, no script
+  tick(chk.c4, false)
+  set, on, off = armorBoxes(editor)
+  eq(on, false, "unchecking Armor greys them again"); eq(set, "i7,s3", "and keeps their checks")
+  eq(off, "", "but no other box")
+  editor.inputs.name.__text = "Off"
+  click(find(function(f) return f.__text == "Save" and f.__parent == editor end))
+  eq(dump(db.searches[1].classes), dump({ AR(3), AR(nil, 7) }), "kept in the saved search")
+  eq(classFilters(db.searches[1].classes), "", "and ignored by the query")
+  editSearch(1)
+  set, on, off = armorBoxes(editor)
+  eq(set, "i7,s3", "reopened with the kept checks"); eq(on, false, "still greyed"); eq(off, "", "the rest enabled")
+  editor:Hide()
+  local ah2 = 0
+  for _, c in ipairs(calls) do if c.name:find("^C_AuctionHouse%.") then ah2 = ah2 + 1 end end
+  eq(ah2, ah, "editor clicks make no auction house call")
+  db.searches = {}
+end)
+
+T("editor round trip: old searches save byte for byte; types and slots open ticked and save the same classes", function()
+  local editor = find(function(f) return rawget(f, "inputs") end)
+  local save = find(function(f) return f.__text == "Save" and f.__parent == editor end)
+  local real = { maxPct = 0.25, suffixes = { "of the Champion", "of the Defender", "of the Knight", "of the Physician" },
+    qualities = { 2, 3, 4 }, sound = true, text = "", vendor = true, classes = { 4, 2 }, ilvlMin = 0, minLevel = 45, maxLevel = 0,
+    ilvlMax = 0, name = "Plate", rotate = true, uncollected = false, minProfit = 2500 } -- the user's saved search, 2026-11-25
+  local armor = search { name = "Mail and plate", classes = { 4, 2, AR(3), AR(4), AR(nil, 5), AR(nil, 7) } }
+  local both = search { name = "Both", classes = { 4, AR(3, 7) } }
+  local plain = { dump(real), dump(armor) }
+  db.searches = { real, armor, both }
+  S.sfx = { "of the Champion", "of the Owl" }
+  editSearch(1)
+  eq(armorBoxes(editor), "", "an old search: no type or slot")
+  eq(editor.checks.c4.__checked and editor.checks.c2.__checked, true, "Armor and Weapon")
+  click(save)
+  eq(dump(db.searches[1]), plain[1], "saved unchanged, byte for byte")
+  editSearch(2)
+  local set, on = armorBoxes(editor)
+  eq(set, "i5,i7,s3,s4", "Mail, Plate, Chest and Legs ticked"); eq(on, true, "enabled with Armor")
+  click(save)
+  eq(dump(db.searches[2]), plain[2], "saved unchanged")
+  eq(classFilters(db.searches[2].classes), "4:3:5 4:3:20 4:3:7 4:4:5 4:4:20 4:4:7 2:nil:nil", "and its query")
+  editSearch(3)
+  eq(armorBoxes(editor), "i7,s3", "an entry with both ticks both")
+  click(save)
+  eq(classFilters(db.searches[3].classes), "4:3:7", "saved as a type and a slot: the same query")
+  db.searches = {}
+end)
+
+T("editor: greyed or enabled follows the opened search, not the one before", function()
+  local editor = find(function(f) return rawget(f, "inputs") end)
+  db.searches = { search { name = "Armor", classes = { 4, AR(3) } }, search { name = "Old", classes = { 2, AR(4), AR(nil, 7) } },
+    search { name = "Armor only", classes = { 4 } } }
+  local on = {}
+  for i = 1, 3 do
+    editSearch(i)
+    local _, e = armorBoxes(editor)
+    on[i] = tostring(e)
+  end
+  editor:Hide()
+  eq(table.concat(on, ","), "true,false,true", "Armor enabled, no Armor greyed even with saved ticks, Armor again enabled")
+  db.searches = {}
+end)
+
+T("armor boxes: opening, gating and saving create no frames, font strings or textures", function()
+  local editor = find(function(f) return rawget(f, "inputs") end)
+  db.searches = { search { name = "M", classes = { 4, AR(3), AR(nil, 7) } } }
+  local function created()
+    local n = 0
+    for _, c in ipairs(calls) do if c.name == "CreateFrame" or c.name:find(":Create") then n = n + 1 end end
+    return n
+  end
+  local n = created()
+  editSearch(1)
+  tick(editor.checks.c4, false); tick(editor.checks.c4, true)
+  editor.checks.s4.__checked = true
+  click(find(function(f) return f.__text == "Save" and f.__parent == editor end))
+  editSearch(1)
+  editor:Hide()
+  eq(created(), n, "nothing created")
+  db.searches = {}
 end)
 
 T("suffix picker: the search's own checked first, then the rest A-Z, fixed while open; count, Clear, save A-Z", function()
@@ -677,21 +916,21 @@ T("suffix picker: the search's own checked first, then the rest A-Z, fixed while
   eq(#db.searches[1].suffixes, 0, "none checked = any suffix")
 end)
 
-T("suffix picker: 3 x 4 boxes, the wheel scrolls a row with more than 12; empty state; editor at most 600 px", function()
+T("suffix picker: 3 x 3 boxes, the wheel scrolls a row with more than 9; empty state; editor at most 600 px", function()
   local editor = find(function(f) return rawget(f, "inputs") end)
   local all = {}
   for i = 1, 20 do all[i] = ("of S%02d"):format(i) end
   S.sfx = all
   db.searches = {}
   click(find(function(f) return f.__text == "New" and f.__template == "UIPanelButtonTemplate" end))
-  eq(#editor.boxes, 12, "a pool of 12")
+  eq(#editor.boxes, 9, "a pool of 9 (3 rows: the armor type and slot rows took the 4th)")
   local function first() return editor.boxes[1].label.__text end
-  eq(boxes(editor), table.concat(all, "|", 1, 12), "rows 1-4")
+  eq(boxes(editor), table.concat(all, "|", 1, 9), "rows 1-3")
   local grid = editor.boxes[1].__parent
   grid.__scripts.OnMouseWheel(grid, -1)
   eq(first(), "of S04", "one row down")
   for _ = 1, 5 do grid.__scripts.OnMouseWheel(grid, -1) end
-  eq(boxes(editor), table.concat(all, "|", 10, 20), "stops at the last row; the empty box is hidden")
+  eq(boxes(editor), table.concat(all, "|", 13, 20), "stops at the last row; the empty box is hidden")
   tick(sfxBox(editor, "of S20"), true)
   for _ = 1, 9 do grid.__scripts.OnMouseWheel(grid, 1) end
   eq(first(), "of S01", "back to the top")
@@ -708,7 +947,7 @@ T("suffix picker: 3 x 4 boxes, the wheel scrolls a row with more than 12; empty 
   eq(first(), "of S01", "a reopened editor starts at the top")
   local hit
   for _, c in ipairs(calls) do if c.self == editor.boxes[5] and c.name:find(":SetHitRectInsets$") then hit = table.concat(c.args, ",") end end
-  eq(hit, "0,-108,0,0", "the label toggles its box: the hit area runs over the 108 px label")
+  eq(hit, "0,-140,0,0", "the label toggles its box: the hit area runs over the 140 px label")
   editor.__scripts.OnMouseWheel(editor, -1) -- the dialog itself swallows the wheel elsewhere
   eq(first(), "of S01", "the wheel outside the grid does nothing")
   S.sfx = {}

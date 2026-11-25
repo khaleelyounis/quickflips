@@ -26,12 +26,48 @@ end
 local F = Enum.AuctionHouseFilter
 local QUALITY = { [0] = F.PoorQuality, [1] = F.CommonQuality, [2] = F.UncommonQuality, [3] = F.RareQuality, [4] = F.EpicQuality }
 
+local ARMOR, CHEST, ROBE = Enum.ItemClass.Armor, Enum.InventoryType.IndexChestType, Enum.InventoryType.IndexRobeType
+-- The most class filters Blizzard's own categories send in one query: Armor, 49 (Mainline Blizzard_AuctionData.lua;
+-- Camelot's is 54). Which data forever loads is unconfirmed, so the smaller.
+local MAX_CLASS_FILTERS = 49
+
+-- s.classes as itemClassFilters. The plain Armor class (4) stands for one entry per armor type x slot pair, from
+-- the { class = 4, sub = t } and { class = 4, inv = i } entries; without the plain Armor class they are ignored.
+local function classFilters(s, types, slots)
+  local out = {}
+  for _, c in ipairs(s.classes) do
+    if c == ARMOR then -- no types (or no slots): one pass without that field
+      for _, t in ipairs(#types > 0 and types or { false }) do
+        for _, i in ipairs(#slots > 0 and slots or { false }) do
+          out[#out + 1] = { classID = ARMOR, subClassID = t or nil, inventoryType = i or nil }
+        end
+      end
+    elseif type(c) ~= "table" then
+      out[#out + 1] = { classID = c }
+    elseif c.class ~= ARMOR then
+      out[#out + 1] = { classID = c.class, subClassID = c.sub, inventoryType = c.inv }
+    end
+  end
+  return out
+end
+
+-- The browse query for s, and the armor slots each result is checked against when the server can't filter them (nil).
 function QF.searchQuery(s)
-  local filters, classes = {}, {}
+  local filters, types, slots, check = {}, {}, {}, nil
   for _, q in ipairs(s.qualities) do filters[#filters + 1] = QUALITY[q] end
   if s.uncollected then filters[#filters + 1] = F.UncollectedOnly end
   for _, c in ipairs(s.classes) do
-    classes[#classes + 1] = type(c) == "table" and { classID = c.class, subClassID = c.sub } or { classID = c }
+    if type(c) == "table" and c.class == ARMOR then
+      if c.sub then types[#types + 1] = c.sub end
+      if c.inv then slots[#slots + 1] = c.inv end
+      if c.inv == CHEST then slots[#slots + 1] = ROBE end -- Blizzard's Chest categories send Robe too
+    end
+  end
+  local classes = classFilters(s, types, slots)
+  if #classes > MAX_CLASS_FILTERS then -- too many pairs: send the types and check the slot on each result
+    check = {}
+    for _, i in ipairs(slots) do check[i] = true end
+    classes = classFilters(s, types, {})
   end
   return {
     searchString = s.text,
@@ -40,7 +76,7 @@ function QF.searchQuery(s)
     maxLevel = s.maxLevel,
     filters = filters,
     itemClassFilters = classes,
-  }
+  }, check
 end
 
 -- Key binding and Next button: at most one browse query per press, nothing queued.
@@ -54,7 +90,7 @@ function QuickFlips_Next()
   if res == "query" then
     cancelJob()
     st.current = list[i]
-    C_AuctionHouse.SendBrowseQuery(QF.searchQuery(list[i]))
+    C_AuctionHouse.SendBrowseQuery((QF.searchQuery(list[i]))) -- the query only, not the slot check
     st.waiting = "browse"
   end
   st.status = res
@@ -75,12 +111,13 @@ local function isDeal(s, price, deal, market)
     { minProfit = s.minProfit, maxPct = s.maxPct > 0 and s.maxPct or nil, market = market })) or false
 end
 
--- One browse row against search s; returns the deal entry for a hit, else nil.
-local function judge(s, row, isNew)
+-- One browse row against search s; returns the deal entry for a hit, else nil. slots: searchQuery's armor slot check.
+local function judge(s, row, isNew, slots)
   if row.own or row.min <= 0 then return end
   local k, id = row.itemKey, row.itemKey.itemID
   local lvl = k.itemLevel or 0
   if (s.ilvlMin > 0 and lvl < s.ilvlMin) or (s.ilvlMax > 0 and lvl > s.ilvlMax) then return end
+  if slots and select(6, C_Item.GetItemInfoInstant(id)) == ARMOR and not slots[C_Item.GetItemInventoryTypeByID(id)] then return end
   local info = C_AuctionHouse.GetItemKeyInfo(k)
   -- commodities answer item searches with COMMODITY_SEARCH_RESULTS_UPDATED and need a commodity purchase
   if info and info.isCommodity then return end
@@ -112,7 +149,7 @@ local function judgeStep()
   while j.i <= #j.rows do
     local row = j.rows[j.i]
     j.i = j.i + 1
-    local d = judge(j.s, row, j.new[row.key] or false)
+    local d = judge(j.s, row, j.new[row.key] or false, j.slots)
     if d then
       j.deals[#j.deals + 1] = d
       if d.isNew then j.newCount = j.newCount + 1 end
@@ -134,7 +171,7 @@ local function onBrowse()
   local map, flagged = Core.browseDiff(st.prev[s.name], rows)
   local new = {}
   for _, f in ipairs(flagged) do new[f.key] = true end
-  job = { s = s, rows = rows, map = map, new = new, i = 1, deals = {}, newCount = 0 }
+  job = { s = s, slots = select(2, QF.searchQuery(s)), rows = rows, map = map, new = new, i = 1, deals = {}, newCount = 0 }
   judging:SetScript("OnUpdate", judgeStep) -- the event itself judges nothing (row build + diff is ~2 ms)
 end
 

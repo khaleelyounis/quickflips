@@ -316,31 +316,45 @@ QF.onTarget[#QF.onTarget + 1] = refresh
 
 -- Search editor ------------------------------------------------------------
 local FIELDS = { -- key, name (for errors), x, y, width; Tab order is this order: top to bottom, left to right
-  { "name", "Name", 21, -48, 396 },
-  { "text", "Search text", 121, -102, 296 },
+  { "name", "Name", 21, -48, 496 },
+  { "text", "Search text", 121, -102, 396 },
   { "minLevel", "Min level", 121, -128, 40 }, { "maxLevel", "Max level", 191, -128, 40 },
-  { "maxPct", "Max % market", 121, -262, 40 }, { "minProfit", "Min profit (g)", 311, -262, 60 },
-  { "ilvlMin", "Min item lvl", 121, -288, 40 }, { "ilvlMax", "Max item lvl", 191, -288, 40 },
+  { "maxPct", "Max % market", 121, -304, 40 }, { "minProfit", "Min profit (g)", 311, -304, 60 },
+  { "ilvlMin", "Min item lvl", 121, -330, 40 }, { "ilvlMax", "Max item lvl", 191, -330, 40 },
 }
-local LABELS = { -- text, x, y, font: each sits left of its input
+local LABELS = { -- text, x, y, font: each sits left of its input; armor rows grey out with their boxes
   { "Name", 16, -34, "GameFontNormalSmall" },
   { "Search text", 20, -106 }, { "Required level", 20, -132 }, { "to", 168, -132 },
-  { "Max % market", 20, -266 }, { "Min profit (g)", 210, -266 },
-  { "Item level", 20, -292 }, { "to", 168, -292 },
-  { "Suffixes", 20, -318, "GameFontNormalSmall" }, { "none checked = any suffix", 72, -318, "GameFontDisableSmall" },
+  { "Armor type", 20, -202, armor = true }, { "Slot", 20, -224, armor = true },
+  { "Max % market", 20, -308 }, { "Min profit (g)", 210, -308 },
+  { "Item level", 20, -334 }, { "to", 168, -334 },
+  { "Suffixes", 20, -360, "GameFontNormalSmall" }, { "none checked = any suffix", 72, -360, "GameFontDisableSmall" },
 }
 local Q = ITEM_QUALITY_COLORS
-local CHECKS = { -- key, label, x, y
+local ARMOR = Enum.ItemClass.Armor
+local CHECKS = { -- key, label, x, y; armor types and slots also carry sub or inv
   { "q2", Q[2].hex .. "Uncommon|r", 16, -148 }, { "q3", Q[3].hex .. "Rare|r", 116, -148 }, { "q4", Q[4].hex .. "Epic|r", 196, -148 },
-  { "c" .. Enum.ItemClass.Armor, "Armor", 16, -172 }, { "c" .. Enum.ItemClass.Weapon, "Weapon", 106, -172 },
+  { "uncollected", "Uncollected only", 286, -148 },
+  { "c" .. ARMOR, "Armor", 16, -172 }, { "c" .. Enum.ItemClass.Weapon, "Weapon", 106, -172 },
   { "c" .. Enum.ItemClass.Recipe, "Recipe", 196, -172 }, { "c" .. Enum.ItemClass.Miscellaneous, "Misc", 286, -172 },
-  { "uncollected", "Uncollected only", 16, -196 }, { "vendor", "Flag vendor flips", 286, -286 },
-  { "sound", "Play sound on a NEW deal", 16, -432 }, { "rotate", "Include in the Next rotation", 216, -432 },
+  { "vendor", "Flag vendor flips", 286, -328 },
+  { "sound", "Play sound on a NEW deal", 16, -452 }, { "rotate", "Include in the Next rotation", 216, -452 },
 }
+local A, I = Enum.ItemArmorSubclass, Enum.InventoryType
+local TYPES = { { A.Cloth, "Cloth" }, { A.Leather, "Leather" }, { A.Mail, "Mail" }, { A.Plate, "Plate" }, { A.Shield, "Shield" },
+  { A.Generic, "Other" } } -- Generic: rings, necks, trinkets and held off-hands
+local SLOTS = { { I.IndexHeadType, "Head" }, { I.IndexNeckType, "Neck" }, { I.IndexShoulderType, "Shoulder" },
+  { I.IndexCloakType, "Back" }, { I.IndexChestType, "Chest" }, { I.IndexWristType, "Wrist" }, { I.IndexHandType, "Hands" },
+  { I.IndexWaistType, "Waist" }, { I.IndexLegsType, "Legs" }, { I.IndexFeetType, "Feet" }, { I.IndexFingerType, "Finger" },
+  { I.IndexTrinketType, "Trinket" }, { I.IndexHoldableType, "Off-hand" } } -- QF.searchQuery adds Robe to Chest
+for k, t in ipairs(TYPES) do CHECKS[#CHECKS + 1] = { "s" .. t[1], t[2], 78 + (k - 1) * 66, -196, sub = t[1] } end
+for k, t in ipairs(SLOTS) do -- two rows of 7
+  CHECKS[#CHECKS + 1] = { "i" .. t[1], t[2], 78 + (k - 1) % 7 * 66, -218 - math.floor((k - 1) / 7) * 22, inv = t[1] }
+end
 local QUALITIES = { 2, 3, 4 }
-local CLASSES = { Enum.ItemClass.Armor, Enum.ItemClass.Weapon, Enum.ItemClass.Recipe, Enum.ItemClass.Miscellaneous }
+local CLASSES = { ARMOR, Enum.ItemClass.Weapon, Enum.ItemClass.Recipe, Enum.ItemClass.Miscellaneous }
 local FLAGS = { "uncollected", "vendor", "sound", "rotate" }
-local SFX_COLS, SFX_ROWS, SFX_W, SFX_H = 3, 4, 136, 22 -- the suffix checkbox grid
+local SFX_COLS, SFX_ROWS, SFX_W, SFX_H = 3, 3, 168, 22 -- the suffix checkbox grid
 
 local function trim(s) return (s:match("^%s*(.-)%s*$")) end
 
@@ -358,6 +372,19 @@ local function fillSuffixes()
   end
   editor.sfxCount:SetText(n .. " checked" .. (#sf.list > #editor.boxes and (GREY .. " · " .. #sf.list .. " known|r") or ""))
   editor.sfxNone:SetShown(#sf.list == 0)
+end
+
+-- Armor types and slots count only with Armor checked: otherwise they are greyed out (and searchQuery ignores them).
+local function gateArmor()
+  local on = editor.checks["c" .. ARMOR]:GetChecked() and true or false
+  for _, l in ipairs(editor.armorLabels) do l:SetFontObject(on and "GameFontHighlightSmall" or "GameFontDisableSmall") end
+  for _, c in ipairs(CHECKS) do
+    if c.sub or c.inv then
+      local cb = editor.checks[c[1]]
+      cb:SetEnabled(on)
+      cb.label:SetFontObject(on and "GameFontHighlightSmall" or "GameFontDisableSmall")
+    end
+  end
 end
 
 local function openEditor(i)
@@ -383,12 +410,18 @@ local function openEditor(i)
   end
   editor.sfx = { list = list, on = on, offset = 0 }
   fillSuffixes()
+  local function tick(key) if chk[key] then chk[key]:SetChecked(true) end end
   for _, c in ipairs(CHECKS) do chk[c[1]]:SetChecked(false) end
-  for _, q in ipairs(s.qualities) do if chk["q" .. q] then chk["q" .. q]:SetChecked(true) end end
+  for _, q in ipairs(s.qualities) do tick("q" .. q) end
   for _, c in ipairs(s.classes) do
-    local cb = type(c) == "number" and chk["c" .. c] -- subclass entries ({class=, sub=}) have no checkbox
-    if cb then cb:SetChecked(true) end
+    if type(c) == "number" then
+      tick("c" .. c)
+    elseif c.class == ARMOR then -- an armor type and/or slot: { class = 4, sub = t, inv = i }
+      if c.sub then tick("s" .. c.sub) end
+      if c.inv then tick("i" .. c.inv) end
+    end -- other subclass entries have no checkbox
   end
+  gateArmor()
   for _, k in ipairs(FLAGS) do chk[k]:SetChecked(s[k]) end
   editor.err:SetText("")
   editor:Show()
@@ -428,6 +461,9 @@ local function saveEditor()
   for _, c in ipairs(CLASSES) do
     if chk["c" .. c]:GetChecked() then s.classes[#s.classes + 1] = c end
   end
+  for _, c in ipairs(CHECKS) do -- kept while Armor is unchecked, and ignored then
+    if (c.sub or c.inv) and chk[c[1]]:GetChecked() then s.classes[#s.classes + 1] = { class = ARMOR, sub = c.sub, inv = c.inv } end
+  end
   for _, k in ipairs(FLAGS) do s[k] = chk[k]:GetChecked() and true or false end
   at = at or #searches + 1 -- a new search goes last
   searches[at] = s
@@ -460,11 +496,11 @@ local function section(title, note, y, h)
 end
 
 local function createEditor()
-  editor = dialog(440, 512, "HIGH")
+  editor = dialog(540, 520, "HIGH")
   editor.title = label(editor, "")
   editor.title:SetPoint("TOP", 0, -5)
-  section("Auction House filters", "sent with the search", -74, 152)
-  section("QuickFlips filters", "checked on each result", -234, 192)
+  section("Auction House filters", "sent with the search", -74, 194)
+  section("QuickFlips filters", "checked on each result", -276, 170)
   editor.inputs, editor.checks = {}, {}
   for i, f in ipairs(FIELDS) do
     local eb = CreateFrame("EditBox", nil, editor, "InputBoxTemplate")
@@ -478,24 +514,33 @@ local function createEditor()
   end
   local body = CreateFrame("Frame", nil, editor) -- one level up, so the labels draw over the section insets
   body:SetAllPoints()
-  for _, l in ipairs(LABELS) do label(body, l[1], l[4] or "GameFontHighlightSmall"):SetPoint("TOPLEFT", l[2], l[3]) end
+  editor.armorLabels = {}
+  for _, l in ipairs(LABELS) do
+    local fs = label(body, l[1], l[4] or "GameFontHighlightSmall")
+    fs:SetPoint("TOPLEFT", l[2], l[3])
+    if l.armor then editor.armorLabels[#editor.armorLabels + 1] = fs end
+  end
   for _, c in ipairs(CHECKS) do
     local cb = CreateFrame("CheckButton", nil, editor, "UICheckButtonTemplate")
-    cb:SetSize(24, 24)
+    local size = (c.sub or c.inv) and SFX_H or 24 -- the armor type and slot grid packs tighter
+    cb:SetSize(size, size)
     cb:SetPoint("TOPLEFT", c[3], c[4])
-    label(cb, c[2], "GameFontHighlightSmall"):SetPoint("LEFT", cb, "RIGHT", 2, 0)
+    local name = c.sub and C_Item.GetItemSubClassInfo(ARMOR, c.sub)
+    cb.label = label(cb, name and name ~= "" and name or c[2], "GameFontHighlightSmall") -- the client's name, else English
+    cb.label:SetPoint("LEFT", cb, "RIGHT", 2, 0)
     editor.checks[c[1]] = cb
   end
+  editor.checks["c" .. ARMOR]:SetScript("OnClick", gateArmor)
   -- Suffixes: "N checked" and Clear, then a grid of checkboxes the mouse wheel scrolls a row at a time
   local clear = button(editor, "Clear", 50, function()
     editor.sfx.on = {}
     fillSuffixes()
   end, 18)
-  clear:SetPoint("TOPRIGHT", -18, -313)
+  clear:SetPoint("TOPRIGHT", -18, -355)
   editor.sfxCount = label(body, "", "GameFontHighlightSmall")
   editor.sfxCount:SetPoint("RIGHT", clear, "LEFT", -6, 0)
   local grid = CreateFrame("Frame", nil, editor)
-  grid:SetPoint("TOPLEFT", 16, -332)
+  grid:SetPoint("TOPLEFT", 16, -374)
   grid:SetSize(SFX_COLS * SFX_W, SFX_ROWS * SFX_H)
   grid:EnableMouseWheel(true)
   grid:SetScript("OnMouseWheel", function(_, delta)
@@ -519,7 +564,7 @@ local function createEditor()
   editor.sfxNone = label(grid, "No suffixes seen yet. Run a Scan, or a search that finds suffix items.", "GameFontDisableSmall")
   editor.sfxNone:SetPoint("TOPLEFT", 6, -5)
   editor.err = label(editor, "", "GameFontRedSmall")
-  editor.err:SetPoint("BOTTOMLEFT", 16, 42)
+  editor.err:SetPoint("BOTTOMLEFT", 110, 18) -- in the footer, between Delete and Cancel
   delBtn = button(editor, "Delete", 90, function()
     confirm.target = editing
     confirm.text:SetText("Delete \"" .. editing.name .. "\"?")

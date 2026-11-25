@@ -117,6 +117,10 @@ G.Enum = {
   AuctionHouseFilter = { UncollectedOnly = 1, PoorQuality = 6, CommonQuality = 7, UncommonQuality = 8, RareQuality = 9, EpicQuality = 10 },
   AuctionHouseSortOrder = { Price = 0, Buyout = 4 },
   ItemClass = { Weapon = 2, Armor = 4, Recipe = 9, Miscellaneous = 15 },
+  ItemArmorSubclass = { Generic = 0, Cloth = 1, Leather = 2, Mail = 3, Plate = 4, Shield = 6 },
+  InventoryType = { IndexHeadType = 1, IndexNeckType = 2, IndexShoulderType = 3, IndexChestType = 5, IndexWaistType = 6,
+    IndexLegsType = 7, IndexFeetType = 8, IndexWristType = 9, IndexHandType = 10, IndexFingerType = 11, IndexTrinketType = 12,
+    IndexCloakType = 16, IndexRobeType = 20, IndexHoldableType = 23 },
 }
 G.SOUNDKIT = { RAID_WARNING = 8959 }
 G.ITEM_QUALITY_COLORS = { [2] = { hex = "|cff1eff00", r = 0.1, g = 1, b = 0 }, [3] = { hex = "|cff0070dd", r = 0, g = 0.4, b = 0.9 },
@@ -132,6 +136,7 @@ local function itemID(link) return tonumber(link:match("item:(%d+)")) end
 G.C_Item = {
   GetItemQualityByID = rec("C_Item.GetItemQualityByID", function(link) return S.cached[itemID(link)] end),
   GetItemIconByID = rec("C_Item.GetItemIconByID", function(link) return 2000 + itemID(link) end),
+  GetItemSubClassInfo = function() end, -- the search editor's armor type labels
 }
 G.C_Timer = {
   After = rec("C_Timer.After"),

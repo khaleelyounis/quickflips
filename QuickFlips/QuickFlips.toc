@@ -1,5 +1,6 @@
 ## Interface: 16001
 ## Title: QuickFlips
+## IconTexture: Interface\AddOns\QuickFlips\Media\Icon
 ## Notes: Auction house flipping: market values from full scans, tooltips and a manual sniper.
 ## Author: Khaleel
 ## Version: 0.1.0

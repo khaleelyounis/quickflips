@@ -21,6 +21,7 @@ local function defaults()
     mailSeen = {}, -- subject|money -> {expiresAt, ...} (Ledger.newMail)
     mailRaw = {},
     suffixSeen = {}, -- "of the Bear" -> QF.today() it was last seen (QF.learnSuffix)
+    sfxBonus = {}, -- "of the Bear" -> { ["b12754"] = QF.today() } link key parts seen with it (QF.learnSuffix)
     hours = { F = {}, G = {} }, -- day -> Core hour rows from scan pairs (Scan.lua finish)
   } -- scanDeals and flooded (Scan.lua finish) stay nil until the first scan
 end
@@ -39,7 +40,7 @@ end
 -- Callback lists: add with QF.onX(fn) or table.insert(QF.onX, fn); QF.fire(QF.onX, ...) calls each.
 function QF.hooks() return setmetatable({}, { __call = function(t, fn) t[#t + 1] = fn end }) end
 function QF.fire(list, ...) for _, fn in ipairs(list) do fn(...) end end
-QF.onReady, QF.onAH, QF.onLog = QF.hooks(), QF.hooks(), QF.hooks()
+QF.onReady, QF.onAH, QF.onLog, QF.onScanDone = QF.hooks(), QF.hooks(), QF.hooks(), QF.hooks()
 QF.ahOpen, QF.auctionCache = false, {}
 
 function QF.say(msg) print(TAG .. msg) end
@@ -88,13 +89,57 @@ function QF.fixNames()
   return changed
 end
 
--- Suffixes seen in data that already arrives (browse rows, scan rows, log links), for the editor's
--- checkboxes. db.suffixSeen is written only when a suffix is new or first seen today.
-function QF.learnSuffix(name, base, isVariant)
+-- Browse ItemKey string -> the link key its suffix gave (QF.marketKeyFor), or false; per house, this session only.
+-- Never saved: db.keymap holds only what an item search proved.
+local inferred = { F = {}, G = {} }
+local function forget() for _, t in pairs(inferred) do wipe(t) end end
+QF.onScanDone(forget) -- new history can change the best candidate
+
+-- Suffixes seen in data that already arrives (browse rows, scan rows, item search results, log links), for the
+-- editor's checkboxes; given the row's link key, also the key part that suffix carried there ("b12754", db.sfxBonus).
+-- Both are written only when new or first seen today.
+function QF.learnSuffix(name, base, isVariant, key)
   local sfx = name and Core.suffixOf(name, base, isVariant)
   if not sfx then return end
-  local seen, today = QF.db.suffixSeen, QF.today()
-  if seen[sfx] ~= today then seen[sfx] = today end
+  local db, today = QF.db, QF.today()
+  if db.suffixSeen[sfx] ~= today then db.suffixSeen[sfx] = today end
+  local part = key and key:match("^%d+:(.+)") -- the link key past its itemID, in Core.keyFromLink's format
+  if not part then return end
+  if not db.sfxBonus[sfx] then db.sfxBonus[sfx] = {} end
+  local parts = db.sfxBonus[sfx]
+  if parts[part] == nil then forget() end -- a new candidate for every row with this suffix
+  if parts[part] ~= today then parts[part] = today end
+end
+
+-- The market key of a browse row or ItemKey: the link key an item search taught (db.keymap); else, for a suffix
+-- variant whose name is known, the itemID plus a part seen with its suffix that has history in this house (the
+-- newest day, then the most points); else the itemID. c: a QF.ctx(), so the house costs no API call.
+function QF.marketKeyFor(x, name, base, c)
+  local k = x.itemKey or x
+  local ks, id = Core.itemKeyString(k), tostring(k.itemID)
+  if QF.db.keymap[ks] then return QF.db.keymap[ks] end
+  if (k.itemSuffix or 0) == 0 or not name then return id end
+  local house = c and c.house or QF.house()
+  local key = inferred[house][ks]
+  if key == nil then
+    local sfx, h, newest, most = Core.suffixOf(name, base, true), QF.db.h[house]
+    key = false
+    for part in pairs(sfx and QF.db.sfxBonus[sfx] or {}) do
+      local pts = Core.decode(h[id .. ":" .. part])
+      local last = pts[#pts]
+      if last and (not key or last.d > newest or (last.d == newest and #pts > most)) then
+        key, newest, most = id .. ":" .. part, last.d, #pts
+      end
+    end
+    inferred[house][ks] = key
+  end
+  return key or id
+end
+
+-- The ItemKey string a link key came from: an item search's (db.keymap), else one inferred this session.
+function QF.itemKeyOf(key)
+  for ks, v in pairs(QF.db.keymap) do if v == key then return ks end end
+  for ks, v in pairs(inferred[QF.house()]) do if v == key then return ks end end
 end
 
 -- Every suffix seen, plus every saved search's own, A-Z.
@@ -255,14 +300,19 @@ function ev.ADDON_LOADED(name)
     Core.prune(db.h.G, QF.today(), db.opt.keepDays)
     db.pruned = QF.today()
   end
-  local bases = {} -- one GetItemInfo per item
+  local bases, names = {}, {} -- one GetItemInfo per item; link key -> its name in a log link
   for _, r in ipairs(db.log) do
     remember(r)
-    local id = r.link and tonumber(r.link:match("item:(%d+)")) -- suffixes from the log, as scan rows learn them
+    local id = r.link and tonumber(r.link:match("item:(%d+)")) -- suffixes and their bonuses from the log, as scan rows learn them
     if id then
+      local key = QF.keyFromLink(r.link)
+      names[key] = nameOf(r.link) or names[key] or r.name -- a later "[]" link keeps the name already found
       if bases[id] == nil then bases[id] = C_Item.GetItemInfo(id) or false end
-      if bases[id] then QF.learnSuffix(nameOf(r.link), bases[id]) end
+      if bases[id] then QF.learnSuffix(names[key], bases[id], nil, key) end
     end
+  end
+  for ks, key in pairs(db.keymap) do -- itemSuffix > 0: a suffix variant, so its log name needs no base name
+    if names[key] and (tonumber(ks:match("^%d+:%d+:(%d+)")) or 0) > 0 then QF.learnSuffix(names[key], nil, true, key) end
   end
   for id, list in pairs(db.mailSeen) do
     if type(list) == "table" then
@@ -294,11 +344,12 @@ function ev.ITEM_SEARCH_RESULTS_UPDATED(itemKey)
     wipe(QF.auctionCache)
     cacheN = 0
   end
-  local learned
+  local learned, variant = nil, (itemKey.itemSuffix or 0) > 0
   for i = 1, n do
     local r = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
     if r then
       local key = QF.keyFromLink(r.itemLink)
+      if variant then QF.learnSuffix(nameOf(r.itemLink), nil, true, key) end -- a suffix variant's name and bonus
       if not QF.auctionCache[r.auctionID] then cacheN = cacheN + 1 end
       QF.auctionCache[r.auctionID] = { link = r.itemLink, buyout = r.buyoutAmount, qty = r.quantity, key = key, itemKey = r.itemKey }
       if key and not learned then

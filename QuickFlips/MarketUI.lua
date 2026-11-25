@@ -20,7 +20,9 @@ local cards, bars, cells, listBtns, tables = {}, {}, { post = {}, snipe = {} }, 
 -- item: { name, key, quality, link } (a Snipe deal, a scan list entry or ui.ledgerItem); matches: the typed search's count
 local item, matches, list = nil, nil, "scanDeals"
 
-local function rows(field) local s = QF.db[field]; return s and s.list or NONE end
+-- A scan list (db.scanDeals, db.flooded) only in the house it was scanned in: goblin prices say nothing at the faction AH.
+local function scanOf(field) local s = QF.db[field]; if s and s.house == QF.house() then return s end end
+local function rows(field) local s = scanOf(field); return s and s.list or NONE end
 local function idOf(key) return key and Core.itemIDFromKey(key) end
 local function pct(x) return ("%d%%"):format(math.floor(x * 100 + 0.5)) end
 local function one(x) return ("%.1f"):format(x) end
@@ -46,7 +48,7 @@ local function refresh()
   ui.pick(listBtns, list)
   for k, t in pairs(tables) do t:SetShown(k == list) end
   tables[list].refresh()
-  local s = QF.db[list]
+  local s = scanOf(list)
   ageText:SetText(s and ("From the scan at " .. date("%H:%M", s.t)) or "")
   local o = QF.observed()
   observed:SetText("Based on " .. ui.plural(math.floor(o.minutes / 60 + 0.5), "observed hour") .. " over " .. ui.plural(o.days, "day"))
@@ -127,17 +129,13 @@ local function typed(text)
   refresh()
 end
 
--- The AH ItemKey of a scan deal: from an earlier item search of it (db.keymap), else its itemID with no suffix.
--- A suffix variant's itemSuffix is not in its link (probe P11), so one never searched finds the plain item's listings.
--- It walks db.keymap (~20k keys, a few ms) once per Ctrl-click; a reverse map would avoid that if it ever shows.
+-- The AH ItemKey of a scan deal: the one an item search taught or a browse row inferred (QF.itemKeyOf), else its
+-- itemID with no suffix. A suffix variant's itemSuffix is not in its link (probe P11), so one never seen finds the
+-- plain item's listings. It walks db.keymap (~20k keys, a few ms) per Ctrl-click or hover; a reverse map would avoid that.
 local function itemKey(e)
-  for ks, key in pairs(QF.db.keymap) do
-    if key == e.key then
-      local id, lvl, sfx, pet = ks:match("^(%d+):(%d+):(%d+):(%d+)$")
-      if id then return { itemID = tonumber(id), itemLevel = tonumber(lvl), itemSuffix = tonumber(sfx), battlePetSpeciesID = tonumber(pet) } end
-    end
-  end
-  local id = idOf(e.key)
+  local id, lvl, sfx, pet = (QF.itemKeyOf(e.key) or ""):match("^(%d+):(%d+):(%d+):(%d+)$")
+  if id then return { itemID = tonumber(id), itemLevel = tonumber(lvl), itemSuffix = tonumber(sfx), battlePetSpeciesID = tonumber(pet) } end
+  id = idOf(e.key)
   return id and { itemID = id, itemLevel = e.link and C_Item.GetDetailedItemLevelInfo(e.link) or 0, itemSuffix = 0, battlePetSpeciesID = 0 }
 end
 
@@ -157,7 +155,7 @@ end
 
 local function tip(e)
   if e.link then GameTooltip:SetHyperlink(e.link) else GameTooltip:SetText(e.name) end
-  if list == "scanDeals" then
+  if list == "scanDeals" and itemKey(e) then -- a pet never searched has no ItemKey: Ctrl-click sends nothing
     GameTooltip:AddLine(QF.ahOpen and "Ctrl-click: search it, ready to Buy" or "Ctrl-click search: Open the auction house", 0.6, 0.6, 0.6)
   end
   return true
@@ -277,7 +275,7 @@ function ui.buildMarket(p)
       if item and item.key == e.key then r:LockHighlight() else r:UnlockHighlight() end
     end
     tables[l[1]] = ui.makeTable(p, { cols = l[4], rows = 6, h = 22, icon = 18, fill = fill, tip = tip, click = choose,
-      items = function() return rows(l[1]) end, empty = "Run a Scan to fill this" })
+      items = function() return rows(l[1]) end, empty = "Run a Scan here to fill this" })
     tables[l[1]]:SetPoint("TOPLEFT", 10, -344)
     tables[l[1]]:SetPoint("TOPRIGHT", -10, -344)
   end
@@ -289,3 +287,4 @@ end
 local function live() if page and page:IsVisible() then refresh() end end
 QF.onScanDone(live)
 QF.onLog(live) -- Your flips; Mail.lua's own onLog drops the ledger cache first
+QF.onAH(live) -- another AH: its house's lists

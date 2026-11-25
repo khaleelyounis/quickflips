@@ -72,7 +72,7 @@ Copy their structure, not their CSS, exactly as UI pass 1 did.
 - **Empty states.**
   - No item chosen: "Right-click an item in Snipe or Ledger, or type a name".
   - No history for the item: "No scan data for this item yet".
-  - No lists: "Run a Scan to fill this".
+  - No lists, or lists from the other house: "Run a Scan here to fill this" (docs/FIX1_SPEC.md, item 127).
 
 ## C. TRAP badge
 - `Core.isTrap(flipsForName, stats)` is pure. It returns true when:

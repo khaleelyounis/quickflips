@@ -925,5 +925,183 @@ T("suffixes: db.suffixSeen is written only for a new suffix or a new day; QF.suf
   eq(table.concat(P.QF.suffixes(), "|"), "of the Bear|of the Monkey|of the Owl", "union, A-Z, no duplicates")
 end)
 
+-- Fix 1: suffix variants find their link key's market ----------------------------------------------
+local LOFTY = { itemID = 14928, itemLevel = 50, itemSuffix = 14333, battlePetSpeciesID = 0 }
+local LNAME = "Lofty Legguards of the Defender"
+local function fixWorld(db, base)
+  local P = newWorld(db)
+  for id, name in pairs(base or {}) do P.base[id] = name end
+  P.fire("ADDON_LOADED", "QuickFlips")
+  P.maps = 0
+  P.env.C_Map = { GetBestMapForUnit = function() P.maps = P.maps + 1; return P.map end }
+  return P
+end
+local function hist(P, days) -- one point per day offset (0 = today), lows 90000
+  local today, pts = P.QF.today(), {}
+  for _, d in ipairs(days) do pts[#pts + 1] = { d = today + d, min = 90000, med = 90000, n = 1, s = 0, early = 0, late = 0, new = 0 } end
+  return P.Core.encode(pts)
+end
+
+T("fix 1: marketKeyFor: keymap, then the suffix's learned bonus with history here, then the itemID; no API call with a ctx", function()
+  local P = fixWorld(nil)
+  local db, QF, today = P.QF.db, P.QF, P.QF.today()
+  local c = QF.ctx()
+  P.maps = 0
+  eq(QF.marketKeyFor(LOFTY, LNAME, nil, c), "14928", "nothing learned: the itemID")
+  db.sfxBonus["of the Defender"] = { b12754 = today }
+  db.h.F["14928:b12754"] = hist(P, { -2, -1 })
+  QF.fire(QF.onScanDone)
+  local row = { key = "14928:50:14333:0", itemKey = LOFTY }
+  eq(QF.marketKeyFor(row, LNAME, nil, c), "14928:b12754", "a browse row: its suffix's bonus")
+  eq(QF.marketKeyFor(LOFTY, LNAME, "Lofty Legguards", c), "14928:b12754", "an ItemKey and a base name")
+  eq(P.maps, 0, "with a ctx: no API call")
+  eq(QF.marketKeyFor({ itemID = 14928, itemLevel = 50, itemSuffix = 0, battlePetSpeciesID = 0 }, LNAME, nil, c), "14928",
+    "itemSuffix 0: no inference")
+  eq(QF.marketKeyFor({ itemID = 14928, itemLevel = 51, itemSuffix = 14333, battlePetSpeciesID = 0 }, nil, nil, c), "14928",
+    "no name: no inference")
+  eq(QF.marketKeyFor({ itemID = 14928, itemLevel = 51, itemSuffix = 14333, battlePetSpeciesID = 0 }, LNAME, nil, c), "14928:b12754",
+    "the nameless call cached nothing")
+  eq(QF.marketKeyFor({ itemID = 14928, itemLevel = 52, itemSuffix = 14333, battlePetSpeciesID = 0 }, "Lofty Legguards of the Bear", nil, c),
+    "14928", "another suffix: its own bonuses only")
+  db.keymap["14928:50:14333:0"] = "14928:b99"
+  eq(QF.marketKeyFor(row, LNAME, nil, c), "14928:b99", "a keymap entry always wins, over the cache too")
+  db.keymap["14928:50:14333:0"] = nil
+  eq(P.maps, 0, "still no API call")
+  P.maps = 0
+  eq(QF.marketKeyFor({ itemID = 14928, itemLevel = 53, itemSuffix = 14333, battlePetSpeciesID = 0 }, LNAME), "14928:b12754", "no ctx")
+  eq(P.maps, 1, "then the house costs one read")
+  P.maps = 0
+  eq(QF.marketKeyFor({ itemID = 14928, itemLevel = 54, itemSuffix = 0, battlePetSpeciesID = 0 }, LNAME), "14928", "itemID, no ctx")
+  eq(P.maps, 0, "the keymap and itemID steps read nothing")
+  -- a two-"of" suffix learned by base subtraction is found only with the base name
+  db.sfxBonus["of Power of the Owl"] = { b5 = today }
+  db.h.F["2000:b5"] = hist(P, { -1 })
+  local robe = { itemID = 2000, itemLevel = 9, itemSuffix = 7, battlePetSpeciesID = 0 }
+  eq(QF.marketKeyFor(robe, "Robe of Power of the Owl", "Robe", c), "2000:b5", "base subtraction")
+  QF.fire(QF.onScanDone)
+  eq(QF.marketKeyFor(robe, "Robe of Power of the Owl", nil, c), "2000", "without the base: the last of-tail, not learned")
+end)
+
+T("fix 1: candidates: only those with history in this house; the newest day, then the most points", function()
+  local P = fixWorld(nil)
+  local db, QF, today = P.QF.db, P.QF, P.QF.today()
+  local F, G = { house = "F" }, { house = "G" }
+  db.sfxBonus["of the Physician"] = { b12748 = today, b12911 = today }
+  local ik = { itemID = 14937, itemLevel = 55, itemSuffix = 14328, battlePetSpeciesID = 0 }
+  local name = "Heroic Pauldrons of the Physician"
+  db.h.G["14937:b12911"] = hist(P, { -3, -2, -1, 0 })
+  eq(QF.marketKeyFor(ik, name, nil, F), "14937", "history only in the other house: none here")
+  eq(QF.marketKeyFor(ik, name, nil, G), "14937:b12911", "and that house finds it")
+  db.h.F["14937:b12748"] = hist(P, { -5, -4 })
+  QF.fire(QF.onScanDone)
+  eq(QF.marketKeyFor(ik, name, nil, F), "14937:b12748", "two bonuses, one with history here: that one")
+  db.h.F["14937:b12911"] = hist(P, { -1 })
+  QF.fire(QF.onScanDone)
+  eq(QF.marketKeyFor(ik, name, nil, F), "14937:b12911", "both: the newest day, over more points")
+  db.h.F["14937:b12748"], db.h.F["14937:b12911"] = hist(P, { -1 }), hist(P, { -5, -4 })
+  QF.fire(QF.onScanDone)
+  eq(QF.marketKeyFor(ik, name, nil, F), "14937:b12748", "swapped, so either visit order meets the longer, older one second")
+  db.h.F["14937:b12748"] = hist(P, { -3, -2, -1 })
+  QF.fire(QF.onScanDone)
+  eq(QF.marketKeyFor(ik, name, nil, F), "14937:b12748", "the same newest day: the most points")
+  db.h.F["14937:b12748"], db.h.F["14937:b12911"] = hist(P, { -1 }), hist(P, { -4, -3, -2, -1 })
+  QF.fire(QF.onScanDone)
+  eq(QF.marketKeyFor(ik, name, nil, F), "14937:b12911", "and the other way round")
+end)
+
+T("fix 1: inferred keys: session cache per house, cleared by a scan or a new bonus; never written to db.keymap", function()
+  local P = fixWorld(nil)
+  local db, QF, today = P.QF.db, P.QF, P.QF.today()
+  local F = { house = "F" }
+  local writes, store = 0, {}
+  db.keymap = setmetatable({}, { __index = store, __newindex = function(_, k, v) writes = writes + 1; store[k] = v end })
+  db.sfxBonus["of the Defender"] = { b12754 = today }
+  db.h.F["14928:b12754"] = hist(P, { -1 })
+  eq(QF.marketKeyFor(LOFTY, LNAME, nil, F), "14928:b12754", "inferred")
+  eq(QF.itemKeyOf("14928:b12754"), "14928:50:14333:0", "the reverse lookup finds the inferred ItemKey")
+  db.h.F["14928:b12754"] = nil
+  eq(QF.marketKeyFor(LOFTY, LNAME, nil, F), "14928:b12754", "cached for the session")
+  QF.fire(QF.onScanDone)
+  eq(QF.marketKeyFor(LOFTY, LNAME, nil, F), "14928", "a scan clears it: no history now, the itemID")
+  eq(QF.itemKeyOf("14928:b12754"), nil, "and the reverse lookup forgets it")
+  db.h.F["14928:b12755"] = hist(P, { -1 })
+  db.sfxBonus["of the Defender"].b12755 = today -- set directly: learnSuffix would clear the cache
+  eq(QF.marketKeyFor(LOFTY, LNAME, nil, F), "14928", "the miss is cached too")
+  db.sfxBonus["of the Defender"].b12755 = nil
+  QF.learnSuffix("Lofty Legguards of the Defender", "Lofty Legguards", nil, "14928:b12755")
+  eq(QF.marketKeyFor(LOFTY, LNAME, nil, F), "14928:b12755", "a new bonus for the suffix clears it")
+  eq(writes, 0, "inference never writes db.keymap"); eq(next(store), nil)
+  db.keymap = { ["14928:51:14333:0"] = "14928:b12755" } -- the same link key as the inferred 14928:50:14333:0
+  eq(QF.itemKeyOf("14928:b12755"), "14928:51:14333:0", "the reverse lookup: keymap first")
+  db.keymap = {}
+  P.map = 1446 -- Tanaris: the goblin AH
+  eq(QF.itemKeyOf("14928:b12755"), nil, "inferred keys of the faction AH are not the goblin AH's")
+end)
+
+T("fix 1: learning suffix bonuses from scan rows, item search results and the keymap at login", function()
+  local KN = "|cnIQ2:|Hitem:10129::::::::1:1491::1:1:12755:1:28:5252:::::|h[Name of the Knight]|h|r"
+  local P = fixWorld({ log = {
+      { t = 1, e = "buy", name = "Name of the Knight", link = KN }, -- base not cached; the keymap says it is a variant
+      { t = 2, e = "buy", name = "Robe of the Eagle", link = link(10130, "Robe of the Eagle", 12718) }, -- itemSuffix 0 in the keymap
+      { t = 3, e = "buy", name = "Pants of the Owl", link = link(7414, "Pants of the Owl", 12720) }, -- base cached
+      { t = 4, e = "post", link = (KN:gsub("%[.-%]", "[]")) }, -- a later "[]" link, no name: the one found stays
+      { t = 5, e = "post", name = "Cap of the Knight", link = link(10131, "", 12756) }, -- only "[]" links: the entry's name
+    }, keymap = { ["10129:30:14334:0"] = "10129:b12755", ["10131:30:14334:0"] = "10131:b12756", ["10130:20:0:0"] = "10130:b12718", ["3842:31:7:0"] = "3842:b9" } },
+    { [7414] = "Pants" })
+  local today = P.QF.today()
+  local sb = P.QF.db.sfxBonus
+  eq(sb["of the Knight"] and sb["of the Knight"].b12755, today, "keymap entry with itemSuffix > 0 and a log name")
+  eq(sb["of the Knight"] and sb["of the Knight"].b12756, today, "a link with an empty name: the entry's own name")
+  eq(sb["of the Eagle"], nil, "itemSuffix 0 and no base: no guess")
+  eq(sb["of the Owl"] and sb["of the Owl"].b12720, today, "a log link with its base name")
+  eq(keys(sb), "of the Knight|of the Owl", "nothing else: no log name for 3842:b9")
+  -- item search results: the event's ItemKey says whether the rows are a suffix variant
+  P.fire("AUCTION_HOUSE_SHOW")
+  local MK = { itemID = 15000, itemLevel = 40, itemSuffix = 14303, battlePetSpeciesID = 0 }
+  P.search = { { auctionID = 1, itemLink = link(15000, "Boots of the Monkey", 12721), buyoutAmount = 10, quantity = 1, itemKey = MK },
+    { auctionID = 2, itemLink = link(15000, "Boots of the Monkey", 12722), buyoutAmount = 11, quantity = 1, itemKey = MK },
+    { auctionID = 3, itemLink = link(15000, "", 12723), buyoutAmount = 12, quantity = 1, itemKey = MK } }
+  P.fire("ITEM_SEARCH_RESULTS_UPDATED", MK)
+  eq(keys(sb["of the Monkey"]), "b12721|b12722", "every result's bonus; an uncached name teaches nothing")
+  local PK = { itemID = 15001, itemLevel = 40, itemSuffix = 0, battlePetSpeciesID = 0 }
+  P.search = { { auctionID = 4, itemLink = link(15001, "Gloves of the Bear", 12730), buyoutAmount = 10, quantity = 1, itemKey = PK } }
+  P.fire("ITEM_SEARCH_RESULTS_UPDATED", PK)
+  eq(sb["of the Bear"], nil, "itemSuffix 0: no base name, no guess")
+  -- scan rows: base subtraction, the row's link key
+  local function row(id, name, bonus) return { id = id, q = 2, count = 1, buyout = 9000, left = 3, link = link(id, name, bonus), name = name } end
+  P.rows = { row(7414, "Pants of the Whale", 12740), row(7414, "Pants", nil), row(3842, "Green of the Fox", 12741),
+    row(7414, "Pants of the Tiger") }
+  P.rows[4].link = "|cff0070dd|Hbattlepet:4321:25:3:1200:300:300:0000000000000000|h[Pet]|h|r"
+  P.base[3842] = nil
+  P.QF.startScan(); runScan(P)
+  eq(sb["of the Whale"] and sb["of the Whale"].b12740, today, "a scan row teaches its suffix's bonus")
+  eq(sb["of the Fox"], nil, "base not cached: nothing")
+  eq(P.QF.db.suffixSeen["of the Tiger"], today, "a row with no item key part still teaches the suffix")
+  eq(sb["of the Tiger"], nil, "but no bonus")
+end)
+
+T("fix 1: db.sfxBonus is written only for a new suffix, a new bonus or a new day", function()
+  local P = fixWorld(nil)
+  local QF = P.QF
+  local function counted(t, n) return setmetatable({}, { __index = t, __newindex = function(_, k, v) n[1] = n[1] + 1; rawset(t, k, v) end }) end
+  local top, inner = { 0 }, { 0 }
+  local raw = {}
+  QF.db.sfxBonus = counted(raw, top)
+  QF.learnSuffix("Pants of the Bear", "Pants", nil, "7:b1")
+  eq(top[1], 1, "a new suffix")
+  local parts = raw["of the Bear"]
+  raw["of the Bear"] = counted(parts, inner)
+  QF.learnSuffix("Boots of the Bear", "Boots", nil, "8:b1")
+  eq(top[1] + inner[1], 1, "same part, same day: no write")
+  QF.learnSuffix("Boots of the Bear", "Boots", nil, "8:b2")
+  eq(inner[1], 1, "a new part"); eq(top[1], 1)
+  QF.learnSuffix("Boots of the Bear", "Boots", nil, "8"); QF.learnSuffix("Boots of the Bear", "Boots", nil, "p:12")
+  QF.learnSuffix("Boots of the Bear", "Boots"); QF.learnSuffix("Robe of Power", nil, false, "9:b3")
+  eq(top[1] + inner[1], 2, "no part (plain or pet key, no key) or no suffix: no write")
+  P.time = P.time + 86400
+  QF.learnSuffix("Pants of the Bear", "Pants", nil, "7:b1")
+  eq(inner[1], 2, "a new day"); eq(parts.b1, QF.today())
+end)
+
 print(("%d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

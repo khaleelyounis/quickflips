@@ -60,6 +60,7 @@ Implement exactly these names; the other worker relies on them.
     h = { F = {}, G = {} },        -- key -> Core history string
     sold = { F = {}, G = {} },     -- key -> Core.pushSold string (early-vanish prices)
     keymap = {},                   -- Core.itemKeyString(itemKey) -> link key learned from item searches
+    sfxBonus = {},                 -- suffix text -> { [link key part, e.g. "b12754"] = day } (docs/FIX1_SPEC.md)
     log = {},                      -- Ledger events (see capture), append-only
     searches = {},                 -- saved searches (Sniper.lua owns the shape)
   }
@@ -174,9 +175,9 @@ Implement exactly these names; the other worker relies on them.
   - Run `Core.browseDiff(QF.snipe.prev[searchName], rows)`. Store the returned map in `QF.snipe.prev[searchName]` (memory only) when judging finishes, so a dropped batch is flagged NEW again.
   - **Judging is time-sliced** (5 ms slices on OnUpdate; the event handler itself only builds rows and diffs, about 2 ms, so a frame that runs both stays near 7 ms): a 500-row batch costs tens of ms once history builds up. A new Next press or the AH closing drops the unfinished batch; `status` stays `query` until it finishes, then becomes `done` unless a press or deal click changed it meanwhile. Closing the AH clears `status`.
   - **For each row:**
-    - market key = `db.keymap[row.key]` or `tostring(itemKey.itemID)`;
-    - `vendor = select(11, C_Item.GetItemInfo(itemKey.itemID))` (may be nil if not cached);
-    - `deal = QF.dealFor(row.min, mkey, itemID, vendor)`.
+    - market key = `QF.marketKeyFor(row, name, base, ctx)`: `db.keymap[row.key]`, else for `itemSuffix > 0` the suffix's learned bonus with history here, else `tostring(itemKey.itemID)` (docs/FIX1_SPEC.md);
+    - `base, ..., vendor = C_Item.GetItemInfo(itemKey.itemID)` (may be nil if not cached);
+    - `deal = QF.dealFor(row.min, mkey, itemID, vendor, nil, ctx)`, with the same one `QF.ctx()`.
   - **Filters:**
     - `ilvlMin/ilvlMax` against `itemKey.itemLevel`, where 0 means no limit;
     - `suffixes`, checked against `C_AuctionHouse.GetItemKeyInfo(itemKey)`'s `itemName`, skipped when nil;
@@ -239,7 +240,8 @@ Implement exactly these names; the other worker relies on them.
 - **Phase 4** (docs/PHASE4_SPEC.md B-C, item 124):
   - A third tab, **Market** (MarketUI.lua, after LedgerUI.lua in the TOC), which works docked and floating. `QF.showMarket(item)` shows `{name, key, quality, link}` there: a Snipe deal (right-click), `QF.ui.ledgerItem(name)` (right-click in any Ledger view), a scan list row (click) or a name typed in the Item box and Enter (Snipe deals, both scan lists and the ledger's names; the first A-Z containing the text, an exact name first, with "1 of N matches").
   - Shift-click is not built: on forever `ChatEdit_InsertLink` is only a deprecated alias (Blizzard_DeprecatedChatInfo, loaded with the `loadDeprecationFallbacks` CVar) and Blizzard calls `ChatFrameUtil.InsertLink` itself, so a hook on the global never runs.
-  - **Ctrl-click** on a Scan deals row while the AH is open is one `QF.openDeal` (one `SendSearchQuery`) against the default deal rule, then the Snipe tab. The ItemKey comes from `db.keymap` (an earlier item search of that link key), else `{itemID, C_Item.GetDetailedItemLevelInfo(link), 0, 0}` (a suffix variant's `itemSuffix` is not in its link). With the AH closed the row only shows the item, and its tooltip says "Open the auction house".
+  - **Ctrl-click** on a Scan deals row while the AH is open is one `QF.openDeal` (one `SendSearchQuery`) against the default deal rule, then the Snipe tab. The ItemKey comes from `QF.itemKeyOf(key)` (`db.keymap`, an earlier item search of that link key, else an ItemKey a browse row inferred this session), else `{itemID, C_Item.GetDetailedItemLevelInfo(link), 0, 0}` (a suffix variant's `itemSuffix` is not in its link). With the AH closed the row only shows the item, and its tooltip says "Open the auction house". A row with no ItemKey (a pet never searched) promises no Ctrl-click search.
+  - Both lists show only when their `house` is `QF.house()`; otherwise they are empty ("Run a Scan here to fill this").
   - Built once: the Item box, 8 cards, 14 bar frames with one texture each, 2 x 24 hour cells, two lists (`makeTable`, 6 rows). A refresh only sets text, colours, heights and visibility. It runs on show, on a choice, and on `onScanDone` / `onLog` while visible.
   - Best hours use the item's class, or every class when that class shows activity in fewer than 3 hours.
   - The Snipe deal badges show a red **TRAP** first; `makeTable` takes `t.right(item)` for right-clicks (rows then register `LeftButtonUp` and `RightButtonUp`).

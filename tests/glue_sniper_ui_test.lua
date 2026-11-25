@@ -208,6 +208,11 @@ local STUBS = {
     return d, m, m and "M", S.stats and S.stats[key] -- the Core.stats behind the market value
   end,
   learnSuffix = function() end,
+  ctx = function() return { house = "F", today = 1, copperOK = true } end,
+  marketKeyFor = function(x) -- Data.lua's, for a row or an ItemKey: the keymap, else the itemID here
+    local k = x.itemKey or x
+    return db.keymap[Core.itemKeyString(k)] or tostring(k.itemID)
+  end,
   suffixes = function() return S.sfx or {} end, -- Data.lua's A-Z union of seen and saved suffixes
   ledger = function() return { byName = S.byName or {} } end, -- Mail.lua's cached build: name -> { item = L.byItem row }
 }
@@ -1254,6 +1259,34 @@ T("panel follows the AH; ticker runs only while shown", function()
   eq(panel.__shown, false, "toggle hides")
   QF.togglePanel()
   eq(panel.__shown, true, "toggle shows")
+end)
+
+T("fix 1: judge asks Data for the market key (row, name, base name, the quote's ctx); a link-less result asks it too", function()
+  setAH(true)
+  db.searches = { search { name = "MK" } }
+  S.items[107] = { name = "Gauntlets", vendor = 10 }
+  S.keyInfo[107] = { itemName = "Gauntlets of the Bear", quality = 2 }
+  S.browse = { browseRow(107, 1000) }
+  S.browse[1].itemKey.itemSuffix = 5
+  db.keymap["107:0:5:0"] = "107:b1"
+  MARKET["107:b1"] = 100000
+  local ctxs = count("QF.ctx")
+  G.QuickFlips_Next()
+  browse()
+  local a = lastCall("QF.marketKeyFor").args
+  eq(a[1].key, "107:0:5:0", "the browse row"); eq(a[2], "Gauntlets of the Bear", "its name"); eq(a[3], "Gauntlets", "the base name")
+  eq(count("QF.ctx"), ctxs + 1, "one ctx for the row")
+  eq(type(a[4]), "table", "passed on"); eq(lastCall("QF.dealFor").args[6], a[4], "the quote uses the same one")
+  eq(QF.snipe.deals[1].key, "107:b1", "the deal keeps that key")
+  QF.openDeal(QF.snipe.deals[1])
+  S.search = { { auctionID = 9, buyoutAmount = 1000, quantity = 1, containsOwnerItem = false, containsAccountItem = false } }
+  local asked = count("QF.marketKeyFor")
+  fire("ITEM_SEARCH_RESULTS_UPDATED", S.browse[1].itemKey)
+  eq(count("QF.marketKeyFor"), asked + 1, "no link: the ItemKey's market key")
+  eq(lastCall("QF.marketKeyFor").args[2], "Gauntlets of the Bear", "with the key info's name")
+  eq(lastCall("QF.dealFor").args[2], "107:b1", "quoted under it")
+  eq(QF.snipe.target and QF.snipe.target.auctionID, 9, "and armed")
+  QF.snipe.target, db.keymap["107:0:5:0"] = nil, nil
 end)
 
 T("nothing touches AuctionHouseFrame; no pcall around PlaceBid; only allowed globals written", function()

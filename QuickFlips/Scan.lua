@@ -10,8 +10,6 @@ local KEEP = {
 local NONE = {}
 local READING = { wait = true, main = true, retrywait = true, retry = true } -- phases that need the replicate data
 
-QF.onScanDone = QF.hooks()
-
 local scan -- the running scan, nil when idle
 local step
 local frame = CreateFrame("Frame")
@@ -69,9 +67,9 @@ local function readRow(s, i, isRetry)
     base, _, _, _, _, _, _, _, _, _, vendor = C_Item.GetItemInfo(itemID)
     s.base[itemID], s.vendor[itemID] = base or false, vendor -- vendor price: deal deposits, from the same read
   end
-  if base and name ~= base then QF.learnSuffix(name, base) end
   local link = C_AuctionHouse.GetReplicateItemLink(i)
   local key = QF.keyFromLink(link)
+  if base and name ~= base then QF.learnSuffix(name, base, nil, key) end -- its suffix, and the bonus it carries here
   if not key then return unread(s, itemID, cls) end
   local unit = math.floor(buyout / count)
   local a = add(s, key, unit)

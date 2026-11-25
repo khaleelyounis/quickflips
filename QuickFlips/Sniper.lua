@@ -124,12 +124,13 @@ local function judge(s, row, isNew, slots)
   local name = info and info.itemName
   if name and (k.itemSuffix or 0) > 0 then QF.learnSuffix(name, nil, true) end -- a suffix variant: learn its suffix
   if name and #s.suffixes > 0 and not hasSuffix(name, s.suffixes) then return end
-  local vendor = select(11, C_Item.GetItemInfo(id))
-  local key = QF.db.keymap[row.key] or tostring(id) -- the market key: the link key an item search taught, else the itemID
-  local deal, market, source, st = QF.dealFor(row.min, key, id, vendor)
+  local base, _, _, _, _, _, _, _, _, _, vendor = C_Item.GetItemInfo(id)
+  local c = QF.ctx() -- one read for the market key and the quote
+  local key = QF.marketKeyFor(row, name, base, c)
+  local deal, market, source, st = QF.dealFor(row.min, key, id, vendor, nil, c)
   if not deal or not isDeal(s, row.min, deal, market) then return end
   return { row = row, key = key, deal = deal, market = market, source = source, st = st, isNew = isNew, search = s,
-    name = name or C_Item.GetItemInfo(id) or ("item " .. id), quality = info and info.quality or C_Item.GetItemQualityByID(id), uncollected = s.uncollected }
+    name = name or base or ("item " .. id), quality = info and info.quality or C_Item.GetItemQualityByID(id), uncollected = s.uncollected }
 end
 
 local function finish(j)
@@ -207,7 +208,8 @@ local function onItem(itemKey)
     local id, link = itemKey.itemID, r.itemLink
     local info = C_AuctionHouse.GetItemKeyInfo(itemKey)
     local unit = math.floor(r.buyoutAmount / math.max(r.quantity or 1, 1))
-    local deal, market = QF.dealFor(unit, QF.keyFromLink(link) or tostring(id), id, select(11, C_Item.GetItemInfo(id)), link)
+    local deal, market = QF.dealFor(unit, QF.keyFromLink(link) or QF.marketKeyFor(itemKey, info and info.itemName), id,
+      select(11, C_Item.GetItemInfo(id)), link)
     local o = st.opened
     -- the listed one may have sold meanwhile: arm Buy only while the cheapest left is still a deal
     if unit > o.row.min and not (deal and isDeal(o.search, unit, deal, market)) then

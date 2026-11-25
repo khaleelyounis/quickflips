@@ -44,7 +44,7 @@ end
 local W = { time = 1795549090, ms = 0, money = 10 ^ 9, ready = true, map = 1456, hasTransmog = true,
   rows = {}, browse = {}, search = {}, owned = {}, keyInfo = {}, items = {}, loaded = {}, inbox = {},
   timers = {}, tickers = {}, printed = {}, tooltipHooks = {} }
-local CLASS = { [3842] = 4, [9774] = 4, [12998] = 2, [2589] = 4, [118] = 0, [2000] = 15, [3843] = 4, [5000] = 4 }
+local CLASS = { [14928] = 4, [3842] = 4, [9774] = 4, [12998] = 2, [2589] = 4, [118] = 0, [2000] = 15, [3843] = 4, [5000] = 4 }
 
 -- mock frames: any CamelCase method exists and is recorded; mock state lives in __ fields
 local frames, M, Obj = {}, {}, {}
@@ -211,7 +211,7 @@ local API = {
       if r.missing and not (r.loads and W.loaded[r.id]) then
         return "", nil, r.count, -1, nil, 1, nil, 0, 0, r.buyout, 0, nil, nil, nil, nil, 0, r.id, false
       end
-      return "x", nil, r.count, r.q, nil, 1, nil, 0, 0, r.buyout, 0, nil, nil, nil, nil, 0, r.id, true
+      return r.name or "x", nil, r.count, r.q, nil, 1, nil, 0, 0, r.buyout, 0, nil, nil, nil, nil, 0, r.id, true
     end,
     GetReplicateItemLink = function(i) return W.rows[i + 1].link end,
     GetReplicateItemTimeLeft = function(i) return W.rows[i + 1].left end,
@@ -816,8 +816,8 @@ T("market: typed names, the scan lists and their rows; Ctrl-click is one item se
   W.ctrl = false
   QF.db.flooded = nil
   QF.fire(QF.onScanDone)
-  eq(fl.empty.__shown, true, "Run a Scan to fill this")
-  eq(fl.empty.__text, "Run a Scan to fill this")
+  eq(fl.empty.__shown, true, "Run a Scan here to fill this")
+  eq(fl.empty.__text, "Run a Scan here to fill this")
   click(find(function(f) return f.__text == "Scan deals (2)" end))
   eq(#violations, 0, table.concat(violations, "; "))
 end)
@@ -832,6 +832,50 @@ T("market: refreshes create no frames, font strings or textures", function()
   QF.fire(QF.onLog, {})
   mlist().__scripts.OnMouseWheel(mlist(), -1)
   eq(created(), n, "nothing created")
+end)
+
+T("market lists: only the scan of the current house; a pet row promises a Ctrl-click search only when one is sent", function()
+  click(mtab("Market"))
+  local deals, flooded = QF.db.scanDeals, QF.db.flooded
+  QF.db.scanDeals = { t = W.time, house = "G", list = {
+    { key = "3842", link = GIL, name = "Green Iron Leggings", quality = 2, price = 30000, profit = 5000 } } }
+  QF.db.flooded = { t = W.time, house = "G", list = { { key = "2000", name = "Filler", quality = 2, n = 20, ratio = 2.5 } } }
+  QF.fire(QF.onScanDone)
+  ok(find(function(f) return f.__text == "Scan deals (0)" end), "a goblin scan at the faction AH: no deals")
+  ok(find(function(f) return f.__text == "Flooded markets (0)" end), "and no floods")
+  local list = mlist()
+  eq(list.empty.__shown, true, "the empty state"); eq(list.empty.__text, "Run a Scan here to fill this")
+  eq(list.rows[1].__shown, false, "no row")
+  eq(mtext("From the scan at"), nil, "no age line")
+  typeName("filler")
+  eq(mbox.__text, "filler", "its names are not offered")
+  ok(find(function(f) return f.__text == "|cff808080No item matches that name|r" end), "no match")
+  local map = W.map
+  W.map = 1446 -- Tanaris: the goblin AH opens while the tab shows
+  fire("AUCTION_HOUSE_SHOW")
+  ok(find(function(f) return f.__text == "Scan deals (1)" end), "at the goblin AH they show")
+  eq(mtext("From the scan at"), "From the scan at " .. os.date("%H:%M", W.time), "with their age")
+  W.map = map
+  QF.db.scanDeals = { t = W.time, house = "F", list = { { key = "p:1234", name = "Pet", quality = 3, price = 10000, profit = 20000 } } }
+  QF.fire(QF.onScanDone)
+  local r1, lines, sent = mlist().rows[1], count("GameTooltip:AddLine"), count("C_AuctionHouse.SendSearchQuery")
+  r1.__scripts.OnEnter(r1)
+  eq(lastCall("GameTooltip:SetText").args[1], "Pet", "the pet's name")
+  eq(count("GameTooltip:AddLine"), lines, "a pet never searched: no Ctrl-click promise")
+  W.ctrl = true; click(r1); W.ctrl = false
+  eq(count("C_AuctionHouse.SendSearchQuery"), sent, "and Ctrl-click sends nothing")
+  QF.db.keymap["82800:25:0:1234"] = "p:1234"
+  r1.__scripts.OnEnter(r1)
+  eq(count("GameTooltip:AddLine"), lines + 1, "a pet an item search taught: one line")
+  eq(lastCall("GameTooltip:AddLine").args[1], "Ctrl-click: search it, ready to Buy", "the promise")
+  W.ctrl = true; click(r1); W.ctrl = false
+  eq(count("C_AuctionHouse.SendSearchQuery"), sent + 1, "and sent")
+  eq(Core.itemKeyString(lastCall("C_AuctionHouse.SendSearchQuery").args[1]), "82800:25:0:1234", "its ItemKey")
+  W.search = {}
+  fire("ITEM_SEARCH_RESULTS_UPDATED", lastCall("C_AuctionHouse.SendSearchQuery").args[1])
+  QF.db.keymap["82800:25:0:1234"] = nil
+  QF.db.scanDeals, QF.db.flooded = deals, flooded
+  eq(#violations, 0, table.concat(violations, "; "))
 end)
 
 T("tooltip lines: trend, Your flips, Last buy / sell, Open lots, TRAP; the ledger is built once, not per tooltip", function()
@@ -986,6 +1030,71 @@ T("market floating (AH closed): it renders; Ctrl-click searches nothing; the hin
   eq(mbox.__text, "Green Iron Leggings", "the row's item")
   r1.__scripts.OnEnter(r1)
   eq(lastCall("GameTooltip:AddLine").args[1], "Ctrl-click search: Open the auction house", "hint")
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("fix 1: Lofty Legguards of the Defender at 26969c is a deal on the user's Plate search once a scan row taught its bonus", function()
+  fire("AUCTION_HOUSE_SHOW")
+  local LOFTY = "|cnIQ2:|Hitem:14928::::::::1:1491::1:1:12754:1:28:4550:::::|h[Lofty Legguards of the Defender]|h|r"
+  local function days(...) -- the three days before today
+    local p = {}
+    for i, m in ipairs({ ... }) do p[i] = pt(QF.today() - 4 + i, m) end
+    return Core.encode(p)
+  end
+  QF.db.h.F["14928:b12754"] = days(89000, 91000, 90000) -- the variant's lows: about 9g
+  QF.db.h.F["14928"] = days(30000, 30000, 30000) -- the plain itemID's
+  W.items[14928] = { name = "Lofty Legguards", vendor = 12670 }
+  W.keyInfo[14928] = { itemName = "Lofty Legguards of the Defender", quality = 2, isEquipment = true }
+  local plate = { name = "Plate", text = "", classes = { 4, { class = 4, sub = 4 } }, qualities = { 2, 3, 4 }, minLevel = 45,
+    maxLevel = 60, ilvlMin = 0, ilvlMax = 400, maxPct = 0.7, minProfit = 10000, uncollected = false, vendor = true, sound = true,
+    rotate = true, suffixes = { "of the Champion", "of the Defender", "of the Knight", "of the Physician" } }
+  for _, inv in ipairs({ 1, 2, 3, 16, 5, 9, 10, 6, 7, 8, 11, 12 }) do plate.classes[#plate.classes + 1] = { class = 4, inv = inv } end
+  local searches = QF.db.searches
+  QF.db.searches, QF.snipe.i = { plate }, 0
+  W.browse = { { itemKey = { itemID = 14928, itemLevel = 50, itemSuffix = 14333, battlePetSpeciesID = 0 }, minPrice = 26969,
+    totalQuantity = 1, containsOwnerItem = false } }
+  local function snipe()
+    pressBinding(bindingBody)
+    fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    local from = #calls
+    tick()
+    local api, clocks = {}, 0 -- the calls between the slice's first two clock reads: judging the one row
+    for i = from + 1, #calls do
+      if calls[i].name == "debugprofilestop" then clocks = clocks + 1 elseif clocks == 1 then api[#api + 1] = calls[i].name end
+    end
+    table.sort(api)
+    return table.concat(api, ",")
+  end
+  eq(QF.db.sfxBonus["of the Defender"], nil, "nothing learned yet")
+  local before = snipe()
+  eq(#QF.snipe.deals, 0, "without the suffix's bonus: judged on the itemID's 3g, no deal (the old behaviour)")
+  advance(901)
+  slash("scan")
+  W.rows = { { id = 14928, q = 2, count = 1, buyout = 90000, left = 3, link = LOFTY, name = "Lofty Legguards of the Defender" } }
+  fire("REPLICATE_ITEM_LIST_UPDATE")
+  for _ = 1, 50 do
+    if not QF.scanState().running then break end
+    if tick() == 0 then advance(3) end
+  end
+  eq(QF.scanState().running, false, "scan finished")
+  eq(QF.db.sfxBonus["of the Defender"].b12754, QF.today(), "the scan row taught of the Defender -> b12754")
+  local api = snipe()
+  local d = QF.snipe.deals[1]
+  eq(#QF.snipe.deals, 1, "now a deal")
+  eq(d.key, "14928:b12754", "under the suffix's link key"); eq(d.market, 90000, "9g"); eq(d.source, "M")
+  eq(d.row.min, 26969, "at 2g 69s 69c"); ok(d.deal.profit >= 10000, "past minProfit: " .. d.deal.profit)
+  eq(QF.db.keymap["14928:50:14333:0"], nil, "inferred, not written to db.keymap")
+  QF.db.scanDeals = { t = W.time, house = "F", list = { { key = "14928:b12754", link = LOFTY, name = "Lofty Legguards of the Defender",
+    quality = 2, price = 26969, profit = 40000 } } }
+  click(mtab("Market"))
+  click(find(function(f) return type(f.__text) == "string" and f.__text:find("^Scan deals") and f.__parent == mpage() end))
+  W.ctrl = true; click(mlist().rows[1]); W.ctrl = false
+  eq(Core.itemKeyString(lastCall("C_AuctionHouse.SendSearchQuery").args[1]), "14928:50:14333:0",
+    "Ctrl-click on the scan deal searches the ItemKey the browse row inferred, not itemSuffix 0")
+  eq(api, "C_AuctionHouse.GetItemKeyInfo,C_AuctionHouse.SupportsCopperValues,C_Item.GetItemInfo,C_Map.GetBestMapForUnit,"
+    .. "GetServerTime,GetServerTime", "judging reads what it read before the fix: key info, item info, one ctx, the day")
+  eq(before, api, "with or without a learned bonus")
+  QF.db.searches = searches
   eq(#violations, 0, table.concat(violations, "; "))
 end)
 

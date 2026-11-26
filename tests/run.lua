@@ -80,7 +80,7 @@ for _, f in ipairs(TESTS) do
   if not chunk then
     fail(f .. ": " .. tostring(err))
   else
-    setfenv(chunk, setmetatable({ ns = ns, T = T, eq = eq, near = near }, { __index = _G }))
+    setfenv(chunk, setmetatable({ ns = ns, T = T, eq = eq, near = near, root = root }, { __index = _G }))
     local ok, rerr = pcall(chunk)
     if not ok then fail(f .. " crashed: " .. tostring(rerr)) end
   end

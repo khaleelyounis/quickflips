@@ -90,6 +90,21 @@ T("replay: cancel cost adds to sunk and lot returns to unposted", function()
   eq(r.open[1].posted, true)
 end)
 
+T("replay: a post records its unit ask and key on the lot and its flip; expired and cancel clear the ask", function()
+  local function post(t, amt, qty, key) return { t = t, e = "post", name = "Mail", amt = amt, qty = qty, key = key, dep = 1 } end
+  local r = L.replay({ ev(1, "buy", "Mail", { amt = 100 }), post(2, 9001, 2, "7:b1") })
+  eq(r.open[1].ask, 4500, "per unit, rounded down"); eq(r.open[1].key, "7:b1")
+  r = L.replay({ ev(1, "buy", "Mail", { amt = 100 }), post(2, 900, nil, "7:b1"), ev(3, "expired", "Mail") })
+  eq(r.open[1].ask, nil, "expired: no ask"); eq(r.open[1].key, "7:b1", "the key stays")
+  r = L.replay({ ev(1, "buy", "Mail", { amt = 100 }), post(2, 900, 1, "7:b1"), ev(3, "cancel", "Mail", { cost = 0 }) })
+  eq(r.open[1].ask, nil, "cancel: no ask")
+  r = L.replay({ ev(1, "buy", "Mail", { amt = 100 }), post(2, 900, 1, "7:b1"), ev(3, "expired", "Mail"), post(4, 800, 1),
+    ev(5, "sold", "Mail", { amt = 760 }) })
+  eq(r.flips[1].ask, 800, "the flip asks what its last post asked"); eq(r.flips[1].key, "7:b1", "a post without a key keeps it")
+  r = L.replay({ ev(1, "buy", "Mail", { amt = 100 }), post(2, nil, 1), ev(3, "sold", "Mail", { amt = 760 }) })
+  eq(r.flips[1].ask, nil, "no amount: no ask")
+end)
+
 T("replay: expired/cancel with no posted lot is ignored", function()
   local r = L.replay({
     ev(1, "buy", "Ore", { amt = 100 }),

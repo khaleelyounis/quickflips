@@ -225,78 +225,6 @@ T("pushSold / soldList", function()
   eq(C.pushSold("", 3000000000), "3000000000", "2^31+ copper")
 end)
 
-T("marketValue sources", function()
-  local hist = C.encode({ pt(95, 300, 0, 1, 1), pt(97, 100, 0, 1, 1), pt(98, 200, 0, 1, 1), pt(99, 400, 0, 1, 1) })
-  -- E: three or more sold prices
-  local v, src, n = C.marketValue({ sold = { 300, 100, 200 }, hist = hist, lastSale = 50, today = 100 })
-  eq(v, 200); eq(src, "E"); eq(n, 3)
-  -- fewer than 3 sold falls through to M (days 97,98,99 within d > 93; 95 also qualifies)
-  v, src, n = C.marketValue({ sold = { 1, 2 }, hist = hist, lastSale = 50, today = 100, minDays = 3 })
-  eq(src, "M"); eq(n, 4); eq(v, 250) -- median of 300,100,200,400 = floor(250)
-  -- M respects the 7 day window and minDays
-  v, src, n = C.marketValue({ hist = hist, lastSale = 50, today = 105, minDays = 3 })
-  eq(src, "S"); eq(v, 50); eq(n, 1) -- only day 99 is within d > 98
-  -- S
-  v, src, n = C.marketValue({ hist = "", lastSale = 77, today = 100, minDays = 3 })
-  eq(v, 77); eq(src, "S"); eq(n, 1)
-  -- nil
-  eq(C.marketValue({ today = 100, minDays = 3 }), nil)
-  eq(C.marketValue({ sold = { 1 }, hist = "", today = 100, minDays = 3 }), nil)
-end)
-
-T("marketValue M with exactly minDays points", function()
-  local hist = C.encode({ pt(97, 100, 0, 1, 1), pt(98, 200, 0, 1, 1), pt(99, 300, 0, 1, 1) })
-  local v, src, n = C.marketValue({ hist = hist, today = 100, minDays = 3 })
-  eq(v, 200); eq(src, "M"); eq(n, 3)
-  local _, s2 = C.marketValue({ hist = hist, today = 100, minDays = 4 })
-  eq(s2, nil)
-end)
-
-T("deal basics", function()
-  -- market 100000, 5% cut, deposit 200, str 0.5 -> posts 2, copperOK
-  local d = C.deal(50000, { market = 100000, cut = 0.05, deposit = 200, str = 0.5, samples = 5, copperOK = true })
-  eq(d.posts, 2)
-  eq(d.net, 95000 - 400)
-  eq(d.profit, 94600 - 50000)
-  near(d.roi, 44600 / 50000)
-  eq(d.confidence, 1)
-  eq(d.score, d.profit)
-  eq(d.vendorFlip, false)
-  eq(d.vendorProfit, nil)
-end)
-
-T("deal str nil, posts cap, floorSilver, confidence", function()
-  local d = C.deal(1000, { market = 20099, cut = 0.05, deposit = 100, samples = 2 })
-  eq(d.posts, 2, "str nil means 0.5")
-  eq(d.net, math.floor(20000 * 0.95) - 200, "market floored to silver")
-  near(d.confidence, 0.4)
-  near(d.score, d.profit * 0.4)
-  local c = C.deal(1000, { market = 20099, cut = 0.05, deposit = 100, samples = 2, copperOK = true })
-  eq(c.net, math.floor(20099 * 0.95) - 200)
-  local cap = C.deal(1000, { market = 20000, cut = 0.05, deposit = 1000, str = 0.1, samples = 9 })
-  eq(cap.posts, 3, "posts capped at 3")
-  eq(cap.net, 19000 - 3000)
-  eq(cap.confidence, 1)
-  local lo = C.deal(1000, { market = 20000, cut = 0.05, deposit = 1000, str = 1, samples = 9 })
-  eq(lo.posts, 1)
-  eq(C.deal(1000, { market = 20000, cut = 0.05, deposit = 100 }).confidence, 0, "samples nil")
-  local z = C.deal(0, { market = 10000, cut = 0.15, deposit = 0, samples = 5 })
-  eq(z.roi, nil)
-  eq(z.net, 8500)
-  -- goblin cut
-  eq(C.deal(0, { market = 10000, cut = 0.15, deposit = 0, samples = 5, copperOK = true }).net, 8500)
-end)
-
-T("deal vendor flip", function()
-  local d = C.deal(500, { market = 100, cut = 0.05, deposit = 0, vendor = 800, samples = 0 })
-  eq(d.vendorFlip, true)
-  eq(d.vendorProfit, 300)
-  local e = C.deal(800, { market = 100, cut = 0.05, deposit = 0, vendor = 800 })
-  eq(e.vendorFlip, false, "equal is not a flip")
-  eq(e.vendorProfit, nil)
-  eq(C.deal(800, { market = 100, cut = 0.05, deposit = 0 }).vendorFlip, false)
-end)
-
 T("maxBuy", function()
   local o = { market = 100000, cut = 0.05, deposit = 200, str = 0.5, copperOK = true }
   eq(C.maxBuy(0.25, o), math.floor(94600 / 1.25))
@@ -304,28 +232,9 @@ T("maxBuy", function()
   eq(C.maxBuy(1, o), 47300)
   -- buying at maxBuy meets the roi target
   local p = C.maxBuy(0.25, o)
-  local d = C.deal(p, { market = 100000, cut = 0.05, deposit = 200, str = 0.5, samples = 5, copperOK = true })
-  eq(d.roi >= 0.25 - 1e-4, true)
+  eq((94600 - p) / p >= 0.25 - 1e-4, true)
   -- silver floor applies
   eq(C.maxBuy(0, { market = 10099, cut = 0, deposit = 0 }), 10000)
-end)
-
-T("isHit", function()
-  local rule = { minProfit = 1000, maxPct = 0.6, minConfidence = 0.4, market = 10000 }
-  local good = { profit = 2000, confidence = 1, vendorFlip = false }
-  eq(C.isHit(5000, good, rule), true)
-  eq(C.isHit(6000, good, rule), true, "p == market*maxPct passes")
-  eq(C.isHit(6001, good, rule), false, "too pricey vs market")
-  eq(C.isHit(5000, { profit = 999, confidence = 1, vendorFlip = false }, rule), false)
-  eq(C.isHit(5000, { profit = 1000, confidence = 1, vendorFlip = false }, rule), true)
-  eq(C.isHit(5000, { profit = 2000, confidence = 0.39, vendorFlip = false }, rule), false)
-  eq(C.isHit(5000, { profit = 2000, confidence = 0.4, vendorFlip = false }, rule), true)
-  -- no maxPct means no price cap
-  eq(C.isHit(9999, good, { minProfit = 1000, market = 10000 }), true)
-  -- confidence default 0.4
-  eq(C.isHit(5000, { profit = 2000, confidence = 0.3 }, { minProfit = 1000, market = 10000 }), false)
-  -- vendor flip always hits
-  eq(C.isHit(9999999, { profit = -5, confidence = 0, vendorFlip = true }, rule), true)
 end)
 
 T("depositEstimate", function()
@@ -378,28 +287,6 @@ T("browseDiff new / cheaper / more / unchanged", function()
   eq(bm.a, "3000000000:1")
   local _, f6 = C.browseDiff(bm, { { key = "a", min = 2900000000, qty = 1 } })
   eq(#f6, 1); eq(f6[1].why, "cheaper")
-end)
-
-T("pressNext", function()
-  local st = { i = 0 }
-  eq(C.pressNext(st, false, true, 3), "closed")
-  eq(st.i, 0)
-  eq(C.pressNext(st, true, true, 0), "none")
-  eq(C.pressNext(st, true, false, 3), "busy")
-  eq(st.i, 0, "busy leaves state unchanged")
-  local r, i = C.pressNext(st, true, true, 3)
-  eq(r, "query"); eq(i, 1); eq(st.i, 1)
-  r, i = C.pressNext(st, true, true, 3)
-  eq(i, 2)
-  r, i = C.pressNext(st, true, true, 3)
-  eq(i, 3)
-  r, i = C.pressNext(st, true, true, 3)
-  eq(r, "query"); eq(i, 1, "wraps around"); eq(st.i, 1)
-  eq(C.pressNext(st, true, false, 3), "busy")
-  eq(st.i, 1)
-  -- closed wins over none and busy
-  eq(C.pressNext(st, false, false, 0), "closed")
-  eq(C.pressNext(st, true, false, 0), "none")
 end)
 
 T("fingerprint", function()
@@ -469,10 +356,7 @@ T("boundaries from verification", function()
   end
   eq(C.stats(pts({ 95, 96, 97 }), 100).volatility, nil, "volatility needs 4 points")
   assert(C.stats(pts({ 95, 96, 97, 98 }), 100).volatility ~= nil, "volatility with 4 points")
-  eq(C.marketValue({ hist = pts({ 93, 95, 96 }), today = 100, minDays = 3 }), nil, "day today-7 is outside the window")
-  local _, src = C.marketValue({ hist = pts({ 94, 95, 96 }), today = 100, minDays = 3 })
-  eq(src, "M", "day today-6 is inside the window")
-  eq(C.deal(100, { market = 10000, cut = 0, deposit = 101, str = 0.4, copperOK = true }).net, 9747, "deposit*posts rounds half up")
+  eq(C.maxBuy(0, { market = 10000, cut = 0, deposit = 101, str = 0.4, copperOK = true }), 9747, "deposit*posts rounds half up")
   eq(C.keyFromLink("item:1::::::::::::5000000"), "1", "bonus count capped at fields present")
 end)
 
@@ -659,4 +543,344 @@ T("selling: relistLoses when the undercut x (1 - cut) is below cancel cost + a n
   eq(C.relistLoses(150000, 141000, 0.05, 7350, 1200), false, "8550 = 8550 is not less")
   eq(C.relistLoses(150000, 141000, 0.05, 7351, 1200), true, "8550 < 8551")
   eq(C.relistLoses(1200, 1200, 0.05, 0, 1), true, "no gain at all")
+end)
+
+-- v2 fair value --------------------------------------------------------------------------------------
+local PLATE = { maxPct = 0.7, minProfit = 10000, minEv = "Some", vendor = true } -- the Plate search's rule
+local LOFTY_H = "20782:24500:62100:3:0:0:0:0;20783:62100:64500:3:0:0:0:0"
+local LOFTY_SIM = { 70000, 79900, 50000, 100000 } -- Templar, Revenant, Heavy Lamellar, High Chief's legs
+local LOFTY_O = { cut = 0.05, deposit = 2534 } -- 12,670 vendor x 0.20 (8 h)
+local function loftyFair() return C.fair({ own = C.ownLayer(LOFTY_H, 20783, {}, 26969), sim = LOFTY_SIM }) end
+local function own(w, v, med) return { v = v or 1000, n = w, w = w, med = med or v or 1000, has = true } end
+local function same(n, p)
+  local t = {}
+  for i = 1, n do t[i] = p or 1000 end
+  return t
+end
+
+T("itemEncode / itemDecode: 8 fields, empty for unknown, round trip", function()
+  local s = C.itemEncode({ class = 4, sub = 4, inv = 7, q = 2, req = 50, ilvl = 55, lvl = 50, vendor = 12670 })
+  eq(s, "4:4:7:2:50:55:50:12670")
+  local t = C.itemDecode(s)
+  eq(t.class, 4); eq(t.sub, 4); eq(t.inv, 7); eq(t.q, 2); eq(t.req, 50); eq(t.ilvl, 55); eq(t.lvl, 50); eq(t.vendor, 12670)
+  eq(C.itemEncode({ class = 4, sub = 4, inv = 7, q = 2, lvl = 50 }), "4:4:7:2:::50:")
+  local u = C.itemDecode("4:4:7:2:::50:")
+  eq(u.req, nil); eq(u.ilvl, nil); eq(u.lvl, 50); eq(u.vendor, nil); eq(u.q, 2)
+  eq(C.itemEncode({}), ":::::::")
+  eq(C.itemDecode("").class, nil); eq(C.itemDecode(nil).vendor, nil)
+  eq(C.itemDecode("2:7").sub, 7, "a short value"); eq(C.itemDecode("2:7").inv, nil)
+  eq(C.itemEncode(C.itemDecode("4:1:16:3::60::3000000000")), "4:1:16:3::60::3000000000", "2^31+ copper")
+end)
+
+T("simGroup: armor and weapons only, Robe folds into Chest, weapons write inv 0", function()
+  eq(C.simGroup(4, 4, 7, 2), "4.4.7.2", "plate legs Uncommon")
+  eq(C.simGroup(4, 1, 20, 2), "4.1.5.2", "Robe")
+  eq(C.simGroup(4, 1, 5, 2), "4.1.5.2")
+  eq(C.simGroup(2, 7, 13, 3), "2.7.0.3"); eq(C.simGroup(2, 7, nil, 3), "2.7.0.3")
+  eq(C.simGroup(9, 0, 0, 2), nil, "recipes"); eq(C.simGroup(15, 2, 0, 3), nil)
+  eq(C.simGroup(4, 4, nil, 2), nil, "armor without a slot"); eq(C.simGroup(4, 4, 7, nil), nil, "unknown quality")
+end)
+
+T("near: required level within x when both are known, else item level, else not similar", function()
+  eq(C.near({ req = 50 }, { req = 53 }, 3), "req"); eq(C.near({ req = 50 }, { req = 47 }, 3), "req")
+  eq(C.near({ req = 50 }, { req = 54 }, 3), nil, "4 apart")
+  eq(C.near({ req = 50, ilvl = 55 }, { req = 60, ilvl = 55 }, 3), nil, "both reqs known: no item-level fallback")
+  eq(C.near({ ilvl = 55 }, { ilvl = 58 }, 3), "ilvl"); eq(C.near({ ilvl = 55 }, { ilvl = 59 }, 3), nil)
+  eq(C.near({ req = 50, ilvl = 55 }, { ilvl = 52 }, 3), "ilvl", "mixed: one req unknown")
+  eq(C.near({ req = false, ilvl = 55 }, { req = 50, ilvl = 57 }, 3), "ilvl", "an unresolved level (false) is unknown")
+  eq(C.near({ req = 50 }, { ilvl = 50 }, 3), nil, "nothing comparable"); eq(C.near({}, {}, 3), nil)
+end)
+
+T("usual: newest day within 3 days, a day whose median is one of its asks skipped", function()
+  local hs = C.encode({ pt(97, 100, 1000, 5, 0), pt(98, 100, 2000, 5, 0) })
+  eq(C.usual(hs, 99, {}), 2000)
+  eq(C.usual(hs, 99, { 2000 }), 1000, "own-ask median day skipped")
+  eq(C.usual(hs, 99, { 2000, 1000 }), nil)
+  eq(C.usual(C.encode({ pt(97, 1, 1000, 5, 0) }), 99, {}), 1000, "today - 2 is inside")
+  eq(C.usual(C.encode({ pt(97, 1, 1000, 5, 0) }), 100, {}), nil, "today - 3 is not")
+  eq(C.usual(C.encode({ pt(96, 1, 900, 1, 0), pt(98, 1, 2000, 1, 0) }), 100, { 2000 }), nil, "no fallback past 3 days")
+  eq(C.usual(nil, 100, nil), nil)
+end)
+
+T("ownLayer: Lofty, the judged listing, own asks, windows, n >= 3, cap 10", function()
+  local o = C.ownLayer(LOFTY_H, 20783, {}, 26969)
+  eq(o.v, 63300, "median of daily medians 62,100 and 64,500"); eq(o.n, 3); eq(o.w, 3); eq(o.med, 64500); eq(o.has, true)
+  local m = C.ownLayer(LOFTY_H, 20783, {}, 62100)
+  eq(m.n, 2, "the newest min is the judged price: it isn't its own evidence"); eq(m.w, 0); eq(m.v, 63300)
+  eq(C.ownLayer(LOFTY_H, 20783, nil, nil).n, 3, "no judged price")
+  local a = C.ownLayer(LOFTY_H, 20783, { 64500 }, 26969)
+  eq(a.n, 2, "an open post is subtracted"); eq(a.w, 0); eq(a.v, 62100, "and its median day skipped")
+  local function one(n) return C.encode({ pt(100, 10, 500, n, 0) }) end
+  eq(C.ownLayer(one(3), 100, {}, 1).w, 3); eq(C.ownLayer(one(2), 100, {}, 1).w, 0, "2 too few")
+  eq(C.ownLayer(one(10), 100, {}, 1).w, 10); eq(C.ownLayer(one(25), 100, {}, 1).w, 10, "cap 10")
+  eq(C.ownLayer(one(25), 100, {}, 1).n, 25); eq(C.ownLayer(one(1), 100, { 7, 8 }, 10).n, 0, "floored at 0")
+  eq(C.ownLayer(one(5), 102, {}, 1).w, 5, "newest at today - 2 still weighs")
+  local old = C.ownLayer(one(5), 103, {}, 1)
+  eq(old.w, 0, "today - 3: no weight"); eq(old.n, 0); eq(old.med, nil); eq(old.v, 500, "value from 7 days"); eq(old.has, true)
+  local seven = C.ownLayer(C.encode({ pt(93, 1, 9000, 1, 0), pt(94, 1, 100, 1, 0), pt(100, 1, 300, 4, 0) }), 100, {}, nil)
+  eq(seven.v, 200, "today - 7 left out, today - 6 kept"); eq(seven.w, 4)
+  local gone = C.ownLayer(one(5), 107, {}, 1)
+  eq(gone.v, nil); eq(gone.has, false); eq(gone.w, 0); eq(C.ownLayer(nil, 100, {}, 1).has, false)
+  local allAsk = C.ownLayer(one(9), 100, { 500 }, 1)
+  eq(allAsk.v, nil, "every day is your own price"); eq(allAsk.n, 8); eq(allAsk.w, 0, "no value, no weight")
+end)
+
+T("fair: the Lofty worked example (6g 99s, weight 7, Some)", function()
+  local f = loftyFair()
+  eq(f.v, 69900, "floor((4 x 74,950 + 3 x 63,300) / 7) = 69,957 in whole silver")
+  eq(f.w, 7); eq(f.wm, 4); eq(f.wo, 3); eq(f.ws, 0); eq(f.ev, "Some"); eq(f.vary, nil, "p75 79,900 vs p25 64,500")
+  eq(f.simOnly, false); eq(f.nm, 4); eq(f.no, 3); eq(f.ns, 0); eq(f.has, true); eq(f.why, nil)
+end)
+
+T("fair: evidence thresholds, the similar-only cap and no price", function()
+  eq(C.fair({ own = own(3) }).ev, "Thin", "W 3"); eq(C.fair({ own = own(5) }).ev, "Thin", "W 5")
+  eq(C.fair({ own = own(6) }).ev, "Some", "W 6"); eq(C.fair({ own = own(4), sim = same(10) }).ev, "Some", "W 14")
+  local s = C.fair({ own = own(10), sim = same(5) })
+  eq(s.ev, "Solid", "10 own + 5 similar"); eq(s.w, 15)
+  local so = C.fair({ sim = same(15) })
+  eq(so.ev, "Some", "15 similar alone: capped at Some"); eq(so.simOnly, true); eq(so.wm, 15); eq(so.v, 1000)
+  local big = C.fair({ sim = same(20) })
+  eq(big.wm, 15, "similar capped at 15"); eq(big.nm, 20)
+  eq(C.fair({ sim = same(3) }).ev, "Thin", "3 similar items count")
+  local two = C.fair({ sim = same(2) })
+  eq(two.v, nil, "2 don't"); eq(two.wm, 0); eq(two.nm, 2); eq(two.why, "none"); eq(two.ev, nil)
+  local none = C.fair({})
+  eq(none.v, nil); eq(none.w, 0); eq(none.why, "none"); eq(none.no, 0); eq(none.has, nil)
+  local copper = C.fair({ sales = { 99 } })
+  eq(copper.v, nil, "under 1 silver floors to 0: no price"); eq(copper.ev, nil); eq(copper.why, "none")
+  eq(C.fair({ sales = { 100 } }).v, 100, "1 silver is a price")
+  eq(C.fair({ sales = { 5000 } }).ev, "Thin", "1 sale weighs 3"); eq(C.fair({ sales = { 5000, 5000 } }).ev, "Some")
+  local five = C.fair({ sales = same(5, 5000) })
+  eq(five.ev, "Solid", "5 sales: Solid"); eq(five.ws, 15); eq(five.simOnly, false)
+end)
+
+T("fair: High Chief's Legguards is Thin at weight 4 and gets the hollow star", function()
+  local hc = C.fair({ own = C.ownLayer("20783:35000:100000:1:0:0:0:0", 20783, {}, 35000), sim = { 50000, 79900, 70000, 64500 } })
+  eq(hc.ev, "Thin"); eq(hc.w, 4); eq(hc.wo, 0); eq(hc.no, 0, "its 1 listing is the judged one"); eq(hc.v, 67200)
+  local v = C.verdict(35000, hc, PLATE, { cut = 0.05, deposit = 100 })
+  eq(v.star, "hollow"); eq(v.rank, 2); eq(v.why, "thin"); eq(v.pct, 52); eq(v.sort, v.profit)
+end)
+
+T("fair: sales weigh 3 each up to 5, at most 10 samples, scan snipes under half dropped", function()
+  local f6 = C.fair({ sales = { 1000, 2000, 3000, 4000, 5000, 6000 } })
+  eq(f6.ws, 15, "6 sales weigh 15"); eq(f6.ns, 6); eq(f6.v, 3500)
+  local many = {}
+  for i = 1, 12 do many[i] = i * 1000 end
+  local f12 = C.fair({ sales = many })
+  eq(f12.ns, 10, "the 10 newest"); eq(f12.v, 7500, "median of 3,000..12,000")
+  local o10 = own(10, 10000)
+  local fs = C.fair({ own = o10, scan = { 4999, 5000, 9000 } })
+  eq(fs.ns, 2, "4,999 is under half of 10,000: a snipe; 5,000 is kept"); eq(fs.ws, 6)
+  eq(C.fair({ scan = { 10, 20000 } }).ns, 2, "no listing value: every scan sale kept")
+  local lv = C.fair({ own = own(3, 10000), sim = same(3, 40000), scan = { 6000, 12500 } })
+  eq(lv.ns, 1, "the listing value weighs own and similar: 25,000, so 6,000 is a snipe and 12,500 is kept")
+  eq(C.fair({ own = o10, sales = { 100 } }).ns, 1, "own sold mails are never dropped as snipes")
+  local mix = C.fair({ own = o10, scan = same(10, 10000), sales = same(6, 30000) })
+  eq(mix.ns, 10); eq(mix.v, 22000, "own sales outlast the cap: (15 x 30,000 + 10 x 10,000) / 25"); eq(mix.ev, "Solid")
+end)
+
+T("fair: prices vary a lot drops one step (T = usual prices + own newest median)", function()
+  local sv = C.fair({ own = own(10), sim = { 1000, 1000, 1000, 5000, 5000 } })
+  eq(sv.vary, true); eq(sv.ev, "Some", "Solid -> Some"); eq(sv.v ~= nil, true)
+  local at3 = C.fair({ own = own(10), sim = { 1000, 1000, 1000, 3000, 3000 } })
+  eq(at3.vary, nil, "p75 exactly 3x p25 is no spread"); eq(at3.ev, "Solid")
+  eq(C.fair({ own = own(10), sim = { 1000, 1000, 1000, 3500, 3500 } }).vary, true, "p75 3.5x p25 is a spread")
+  local st = C.fair({ own = own(3), sim = { 1000, 1000, 1000, 9000 } })
+  eq(C.fair({ own = own(3, 9000), sim = { 1000, 1000, 1000, 9000 } }).ev, "Thin", "own median 9,000 joins T: Some -> Thin")
+  eq(st.vary, nil, "with own median 1,000 the spread is p75 1,000")
+  local th = C.fair({ sim = { 1000, 1000, 9000 } })
+  eq(th.vary, true); eq(th.ev, nil, "Thin -> none"); eq(th.v, nil); eq(th.why, "vary")
+  eq(C.fair({ own = own(6), sales = { 90000 } }).vary, nil, "T under 3 values")
+  eq(C.fair({ own = own(3), sim = { 1000, 9000 } }).vary, nil, "a similar layer that doesn't count stays out of T")
+  eq(C.fair({ own = { v = 9000, n = 2, w = 0, med = 9000 }, sim = { 1000, 1000, 1000, 9000 } }).vary, nil,
+    "own median only when the own layer counts")
+end)
+
+T("band boundaries at 50 / 80 / 110 / 150 percent (the rounded % shown)", function()
+  local function b(price) return select(2, C.band(price, 10000)) end
+  eq(C.band(5000, 10000), 50)
+  eq(b(5000), "Very low"); eq(b(5040), "Very low", "50.4% shows 50%"); eq(b(5100), "Low")
+  eq(b(8000), "Low"); eq(b(8100), "Fair"); eq(b(11000), "Fair"); eq(b(11100), "High")
+  eq(b(15000), "High"); eq(b(15100), "Very high"); eq(b(0), "Very low")
+  local pct, name = C.band(26969, 69900)
+  eq(pct, 39); eq(name, "Very low")
+end)
+
+T("profit: AH cut, one lost deposit per expected relist (posts 1-3)", function()
+  eq(C.profit(26969, 69900, LOFTY_O), 36902, "Lofty: 66,405 - 2,534 - 26,969 (str unknown: 2 posts)")
+  eq(C.profit(26969, 69900, { cut = 0.05, deposit = 2534, str = 0.5 }), 36902)
+  eq(C.profit(26969, 69900, { cut = 0.05, deposit = 2534, str = 0.2 }), 66405 - 5068 - 26969, "str 0.2: 2 lost deposits")
+  eq(C.profit(26969, 69900, { cut = 0.05, deposit = 2534, str = 0.1 }), 66405 - 5068 - 26969, "posts capped at 3")
+  eq(C.profit(26969, 69900, { cut = 0.05, deposit = 2534, str = 1 }), 66405 - 26969, "str 1: none lost")
+  eq(C.profit(1000, 10000, { cut = 0.05, deposit = 101, str = 0.4 }), 9500 - 152 - 1000, "1.5 deposits round half up")
+  eq(C.profit(0, 10000, { cut = 0.15, deposit = 0 }), 8500, "goblin cut")
+end)
+
+T("goodBuy: min(maxPct x fair, kept - lost deposit - minProfit) in whole silver", function()
+  eq(C.goodBuy(69900, PLATE, LOFTY_O), 48900, "Lofty: min(48,930, 53,871)")
+  eq(C.goodBuy(69900, { maxPct = 0, minProfit = 10000 }, LOFTY_O), 53800, "no % limit: the profit bound")
+  eq(C.goodBuy(69900, { maxPct = 0.9, minProfit = 0 }, LOFTY_O), 62900, "the % bound 62,910")
+  eq(C.goodBuy(10000, { maxPct = 0.7, minProfit = 20000 }, { cut = 0.05, deposit = 0 }), nil, "nothing passes")
+  local f = loftyFair()
+  eq(C.verdict(48900, f, PLATE, LOFTY_O).star, "full", "good buy up to passes the rule")
+end)
+
+T("verdict: star, limit, profit, above, evidence, no price, vendor flips, sort keys", function()
+  local f = loftyFair()
+  local v = C.verdict(26969, f, PLATE, LOFTY_O)
+  eq(v.pct, 39); eq(v.band, "Very low"); eq(v.profit, 36902); eq(v.star, "full"); eq(v.rank, 1); eq(v.why, nil)
+  eq(v.sort, 36902); eq(v.flip, false); eq(v.flipProfit, nil)
+  eq(C.verdict(48930, f, PLATE, LOFTY_O).star, "full", "exactly 70%")
+  local l = C.verdict(48931, f, PLATE, LOFTY_O)
+  eq(l.why, "limit"); eq(l.rank, 3); eq(l.star, nil); eq(l.sort, l.pct)
+  local open = { maxPct = 0, minProfit = 10000 }
+  eq(C.verdict(53871, f, open, LOFTY_O).star, "full", "profit exactly the minimum")
+  eq(C.verdict(53872, f, open, LOFTY_O).why, "profit")
+  eq(C.verdict(69900, f, { maxPct = 0, minProfit = 0 }, LOFTY_O).why, "profit", "at fair value: not above")
+  local ab = C.verdict(69901, f, { maxPct = 0, minProfit = 0 }, LOFTY_O)
+  eq(ab.why, "above"); eq(ab.rank, 3)
+  eq(C.verdict(26969, { v = 69900, ev = "Some" }, { minEv = "Solid" }, LOFTY_O).why, "evidence")
+  eq(C.verdict(26969, { v = 69900, ev = "Thin" }, { minEv = "Thin" }, LOFTY_O).star, "full", "Thin passes a Thin minimum")
+  local np = C.verdict(500, { why = "none" }, PLATE, LOFTY_O)
+  eq(np.rank, 4); eq(np.why, "noprice"); eq(np.sort, 500); eq(np.pct, nil); eq(np.profit, nil)
+  local fl = C.verdict(26969, { why = "none" }, PLATE, { cut = 0.05, deposit = 0, vendor = 30000 })
+  eq(fl.flip, true); eq(fl.flipProfit, 3031); eq(fl.star, "full", "vendor flip without a fair value"); eq(fl.rank, 1)
+  eq(fl.sort, 3031)
+  local off = C.verdict(26969, { why = "none" }, { maxPct = 0.7, minProfit = 10000 }, { cut = 0.05, vendor = 30000 })
+  eq(off.flip, true); eq(off.star, nil, "vendor off: no star for a flip"); eq(off.rank, 4)
+  local both = C.verdict(26969, f, PLATE, { cut = 0.05, deposit = 2534, vendor = 30000 })
+  eq(both.sort, 36902, "the larger of profit and vendor profit")
+  local over = C.verdict(80000, f, PLATE, { cut = 0.05, deposit = 2534, vendor = 90000 })
+  eq(over.star, "full", "a flip with vendor on, though above fair"); eq(over.sort, 10000)
+  eq(C.verdict(30000, f, PLATE, { cut = 0.05, vendor = 30000 }).flip, false, "vendor price equal: no flip")
+end)
+
+T("rowOrder + insertSorted: stars by profit, hollow, % of fair, no price; then price, then ItemKey", function()
+  local function E(rank, sort, min, key) return { v = { rank = rank, sort = sort }, row = { min = min, key = key } } end
+  local want = {
+    E(1, 900, 200, "b"), E(1, 500, 100, "a"), E(2, 5000, 50, "c"), E(3, 40, 200, "k3"), E(3, 40, 300, "k1"),
+    E(3, 40, 300, "k2"), E(3, 90, 10, "m"), E(4, 10, 10, "y"), E(4, 10, 10, "z"), E(4, 20, 20, "x"),
+  }
+  local list = {}
+  for _, i in ipairs({ 9, 3, 7, 1, 10, 5, 2, 8, 4, 6 }) do C.insertSorted(list, want[i], C.rowOrder) end
+  for i = 1, #want do eq(list[i], want[i], "position " .. i) end
+  local nums = { 1, 3, 3, 5 }
+  local lt = function(a, b) return a < b end
+  eq(C.insertSorted(nums, 3, lt), 4, "after its equals"); eq(C.insertSorted(nums, 0, lt), 1); eq(C.insertSorted(nums, 9, lt), 7)
+  eq(C.insertSorted({}, 1, lt), 1)
+end)
+
+T("armorFilters: valid type x slot pairs only; all or none valid sends the type alone", function()
+  local function show(t)
+    local p = {}
+    for i, f in ipairs(t) do p[i] = (f.sub or "-") .. "x" .. (f.inv or "-") end
+    return table.concat(p, " ")
+  end
+  local ALL = { 1, 2, 3, 16, 5, 9, 10, 6, 7, 8, 11, 12, 23 }
+  eq(show(C.armorFilters({ 4 }, ALL)), "4x-", "the Plate search: 1 filter")
+  eq(show(C.armorFilters({ 4 }, { 7, 8 })), "4x7 4x8")
+  eq(show(C.armorFilters({ 4 }, { 2, 7, 11, 12, 16, 23 })), "4x7", "Neck, Finger, Trinket, Back, Off-hand cannot be Plate")
+  eq(show(C.armorFilters({ 0 }, { 1, 2, 7 })), "0x1 0x2", "Generic: Head and Neck, no Legs")
+  eq(show(C.armorFilters({ 4 }, { 5 })), "4x5 4x20", "Chest brings Robe")
+  eq(show(C.armorFilters({ 4 }, { 16 })), "4x-", "no valid slot ticked: the type alone")
+  eq(show(C.armorFilters({ 1 }, { 16 })), "1x16", "Cloth + Back")
+  eq(show(C.armorFilters({ 6 }, { 1, 5 })), "6x-", "Shield alone")
+  eq(show(C.armorFilters({ 4, 1 }, { 16, 7 })), "4x7 1x16 1x7")
+  eq(show(C.armorFilters({}, { 5, 7 })), "-x5 -x20 -x7", "no types: any armor per slot")
+  eq(show(C.armorFilters({}, {})), "-x-", "plain Armor")
+  eq(show(C.armorFilters({ 5 }, { 1 })), "5x-", "an unknown subclass: alone")
+  local types = { 0, 1, 2, 3, 4, 6 }
+  eq(#C.armorFilters(types, ALL), 6, "everything ticked")
+  local most = C.armorFilters(types, { 2, 3, 16, 5, 9, 10, 6, 7, 8, 11, 12, 23 }) -- all but Head: the worst case
+  eq(#most <= 41, true, #most .. " filters")
+  for _, f in ipairs(most) do
+    if f.inv then
+      local valid = false
+      for _, i in ipairs(C.ARMOR_SLOTS[f.sub]) do valid = valid or i == f.inv or (i == 5 and f.inv == 20) end
+      eq(valid, true, "valid pair " .. f.sub .. "x" .. f.inv)
+    end
+  end
+end)
+
+T("fits: class filters, qualities, known required level only", function()
+  local q = { classes = { { classID = 4, subClassID = 4 } }, qualities = { [2] = true, [3] = true, [4] = true },
+    minLevel = 45, maxLevel = 60 }
+  eq(C.fits(q, { class = 4, sub = 4, inv = 7, q = 2, req = 50 }), true)
+  eq(C.fits(q, { class = 4, sub = 1, inv = 6, q = 2 }), false, "cloth")
+  eq(C.fits(q, { class = 2, sub = 4, q = 2 }), false, "a weapon")
+  eq(C.fits(q, { class = 4, q = 2 }), true, "unknown sub and inv pass")
+  eq(C.fits(q, { sub = 1 }), true, "unknown class passes")
+  eq(C.fits(q, { class = 4, sub = 4, q = 1 }), false, "Common"); eq(C.fits(q, { class = 4, sub = 4 }), true, "unknown quality")
+  eq(C.fits(q, { class = 4, sub = 4, req = 44 }), false); eq(C.fits(q, { class = 4, sub = 4, req = 45 }), true)
+  eq(C.fits(q, { class = 4, sub = 4, req = 60 }), true); eq(C.fits(q, { class = 4, sub = 4, req = 61 }), false)
+  eq(C.fits(q, { class = 4, sub = 4, ilvl = 70 }), true, "item level is never compared with the level range")
+  eq(C.fits(q, { class = 4, sub = 4, req = 0 }), true, "req 0 is unknown")
+  local open = { classes = {}, qualities = {}, minLevel = 0, maxLevel = 0 }
+  eq(C.fits(open, { class = 15, sub = 2, q = 0, req = 80 }), true, "empty filters, empty quality set, no levels")
+  local slot = { classes = { { classID = 4, subClassID = 3, inventoryType = 7 }, { classID = 4, subClassID = 4 } } }
+  eq(C.fits(slot, { class = 4, sub = 3, inv = 7 }), true); eq(C.fits(slot, { class = 4, sub = 3, inv = 8 }), false)
+  eq(C.fits(slot, { class = 4, sub = 4, inv = 8 }), true, "the second filter")
+end)
+
+T("nextAction: closed, none, busy, wait 5 s, more, again, then the next search", function()
+  local st = { i = 0 }
+  eq(C.nextAction(st, false, true, 2, 0), "closed"); eq(C.nextAction(st, true, true, 0, 0), "none")
+  eq(C.nextAction(st, true, false, 2, 0), "busy"); eq(st.i, 0)
+  local a, i = C.nextAction(st, true, true, 2, 0)
+  eq(a, "query"); eq(i, 1); eq(st.i, 1)
+  st.current, st.owned, st.full = {}, true, false
+  eq(C.nextAction(st, true, true, 2, 10), "more"); eq(st.i, 1, "paging keeps the rotation")
+  st.waiting, st.sentAt = "more", 10
+  eq(C.nextAction(st, true, true, 2, 14.9), "wait"); eq(C.nextAction(st, true, true, 2, 15), "more", "5 s later")
+  eq(C.nextAction(st, true, false, 2, 11), "busy", "busy before wait")
+  st.waiting, st.full = nil, true
+  a, i = C.nextAction(st, true, true, 2, 20)
+  eq(a, "query"); eq(i, 2, "after the last page: the next search")
+  st.owned, st.full, st.replaced = false, nil, true
+  eq(C.nextAction(st, true, true, 2, 30), "again"); eq(st.i, 2)
+  st.replaced = "closed"
+  eq(C.nextAction(st, true, true, 2, 30), "again")
+  st.replaced = nil
+  a, i = C.nextAction(st, true, true, 2, 30)
+  eq(i, 1, "wraps")
+  eq(C.nextAction({ i = 0, current = {}, owned = false, full = false }, true, true, 1, 0), "query", "not owned: never more")
+  eq(C.nextAction({ i = 0, waiting = "browse", sentAt = 0 }, true, true, 1, 1), "query", "only a page wait blocks")
+  eq(C.nextAction({ i = 0, owned = true, full = false }, true, true, 1, 0), "query", "no current search")
+end)
+
+T("plate fixture: shape, and the pure rules reproduce the hand-computed Plate totals", function()
+  local fx = dofile(root .. "/tests/fixtures/plate_items.lua")
+  eq(fx.today, 20783); eq(#fx.items, 50); eq(#fx.seen, 44); eq(fx.inject.price, 26969); eq(fx.suffixIds[14333], "of the Defender")
+  local plate = {}
+  for _, name in pairs(fx.suffixIds) do plate[name] = true end
+  for _, mode in ipairs({ "req", "ilvl" }) do -- ilvl: every required level unknown, the item-level fallback
+    local function lv(it) return { req = mode == "req" and it.req or nil, ilvl = it.ilvl } end
+    local stars, hollow, priced, rows, lofty = {}, 0, 0, 0, nil
+    for _, it in ipairs(fx.items) do
+      eq(it.class == 4 and it.sub == 4 and it.q == 2, true, it.name)
+      local pts = C.decode(it.h)
+      if it.req and it.req >= 45 and it.req <= 60 and pts[#pts] and pts[#pts].d == fx.today then
+        local list = {}
+        for _, x in ipairs(it.listed or { it.exact }) do list[#list + 1] = { x[1], x[2] } end
+        if it.id == fx.inject.id then list[#list + 1] = { fx.suffixIds[fx.inject.suffix], fx.inject.price } end
+        for _, r in ipairs(list) do
+          if plate[r[1]] then
+            local sim = {}
+            for _, m in ipairs(fx.items) do
+              if m.id ~= it.id and m.inv == it.inv and C.near(lv(it), lv(m), 3) then sim[#sim + 1] = C.usual(m.h, fx.today, {}) end
+            end
+            local f = C.fair({ own = C.ownLayer(it.h, fx.today, {}, r[2]), sim = sim })
+            local v = C.verdict(r[2], f, PLATE, { cut = 0.05, deposit = it.vendor and math.floor(it.vendor * 0.2) or 1 })
+            rows, priced = rows + 1, priced + (f.v and 1 or 0)
+            if v.star == "full" then stars[#stars + 1] = r[2] elseif v.star == "hollow" then hollow = hollow + 1 end
+            if r[2] == fx.inject.price then lofty = { f = f, v = v } end
+          end
+        end
+      end
+    end
+    table.sort(stars)
+    eq(rows, 24, mode .. " rows"); eq(priced, 23, mode .. " priced"); eq(hollow, 3, mode .. " hollow")
+    eq(table.concat(stars, ","), "9212,9288,12200,12500,20000,21500,26969,28500,29900", mode .. " stars")
+    eq(lofty.f.v, 69900); eq(lofty.f.wm, 4); eq(lofty.f.wo, 3); eq(lofty.v.profit, 36902); eq(lofty.v.pct, 39)
+  end
 end)

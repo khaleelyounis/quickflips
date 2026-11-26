@@ -232,8 +232,10 @@ T("a sold mail logs one sold event from the header money and the newest same-nam
   eq(#QF.db.log, n + 1, "one event")
   local e = last(A)
   eq(e.e, "sold"); eq(e.name, "Linen Cloth"); eq(e.amt, 9500); eq(e.key, "2589"); eq(e.link, LINEN2); eq(e.t, A.time)
-  eq(QF.lastSale("2589"), 9500, "lastSale")
-  eq(QF.lastSale("2589:old"), nil, "older post untouched")
+  local led = QF.ledger()
+  eq(led.flips[#led.flips].key, "2589:old", "the flip carries its lot's post key (the oldest posted lot sells first)")
+  eq(led.flips[#led.flips].ask, 100, "and what that post asked")
+  eq(led.sales[2589][#led.sales[2589]], 100, "a fair value sale sample by itemID at its asked price, not the mail's net")
   local raw = QF.db.mailRaw[#QF.db.mailRaw]
   eq(raw.kind, "sold"); eq(raw.money, 9500); eq(raw.sender, "Auction House"); eq(raw.subject, "Auction successful: Linen Cloth")
   eq(raw.inv[1], "seller"); eq(raw.inv[5], 10000); eq(#raw.inv, 12, "all invoice returns packed"); eq(raw.t, A.time)
@@ -713,7 +715,7 @@ T("end to end: buy, post with deposit, sold mail -> one flip with profit = money
   eq(led.csv(), "name,bought,sold,cost,sunk,net,profit,roi,held_hours,posts\n" ..
     "Green Iron Leggings," .. f.buyT .. "," .. f.sellT .. ",3000," .. dep .. "," .. 7600 + dep .. "," .. f.profit .. ","
     .. string.format("%.2f", f.roi) .. ",5.2,1")
-  eq(QF.lastSale("3842"), 7600 + dep, "sale feeds the market fallback")
+  eq(f.key, "3842", "the flip carries its post's key")
 end)
 
 T("QF.ledger: 7/30/all summaries; nameless entries are named first or left out", function()
@@ -787,6 +789,55 @@ T("ledger cache: one replay until onLog, a filled-in post, a fixed name, a bypas
   W.time = W.time + 1
   ok(QF.ledger() ~= led, "a minute: rebuilt (the 7/30-day windows move)"); eq(replays, 7)
   Lg.replay = replay
+end)
+
+-- Fair value inputs from the real ledger --------------------------------------------------------------
+T("open posts reach fair value: QF.ledger asks by itemID, QF.ctx, and out of own and similar prices", function()
+  local today = math.floor(START / 86400)
+  local function day(ago, med, n) return (today - ago) .. ":" .. med .. ":" .. med .. ":" .. (n or 1) .. ":0:0:0:0" end
+  local items, h = {}, {}
+  for id, req in pairs({ [50000] = 50, [50001] = 47, [50002] = 52, [50003] = 53, [50004] = 49 }) do
+    items[id] = "4:4:7:2:" .. req .. ":" .. (req + 5) .. "::100" -- plate legs, every fact stored: no item read
+  end
+  h["50000"] = day(2, 100000) .. ";" .. day(1, 150000) .. ";" .. day(0, 120000, 4)
+  h["50001"], h["50002"], h["50003"], h["50004"] = day(0, 70000), day(0, 80000), day(0, 50000), day(0, 100000)
+  local W = newWorld({ items = items, h = { F = h, G = {} } })
+  W.fire("ADDON_LOADED", "QuickFlips")
+  local QF = W.QF
+  QF.logEvent({ e = "buy", name = "Plate Legs", key = "50000:b12718", amt = 40000 })
+  QF.logEvent({ e = "post", name = "Plate Legs", key = "50000:b12718", amt = 300000, qty = 2 })
+  QF.logEvent({ e = "post", name = "Plate Greaves", key = "50002", amt = 80000 }) -- a similar item's own post
+  local led = QF.ledger()
+  eq(#led.asks[50000], 1); eq(led.asks[50000][1], 150000, "the unit ask, by the key's itemID")
+  eq(#led.asks[50002], 1); eq(led.asks[50002][1], 80000)
+  eq(QF.ctx().asks[50000][1], 150000, "QF.ctx reads the ledger's asks")
+  local f = QF.fair("50000", 50000)
+  eq(f.no, 3, "4 listings less your open post"); eq(f.wo, 3)
+  eq(f.nm, 3, "a similar item whose newest median is its own open ask is left out")
+  eq(f.v, 90000, "own 110000 (the day at your 150000 ask skipped) and similar 70000, 3 each")
+  QF.logEvent({ e = "cancel", name = "Plate Legs" })
+  QF.logEvent({ e = "cancel", name = "Plate Greaves" })
+  eq(QF.ledger().asks[50000], nil, "a cancel ends the ask")
+  f = QF.fair("50000", 50000)
+  eq(f.no, 4, "no open post: every listing"); eq(f.nm, 4)
+  eq(f.v, 97500, "own 120000 and similar 75000, 4 each")
+end)
+
+T("sales reach fair value: QF.ledger sales by itemID, the last 14 days only, the 10 newest, newest last", function()
+  local W = newWorld(nil)
+  W.fire("ADDON_LOADED", "QuickFlips")
+  local QF, log, D = W.QF, W.QF.db.log, 86400
+  local function flip(t, ask)
+    log[#log + 1] = { t = t - 60, e = "post", name = "Plate Legs", key = "60000:b12718", amt = ask }
+    log[#log + 1] = { t = t, e = "sold", name = "Plate Legs", amt = ask - 50 }
+  end
+  flip(W.time - 14 * D - 1, 999) -- a second too old
+  flip(W.time - 14 * D, 1000)
+  local s = QF.ledger().sales[60000]
+  eq(#s, 1, "the sale over 14 days ago is left out"); eq(s[1], 1000, "the one 14 days ago is kept, at its ask")
+  for i = 1, 10 do flip(W.time - (11 - i) * 3600, 1000 + i) end
+  s = QF.ledger().sales[60000]
+  eq(#s, 10, "11 in the window: the 10 newest"); eq(s[1], 1001, "the oldest dropped"); eq(s[10], 1010, "newest last")
 end)
 
 -- Slash ---------------------------------------------------------------------------------------------

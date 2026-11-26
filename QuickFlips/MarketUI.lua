@@ -6,7 +6,7 @@ local ui = QF.ui
 -- scan's deal and flood lists. UI.lua builds the panel and calls ui.buildMarket once; a refresh only sets values.
 local DAY, NONE = 86400, {}
 local M, GREY, RED = ui.MONEY, ui.GREY, ui.RED
-local CARDS = { "Sell-through", "Sales / day", "Days to sell", "Trend 7d / 14d", "Listed now", "Samples", "Volatility", "Your flips" }
+local CARDS = { "Sell-through", "Sales / day", "Days to sell", "Trend 7d / 14d", "Listed now", "Evidence", "Volatility", "Your flips" }
 local SHADES = { { 0.118, 0.106, 0.094 }, { 0.239, 0.196, 0.086 }, { 0.42, 0.337, 0.078 }, { 0.659, 0.518, 0.071 }, { 1, 0.82, 0 } }
 local UNSEEN, EDGE = { 0.06, 0.06, 0.06 }, { 0.35, 0.35, 0.35 } -- an hour no scan pair observed: dark, grey border
 local LISTS = { -- db field, button label and width, columns
@@ -57,7 +57,8 @@ local function refresh()
   if item and not box:HasFocus() then box:SetText(item.name) end
   box:SetTextColor(q and q.r or 1, q and q.g or 1, q and q.b or 1)
   local v, src, n, hist
-  if item and item.key then v, src, n, hist = QF.market(item.key, idOf(item.key)) end
+  -- a Snipe row opened here: its own price, so the value is the row's
+  if item and item.key then v, src, n, hist = QF.market(item.key, idOf(item.key), nil, item.row and item.row.min) end
   local st, mine = Core.stats(hist, QF.today()), item and led.byName[item.name]
   local it = mine and mine.item
   local trap, why = false
@@ -65,7 +66,7 @@ local function refresh()
   noteTip.tip = trap and ("TRAP: " .. why) or nil
   note:SetText((trap and (RED .. "TRAP|r  ") or "") .. (matches == 0 and (GREY .. "No item matches that name|r")
     or (matches or 0) > 1 and (GREY .. "1 of " .. matches .. " matches|r") or ""))
-  valueLabel:SetText("Market value" .. (src and (" " .. GREY .. "(" .. src .. ")|r") or ""))
+  valueLabel:SetText("Fair value" .. (src and (" " .. GREY .. "(" .. src .. ")|r") or ""))
   valueText:SetText(v and ui.exact(v) or "-")
   local pts = Core.decode(hist)
   body:SetShown(#pts > 0)
@@ -76,7 +77,7 @@ local function refresh()
   local spd = st.salesPerDay
   local days = Core.daysToSell(0, spd) -- as the cheapest listing
   local vals = { st.obs >= 3 and pct(st.str) or "-", spd and one(spd) or "-", days and one(days) or "-",
-    Core.trendText(st.trend) or "-", st.listings or "-", n and (n .. " (" .. src .. ")") or "-",
+    Core.trendText(st.trend) or "-", st.listings or "-", src and (n .. " (" .. src .. ")") or "-",
     Core.volatilityLabel(st.volatility), it and (it.n .. " · " .. ui.signed(it.profit)) or "-" }
   for i, fs in ipairs(cards) do fs:SetText(vals[i]) end
 
@@ -111,11 +112,11 @@ function QF.showMarket(x)
   if page:IsVisible() then refresh() else ui.showTab("market") end -- its OnShow refreshes
 end
 
--- Enter in the Item box: a known name (Snipe deals, the scan lists, the ledger) containing the text, A-Z, an exact match first.
+-- Enter in the Item box: a known name (Snipe rows, the scan lists, the ledger) containing the text, A-Z, an exact match first.
 local function typed(text)
   local want, names, hits = text:lower(), {}, {}
   local function add(name, x) if name and names[name] == nil then names[name] = x end end
-  for _, d in ipairs(QF.snipe.deals) do add(d.name, d) end
+  for _, d in ipairs(QF.snipe.rows) do add(d.name, d) end
   for _, l in ipairs(LISTS) do for _, e in ipairs(rows(l[1])) do add(e.name, e) end end
   for name in pairs(QF.ledger().byName) do add(name, false) end
   for name in pairs(names) do
@@ -129,7 +130,7 @@ local function typed(text)
   refresh()
 end
 
--- The AH ItemKey of a scan deal: the one an item search taught or a browse row inferred (QF.itemKeyOf), else its
+-- The AH ItemKey of a scan deal: the one an item search taught (QF.itemKeyOf), else its
 -- itemID with no suffix. A suffix variant's itemSuffix is not in its link (probe P11), so one never seen finds the
 -- plain item's listings. It walks db.keymap (~20k keys, a few ms) per Ctrl-click or hover; a reverse map would avoid that.
 local function itemKey(e)
@@ -205,9 +206,9 @@ function ui.buildMarket(p)
   hover(noteTip)
   valueLabel = ui.label(p, "", "GameFontNormalSmall")
   valueLabel:SetPoint("TOPRIGHT", -14, -56)
-  local srcTip = CreateFrame("Frame", nil, p) -- what the source letter means
+  local srcTip = CreateFrame("Frame", nil, p) -- what the evidence word means
   srcTip:SetAllPoints(valueLabel)
-  srcTip.tip = "E: median price of recent early disappearances (likely sales)\nM: median daily lowest price, last 7 days\nS: your last sale"
+  srcTip.tip = "Solid: lots of prices agree. Some: enough to act on. Thin: very few prices."
   hover(srcTip)
   valueText = ui.label(p, "", "GameFontHighlight")
   valueText:SetPoint("TOPRIGHT", -14, -72)

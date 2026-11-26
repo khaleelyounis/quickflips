@@ -85,8 +85,8 @@ local DETAIL = {
     d[3]:SetText("Break-even sale price " .. exact(Core.breakEven(basis, cut)))
     local key, v, src = QF.keyFromLink(led.links[lot.name])
     if key then v, src = QF.market(key) end
-    d[4]:SetText(v and ("Market " .. exact(v) .. " (" .. src .. ") · profit at market "
-      .. signed(math.floor(v * (1 - cut)) - basis, true)) or "No market value yet")
+    d[4]:SetText(v and ("Fair value " .. exact(v) .. " (" .. src .. ") · profit at fair value "
+      .. signed(math.floor(v * (1 - cut)) - basis, true)) or "No fair value yet")
   end,
   items = function(d, it)
     d[2]:SetText(it.wins .. " won, " .. (it.n - it.wins) .. " lost · " .. signed(math.floor(it.profit / it.n + 0.5), true) .. " per flip")

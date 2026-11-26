@@ -186,7 +186,7 @@ function C.daysToSell(cheaper, salesPerDay)
   return (cheaper + 1) / salesPerDay
 end
 
--- Market value
+-- Scan-pair sale prices (db.sold)
 function C.soldList(str)
   local out = {}
   if not str then return out end
@@ -206,18 +206,7 @@ function C.pushSold(str, price, keep)
   return table.concat(parts, ",")
 end
 
-function C.marketValue(a)
-  if a.sold and #a.sold >= 3 then return C.median(a.sold), "E", #a.sold end
-  local mins = {}
-  for _, p in ipairs(C.decode(a.hist)) do
-    if p.d > a.today - 7 then mins[#mins + 1] = p.min end
-  end
-  if #mins > 0 and #mins >= (a.minDays or 3) then return C.median(mins), "M", #mins end
-  if a.lastSale then return a.lastSale, "S", 1 end
-  return nil
-end
-
--- Deal maths
+-- Deal maths (Ideas.lua's maxBuy)
 local function netOf(o)
   local S = o.copperOK and o.market or C.floorSilver(o.market)
   local posts = math.min(1 / (o.str or 0.5), 3)
@@ -225,38 +214,200 @@ local function netOf(o)
   return net, posts
 end
 
-function C.deal(p, o)
-  local net, posts = netOf(o)
-  local profit = net - p
-  local confidence = math.min(1, (o.samples or 0) / 5)
-  local vendor = o.vendor
-  local flip = vendor ~= nil and vendor > p
-  return {
-    profit = profit,
-    roi = p ~= 0 and profit / p or nil,
-    net = net,
-    posts = posts,
-    confidence = confidence,
-    score = profit * confidence,
-    vendorFlip = flip,
-    vendorProfit = flip and vendor - p or nil,
-  }
-end
-
 function C.maxBuy(R, o)
   return math.floor((netOf(o)) / (1 + R))
-end
-
-function C.isHit(p, d, rule)
-  if d.vendorFlip then return true end
-  if d.profit < (rule.minProfit or 0) then return false end
-  if rule.maxPct and p > rule.market * rule.maxPct then return false end
-  return d.confidence >= (rule.minConfidence or 0.4)
 end
 
 function C.depositEstimate(vendor, dur, k, goblin, copperOK)
   local est = math.floor((vendor or 0) * k[dur] * (goblin and 5 or 1))
   return math.max(copperOK and 1 or 100, est)
+end
+
+-- Fair value: what an item usually sells for, from three layers (sales, this item's own prices, similar
+-- items). Every input is passed in, `today` included.
+local function contains(list, v)
+  for _, x in ipairs(list or {}) do
+    if x == v then return true end
+  end
+  return false
+end
+
+-- db.items value: "class:sub:inv:q:req:ilvl:lvl:vendor", an empty field for unknown.
+local ITEM_FIELDS = { "class", "sub", "inv", "q", "req", "ilvl", "lvl", "vendor" }
+
+function C.itemEncode(t)
+  local parts = {}
+  for i, k in ipairs(ITEM_FIELDS) do parts[i] = t[k] and ("%.0f"):format(t[k]) or "" end
+  return table.concat(parts, ":")
+end
+
+function C.itemDecode(s)
+  local t, f = {}, split(s or "")
+  for i, k in ipairs(ITEM_FIELDS) do t[k] = f[i] and tonumber(f[i]) end
+  return t
+end
+
+-- Similar-items group: armor (4) and weapons (2) only; Robe (20) counts as Chest (5); a weapon's subclass is its slot.
+function C.simGroup(class, sub, inv, q)
+  if class == 2 then inv = 0 elseif class ~= 4 then return nil end
+  if not (sub and inv and q) then return nil end
+  if inv == 20 then inv = 5 end
+  return class .. "." .. sub .. "." .. inv .. "." .. q
+end
+
+-- Are a and b within x levels? Required level when both know it (no fallback then), else item level.
+function C.near(a, b, x)
+  if a.req and b.req then return math.abs(a.req - b.req) <= x and "req" or nil end
+  if a.ilvl and b.ilvl and math.abs(a.ilvl - b.ilvl) <= x then return "ilvl" end
+end
+
+-- A similar item's usual price: the median of its newest day within 3 days whose median isn't one of its open asks.
+function C.usual(hist, today, asks)
+  local pts = C.decode(hist)
+  for i = #pts, 1, -1 do
+    if pts[i].d < today - 2 then return nil end
+    if not contains(asks, pts[i].med) then return pts[i].med end
+  end
+end
+
+-- This item's own prices (all suffixes). Value: median of the daily medians over 7 days, ask-median days skipped.
+-- Weight: the newest day's listings (within 3 days) less your open posts and one at the judged price; >= 3, max 10.
+function C.ownLayer(hist, today, asks, price)
+  local pts, meds, has = C.decode(hist), {}, false
+  for _, p in ipairs(pts) do
+    if p.d > today - 7 then
+      has = true
+      if not contains(asks, p.med) then meds[#meds + 1] = p.med end
+    end
+  end
+  local v, newest, n = C.median(meds), pts[#pts], 0
+  if newest and newest.d < today - 2 then newest = nil end
+  if newest then n = math.max(0, newest.n - #(asks or {}) - ((price and newest.min == price) and 1 or 0)) end
+  return { v = v, n = n, w = (v and n >= 3) and math.min(n, 10) or 0, med = newest and newest.med, has = has }
+end
+
+local EV = { "Thin", "Some", "Solid" }
+local EV_RANK = { Thin = 1, Some = 2, Solid = 3 }
+
+-- L = { own = C.ownLayer(...), sim = { usual prices }, sales = { own sale prices }, scan = { scan sale prices } }.
+function C.fair(L)
+  local own, sim = L.own or { n = 0, w = 0 }, L.sim or {}
+  local wo, vo, nm = own.w or 0, own.v or 0, #sim
+  local wm = nm >= 3 and math.min(nm, 15) or 0
+  local vm = wm > 0 and C.median(sim) or 0
+  local lv = wo + wm > 0 and (wo * vo + wm * vm) / (wo + wm) -- listing value; a scan sale under half is a snipe
+  local all = {}
+  for _, p in ipairs(L.scan or {}) do
+    if not lv or p >= lv / 2 then all[#all + 1] = p end
+  end
+  for _, p in ipairs(L.sales or {}) do all[#all + 1] = p end -- own sales last: exact prices outlast the cap
+  local sales = {}
+  for i = math.max(1, #all - 9), #all do sales[#sales + 1] = all[i] end
+  local ns = #sales
+  local ws = 3 * math.min(ns, 5)
+  local W = ws + wo + wm
+  local f = { w = W, ws = ws, wo = wo, wm = wm, ns = ns, no = own.n or 0, nm = nm, simOnly = ws == 0 and wo == 0,
+    has = own.has }
+  local r = (W >= 15 and not f.simOnly) and 3 or W >= 6 and 2 or W >= 3 and 1 or 0
+  local T = {} -- usual prices only: the judged listing never widens its own spread
+  if wm > 0 then for i = 1, nm do T[i] = sim[i] end end
+  if wo > 0 then T[#T + 1] = own.med end
+  if #T >= 3 and C.quantile(T, 0.75) > 3 * C.quantile(T, 0.25) then f.vary, r = true, r - 1 end
+  if r <= 0 then
+    f.why = (W > 0 and f.vary) and "vary" or "none"
+    return f
+  end
+  local v = C.floorSilver(math.floor((ws * (C.median(sales) or 0) + wo * vo + wm * vm) / W))
+  if v <= 0 then -- under 1 silver: no price (a 0 fair value would divide C.band by zero)
+    f.why = "none"
+    return f
+  end
+  f.ev, f.v = EV[r], v
+  return f
+end
+
+local BANDS = { { 50, "Very low" }, { 80, "Low" }, { 110, "Fair" }, { 150, "High" } }
+
+-- Price as a rounded % of fair, and its band (the band follows the % shown).
+function C.band(price, fair)
+  local pct = math.floor(price / fair * 100 + 0.5)
+  for _, b in ipairs(BANDS) do
+    if pct <= b[1] then return pct, b[2] end
+  end
+  return pct, "Very high"
+end
+
+-- A sold auction refunds its deposit, so only relists lose one: posts = 1 / sell-through, clamped 1-3.
+local function lostDeposit(o)
+  local posts = math.min(3, math.max(1, 1 / (o.str or 0.5)))
+  return math.floor((o.deposit or 0) * (posts - 1) + 0.5)
+end
+
+local function keep(fair, o) return math.floor(fair * (1 - (o.cut or 0.05))) end
+
+-- o = { cut, deposit, str }
+function C.profit(price, fair, o) return keep(fair, o) - lostDeposit(o) - price end
+
+-- The highest whole-silver price that still passes the rule, or nil.
+function C.goodBuy(fair, rule, o)
+  local cap = (rule.maxPct or 0) > 0 and math.floor(rule.maxPct * fair) or fair
+  local g = C.floorSilver(math.min(cap, keep(fair, o) - lostDeposit(o) - (rule.minProfit or 0)))
+  if g > 0 then return g end
+end
+
+-- rule = { maxPct, minProfit, minEv, vendor }; o = { cut, deposit, str, vendor }.
+-- rank 1 star, 2 hollow star (Thin), 3 priced non-deal, 4 no price.
+function C.verdict(price, f, rule, o)
+  local v = { flip = o.vendor ~= nil and o.vendor > price }
+  if v.flip then v.flipProfit = o.vendor - price end
+  if f.v then
+    v.pct, v.band = C.band(price, f.v)
+    v.profit = C.profit(price, f.v, o)
+  end
+  if v.flip and rule.vendor then
+    v.star, v.rank = "full", 1
+  elseif not f.v then
+    v.rank, v.why = 4, "noprice"
+  elseif price > f.v then
+    v.rank, v.why = 3, "above"
+  elseif (rule.maxPct or 0) > 0 and price > rule.maxPct * f.v then
+    v.rank, v.why = 3, "limit"
+  elseif v.profit < (rule.minProfit or 0) then
+    v.rank, v.why = 3, "profit"
+  elseif EV_RANK[f.ev] < EV_RANK[rule.minEv or "Some"] then
+    if f.ev == "Thin" then v.star, v.rank, v.why = "hollow", 2, "thin" else v.rank, v.why = 3, "evidence" end
+  else
+    v.star, v.rank = "full", 1
+  end
+  if v.rank <= 2 then
+    v.sort = math.max(v.profit or v.flipProfit, v.flipProfit or v.profit)
+  else
+    v.sort = v.rank == 3 and v.pct or price
+  end
+  return v
+end
+
+-- Row entries d = { v = verdict, row = { key, min } }: stars by profit, hollow stars, % of fair, then no price.
+function C.rowOrder(a, b)
+  local x, y = a.v, b.v
+  if x.rank ~= y.rank then return x.rank < y.rank end
+  if x.sort ~= y.sort then
+    if x.rank <= 2 then return x.sort > y.sort end
+    return x.sort < y.sort
+  end
+  if a.row.min ~= b.row.min then return a.row.min < b.row.min end
+  return a.row.key < b.row.key
+end
+
+-- Binary search then insert after any equals; returns the position.
+function C.insertSorted(list, x, less)
+  local lo, hi = 1, #list + 1
+  while lo < hi do
+    local mid = math.floor((lo + hi) / 2)
+    if less(x, list[mid]) then hi = mid else lo = mid + 1 end
+  end
+  table.insert(list, lo, x)
+  return lo
 end
 
 -- Selling. A suggested buyout matches the lowest other listing (equal prices sell newest first), else the market
@@ -307,12 +458,76 @@ function C.browseDiff(prev, rows)
   return nextMap, flagged
 end
 
-function C.pressNext(st, ahOpen, ready, n)
+-- One Next press: the first that applies. "more" pages the browse Snipe owns; "again" re-runs a replaced search.
+function C.nextAction(st, ahOpen, ready, n, now)
   if not ahOpen then return "closed" end
   if n == 0 then return "none" end
   if not ready then return "busy" end
+  if st.waiting == "more" and now - (st.sentAt or 0) < 5 then return "wait" end
+  if st.owned and st.current and not st.full then return "more" end
+  if st.replaced and st.current then return "again" end
   st.i = st.i % n + 1
   return "query", st.i
+end
+
+-- Valid slots (numeric InventoryType) per armor subclass, as Blizzard's Mainline armor categories send them.
+C.ARMOR_SLOTS = {
+  [0] = { 1, 2, 11, 12, 23 },             -- Generic: Head, Neck, Finger, Trinket, Off-hand
+  [1] = { 1, 3, 5, 6, 7, 8, 9, 10, 16 },  -- Cloth, with Back
+  [2] = { 1, 3, 5, 6, 7, 8, 9, 10 },      -- Leather
+  [3] = { 1, 3, 5, 6, 7, 8, 9, 10 },      -- Mail
+  [4] = { 1, 3, 5, 6, 7, 8, 9, 10 },      -- Plate
+  [6] = {},                               -- Shield: the subclass alone
+}
+
+local function addSlot(out, f)
+  out[#out + 1] = f
+  if f.inv == 5 then out[#out + 1] = { sub = f.sub, inv = 20 } end -- Chest brings Robe
+end
+
+-- Armor types x ticked slots as { sub, inv } entries, valid pairs only. A type whose ticked slots are none or all of
+-- its valid ones is sent alone. No types: one entry per slot (any type); neither: one empty entry (plain Armor).
+function C.armorFilters(types, slots)
+  local out = {}
+  if #types == 0 then
+    for _, i in ipairs(slots) do addSlot(out, { inv = i }) end
+    if #out == 0 then out[1] = {} end
+    return out
+  end
+  for _, t in ipairs(types) do
+    local valid, picked = C.ARMOR_SLOTS[t] or {}, {}
+    for _, i in ipairs(slots) do
+      if contains(valid, i) then picked[#picked + 1] = i end
+    end
+    if #picked == 0 or #picked == #valid then
+      out[#out + 1] = { sub = t }
+    else
+      for _, i in ipairs(picked) do addSlot(out, { sub = t, inv = i }) end
+    end
+  end
+  return out
+end
+
+-- Could row facts r have come from recorded query q? Unknown facts pass; only a known required level is compared.
+function C.fits(q, r)
+  local cl = q.classes or {}
+  if #cl > 0 and r.class then
+    local ok = false
+    for _, f in ipairs(cl) do
+      if f.classID == r.class and (not f.subClassID or not r.sub or f.subClassID == r.sub)
+        and (not f.inventoryType or not r.inv or f.inventoryType == r.inv) then
+        ok = true
+        break
+      end
+    end
+    if not ok then return false end
+  end
+  if r.q and q.qualities and next(q.qualities) and not q.qualities[r.q] then return false end
+  if r.req and r.req > 0 then
+    if (q.minLevel or 0) > 0 and r.req < q.minLevel then return false end
+    if (q.maxLevel or 0) > 0 and r.req > q.maxLevel then return false end
+  end
+  return true
 end
 
 -- Full-scan diff

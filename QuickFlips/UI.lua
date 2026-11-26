@@ -5,14 +5,16 @@ local Core = ns.Core
 
 local TPL = "BasicFrameTemplateWithInset" -- present on Forever (Blizzard_UIPanelTemplates, Mainline family)
 local ICON = "Interface\\AddOns\\QuickFlips\\Media\\Icon" -- the addon's logo, as the TOC's IconTexture
-local STATUS = { closed = "AH closed", busy = "busy, press again", none = "no saved searches yet", query = "searching...",
+local STATUS = { closed = "AH closed", busy = "busy, press again", none = "no saved searches yet",
   opening = "loading listing...", target = "listing ready", nolisting = "no buyable listing",
-  gone = "price went up, no longer a deal" }
-local GREEN, RED, GREY, GOLD, PURPLE = "|cff1eff00", "|cffff4a3a", "|cff808080", "|cffffd100", "|cffd9a8ff"
+  gone = "price went up since the search", replaced = "results replaced by another search" }
+local GREEN, RED, GREY, GOLD, PURPLE, AMBER = "|cff1eff00", "|cffff4a3a", "|cff808080", "|cffffd100", "|cffd9a8ff", "|cffe8b45a"
+-- Blizzard's own AH favourite atlases: a full star for a deal, a hollow one for a deal on thin evidence
+local STAR, HOLLOW = "|A:auctionhouse-icon-favorite:12:12|a", "|A:auctionhouse-icon-favorite-off:12:12|a"
 local MONEY = 82 -- a money column: "999g 99s 99c" in a small font, coin offsets included
 
 local panel, toggle, editor, confirm, buy, scanBtn, editBtn, delBtn, nextBtn
-local houseText, countdown, statusText, hint, searchList, dealList, dealTitle
+local houseText, countdown, statusText, hint, searchList, dealList, funnelA, funnelB, leftBtn, moreText, moreBtn
 local pages, tabs = {}, {}
 local shown = "snipe"
 local selected, editing, pending, ticker, docked, floating
@@ -24,6 +26,7 @@ local function cash(c) return money(c >= 1000000 and c - c % 10000 or c) end
 -- GetMoneyString takes no negatives: the sign goes before the coins, green for 0 or more, red below 0.
 local function signed(c, exact) return (c < 0 and RED .. "-" or GREEN .. "+") .. (exact and money or cash)(math.abs(c)) .. "|r" end
 local function plural(n, word) return n .. " " .. word .. (n == 1 and "" or "s") end
+local function num(n) return (tostring(n):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")) end -- 1,183
 local function badge(text, color) return " " .. color .. text .. "|r" end
 
 local function label(parent, text, font)
@@ -49,6 +52,14 @@ local function button(parent, text, w, onClick, h)
   return b
 end
 
+-- A button in the small font (Snipe's Next, Load more, Show left-out).
+local function small(b)
+  b:SetNormalFontObject("GameFontNormalSmall")
+  b:SetHighlightFontObject("GameFontHighlightSmall")
+  b:SetDisabledFontObject("GameFontDisableSmall")
+  return b
+end
+
 -- The selected button keeps its highlight; the others are dimmed.
 local function pick(buttons, key)
   for k, b in pairs(buttons) do
@@ -67,10 +78,11 @@ local function inset(parent)
   return box
 end
 
--- Item cell: the icon with a border in the quality colour, then the name in that colour (white without one).
-local function setItem(r, name, q, icon)
+-- Item cell: the icon with a border in the quality colour, then the name in that colour (white without one),
+-- after an optional prefix (Snipe's star).
+local function setItem(r, name, q, icon, prefix)
   local c = q and ITEM_QUALITY_COLORS[q]
-  r.name:SetText((c and c.hex or "|cffffffff") .. name .. "|r")
+  r.name:SetText((prefix or "") .. (c and c.hex or "|cffffffff") .. name .. "|r")
   r.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark") -- no link or not cached yet
   r.border:SetVertexColor(c and c.r or 1, c and c.g or 1, c and c.b or 1)
 end
@@ -79,14 +91,18 @@ end
 -- fixed pool of t.rows row buttons, t.h high, scrolled with the mouse wheel. Column 1 is the item cell (an icon
 -- of t.icon px, the name); the others are right-aligned cells { label, width }, packed from the right edge.
 -- t.two: two-line rows, the name and r.tags on top, the grey r.meta line and the cells below.
+-- t.why: three-line rows: as t.two, then a grey r.why line under the meta line and the cells.
+-- t.note(): text for a wrapping note above the rows (nil: none); the rows lay out below it.
 -- t.lines: accordion rows with a +/- marker. A click opens a row and closes the open one (box.open is the row's
 -- t.id(item) plus "#n" for the nth equal id, so a refresh keeps it open and equal records stay apart); it grows
 -- by t.lines grey lines r.lines[k], filled by t.detail(r.lines, item), the
 -- rows below shift down and those that no longer fit are hidden.
--- t.right(item): a right-click on a row (the Market tab's item).
+-- t.right(item): a right-click on a row (the Market tab's item). t.tip(item, rowFrame): the row's tooltip.
 local function makeTable(parent, t)
   local box = inset(parent)
   local head, room = t.cols[1][1] and 20 or 3, t.rows * t.h
+  local two = t.two or t.why
+  box.noteH = 0
   box:SetHeight(head + room + 3)
   box.rows, box.offset = {}, 0
   local x, right = {}, 4 -- each cell's right edge, from the row's right edge
@@ -106,13 +122,15 @@ local function makeTable(parent, t)
   end
   local ids = {} -- item -> its open-row id, rebuilt by each refresh
   local function height(item) return t.lines and box.open ~= nil and ids[item] == box.open and t.h + t.lines * 12 + 4 or t.h end
-  local function fits(all, from, to) -- do rows from..to fit in the box?
+  local function fits(all, from, to) -- do rows from..to fit in the box, under the note?
     local used = 0
     for k = from, to do used = used + height(all[k]) end
-    return used <= room
+    return used <= room - box.noteH
   end
   local mark = t.lines and 12 or 0
-  local left, dy = (t.icon and t.icon + 8 or 4) + mark, t.two and math.floor(t.h / 4) or 0
+  -- the name line dy above the row's centre; the meta line and the cells at low (why rows: the centre)
+  local left, dy = (t.icon and t.icon + 8 or 4) + mark, t.why and 12 or t.two and math.floor(t.h / 4) or 0
+  local low = t.why and 0 or -dy
   for i = 1, t.rows do
     local r = CreateFrame("Button", nil, box)
     r:SetPoint("TOPLEFT", 3, -head - (i - 1) * t.h)
@@ -136,21 +154,26 @@ local function makeTable(parent, t)
     end
     r.name = line(r, "GameFontHighlight")
     at(r.name, "LEFT", left, dy)
-    if t.two then
+    if two then
       r.tags = label(r, "", "GameFontHighlightSmall")
       at(r.tags, "RIGHT", -4, dy)
       r.name:SetPoint("RIGHT", r.tags, "LEFT", -6, 0)
       r.meta = line(r, "GameFontDisableSmall")
-      at(r.meta, "LEFT", left, -dy)
-      at(r.meta, "RIGHT", -right, -dy)
+      at(r.meta, "LEFT", left, low)
+      at(r.meta, "RIGHT", -right, low)
+    end
+    if t.why then
+      r.why = line(r, "GameFontDisableSmall")
+      at(r.why, "LEFT", left, -12)
+      at(r.why, "RIGHT", -4, -12)
     end
     r.cells = {}
     for k = 2, #t.cols do
       -- one-line rows: the first cell is as wide as its text, and the name runs up to it
-      r.cells[k] = line(r, "GameFontHighlightSmall", (t.two or k > 2) and t.cols[k][2] or nil, "RIGHT")
-      at(r.cells[k], "RIGHT", -x[k], -dy)
+      r.cells[k] = line(r, "GameFontHighlightSmall", (two or k > 2) and t.cols[k][2] or nil, "RIGHT")
+      at(r.cells[k], "RIGHT", -x[k], low)
     end
-    if not t.two then r.name:SetPoint("RIGHT", r.cells[2], "LEFT", -6, 0) end
+    if not two then r.name:SetPoint("RIGHT", r.cells[2], "LEFT", -6, 0) end
     local onLeft = t.click and function(self) t.click(self.item, self.index) end
     if t.lines then
       r.mark = label(r, "", "GameFontNormal")
@@ -178,7 +201,7 @@ local function makeTable(parent, t)
     if t.tip then
       r:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        if t.tip(self.item) then GameTooltip:Show() else GameTooltip:Hide() end
+        if t.tip(self.item, self) then GameTooltip:Show() else GameTooltip:Hide() end
       end)
       r:SetScript("OnLeave", function() GameTooltip:Hide() end)
     end
@@ -188,8 +211,21 @@ local function makeTable(parent, t)
     box.empty = label(box, t.empty, "GameFontDisableSmall")
     box.empty:SetPoint("CENTER", 0, -head / 2)
   end
+  if t.note then
+    box.note = label(box, "", "GameFontHighlightSmall")
+    box.note:SetPoint("TOPLEFT", 8, -head - 4)
+    box.note:SetPoint("TOPRIGHT", -8, -head - 4)
+    box.note:SetJustifyH("LEFT")
+    box.note:SetWordWrap(true)
+  end
   function box.refresh()
     local all = t.items()
+    if t.note then
+      local text = t.note()
+      box.note:SetText(text or "")
+      box.note:SetShown(text ~= nil)
+      box.noteH = text and math.ceil(box.note:GetStringHeight()) + 8 or 0
+    end
     if t.lines then
       local n = {}
       ids = {}
@@ -202,7 +238,7 @@ local function makeTable(parent, t)
     local last = #all -- the largest offset that still shows the last row whole
     while last > 0 and fits(all, last, #all) do last = last - 1 end
     box.offset = math.max(0, math.min(box.offset, last))
-    local y = head
+    local y = head + box.noteH
     for i, r in ipairs(box.rows) do
       local k = box.offset + i
       local item = all[k]
@@ -210,6 +246,10 @@ local function makeTable(parent, t)
       local shown = item and y + h <= head + room
       r.item, r.index = item, k
       if shown then
+        if t.note then
+          r:SetPoint("TOPLEFT", 3, -y)
+          r:SetPoint("TOPRIGHT", -3, -y)
+        end
         if t.lines then
           r:SetPoint("TOPLEFT", 3, -y)
           r:SetPoint("TOPRIGHT", -3, -y)
@@ -238,34 +278,249 @@ local function makeTable(parent, t)
 end
 
 -- Snipe tab --------------------------------------------------------------------
+local ARMOR = Enum.ItemClass.Armor
+local A = Enum.ItemArmorSubclass
+local TYPES = { { A.Cloth, "Cloth" }, { A.Leather, "Leather" }, { A.Mail, "Mail" }, { A.Plate, "Plate" }, { A.Shield, "Shield" },
+  { A.Generic, "Other" } } -- Generic: rings, necks, trinkets and held off-hands
+local TYPENAME, QNAME = {}, { "Common", "Uncommon", "Rare", "Epic" }
+for _, t in ipairs(TYPES) do TYPENAME[t[1]] = t[2] end
+local CLASSNAME = { [Enum.ItemClass.Weapon] = "weapons", [Enum.ItemClass.Recipe] = "recipes", [Enum.ItemClass.Miscellaneous] = "miscellaneous" }
+
+local function key() return GetBindingKey("QUICKFLIPS_NEXT") end
+local function keyName() return key() or "Next" end
+local function minus(c) return (c < 0 and "-" or "") .. cash(math.abs(c)) end -- GetMoneyString takes no negatives
+
 local function fillSearch(r, s, i)
   local st = QF.snipe
   r.name:SetText(s.name)
-  r.meta:SetText(not s.rotate and "off" or s == st.current and plural(#st.deals, "deal") or "")
+  r.meta:SetText(not s.rotate and "off" or s == st.current and plural(st.n.deals, "deal") or "")
   if i == selected then r:LockHighlight() else r:UnlockHighlight() end
 end
 
-local function fillDeal(r, d)
-  local k, deal = d.row.itemKey, d.deal
-  setItem(r, d.name, d.quality, C_Item.GetItemIconByID(k.itemID))
-  local mine = QF.ledger().byName[d.name] -- cached: no replay per row
-  local trap = Core.isTrap(mine and mine.item, d.st)
-  r.tags:SetText((trap and badge("TRAP", RED) or "") .. (d.isNew and badge("NEW", GOLD) or "") .. (deal.vendorFlip and badge("VENDOR", GREEN) or "")
-    .. (d.uncollected and badge("UNCOLLECTED", PURPLE) or ""))
-  r.meta:SetText((k.itemLevel or 0) > 0 and ("ilvl " .. k.itemLevel) or "")
-  local profit = math.max(deal.profit, deal.vendorProfit or deal.profit)
-  local roi = d.market and deal.profit == profit and deal.roi -- the ROI of the profit shown; vendor flips show none
-  r.cells[2]:SetText(cash(d.row.min))
-  r.cells[3]:SetText(d.market and (cash(d.market) .. " " .. GREY .. (d.source or "?") .. "|r") or GREY .. "-|r")
-  r.cells[4]:SetText(signed(profit))
-  r.cells[5]:SetText(roi and ((roi < 0 and RED or GREEN) .. ("%d%%"):format(roi * 100) .. "|r") or "")
-  if QF.snipe.opened == d then r:LockHighlight() else r:UnlockHighlight() end
+local LEFTWHY = { -- a left-out row's line 3
+  suffix = function(d) return d.sfx and ("Other suffix: " .. d.sfx) or "Other suffix" end,
+  nosuffix = function() return "No suffix" end,
+  own = function() return "Your own listing" end,
+  ilvl = function(d)
+    local s = d.search
+    return "Item level " .. (d.row.itemKey.itemLevel or 0) .. " is outside " .. (s.ilvlMin > 0 and s.ilvlMin or "any") .. "-"
+      .. (s.ilvlMax > 0 and s.ilvlMax or "any")
+  end,
+  commodity = function() return "Stackable: buy it in Blizzard's Auction House" end,
+  nobuy = function() return "No buyout price" end,
+}
+
+-- A row's line 3: its slot and required level, then its evidence, or why it is no deal or left out.
+local function whyText(d)
+  local v, f, s, t = d.v, d.f, d.search
+  if d.left then
+    t = LEFTWHY[d.left](d)
+  elseif d.loading then
+    t = "Loading name..."
+  elseif v.star == "full" then
+    t = (not f.v and v.flip) and ("Vendor flip: sells to a vendor for " .. cash(d.vendor)) or (f.ev .. " evidence: " .. QF.fairSources(f))
+  elseif v.star == "hollow" then
+    t = "Thin evidence (" .. QF.fairSources(f) .. "): " .. HOLLOW .. " only"
+  elseif v.why == "above" then
+    t = "Above fair value"
+  elseif v.why == "limit" then
+    t = v.pct .. "% of fair: over your " .. math.floor(s.maxPct * 100 + 0.5) .. "% limit"
+  elseif v.why == "profit" then
+    t = "Profit " .. minus(v.profit) .. " is under your " .. cash(s.minProfit) .. " minimum"
+  elseif v.why == "evidence" then
+    t = f.ev .. " evidence: your minimum is Some"
+  else
+    t = QF.fairWhy(f)
+  end
+  return (d.slot and (d.slot .. " · ") or "") .. (d.req and ("Req. " .. d.req .. " · ") or "") .. t
 end
 
-local function dealTip(d)
+local function fillRow(r, d)
+  local k, v, st = d.row.itemKey, d.v, QF.snipe
+  local star = not d.left and v and (v.star == "full" and STAR .. " " or v.star == "hollow" and HOLLOW .. " ") or nil
+  setItem(r, d.name, d.quality, C_Item.GetItemIconByID(k.itemID), star)
+  local mine = QF.ledger().byName[d.name] -- cached: no replay per row
+  local trap = Core.isTrap(mine and mine.item, d.st)
+  r.tags:SetText((trap and badge("TRAP", RED) or "") .. (d.isNew and badge("NEW", GOLD) or "") .. (v and v.flip and badge("VENDOR", GREEN) or "")
+    .. (d.uncollected and badge("UNCOLLECTED", PURPLE) or "") .. (st.page > 1 and d.page == st.page and badge("page " .. d.page, GREY) or ""))
+  local meta = (k.itemLevel or 0) > 0 and ("ilvl " .. k.itemLevel) or ""
+  if (d.row.qty or 1) > 1 then meta = meta .. (meta ~= "" and " " or "") .. "×" .. d.row.qty end
+  r.meta:SetText(meta)
+  r.cells[2]:SetText(cash(d.row.min))
+  r.cells[3]:SetText(d.f and d.f.v and cash(d.f.v) or GREY .. "-|r")
+  r.cells[4]:SetText(v and v.pct and (v.pct .. "%") or "")
+  r.cells[5]:SetText(v and ((not d.left and v.rank <= 2) and signed(v.sort) or v.profit and signed(v.profit)) or "")
+  r.why:SetText(whyText(d))
+  if st.opened == d then r:LockHighlight() else r:UnlockHighlight() end
+end
+
+-- The row tooltip: Blizzard's item tooltip, and Data.lua's QuickFlips block reads this row's price and rule.
+local function dealTip(d, r)
+  QF.snipe.tip = { r = r, d = d }
   local k = d.row.itemKey
   GameTooltip:SetItemKey(k.itemID, k.itemLevel or 0, k.itemSuffix or 0)
   return true
+end
+
+-- The funnel: what the pages loaded so far hold, as two lines; empty before a search's first page.
+local function funnel()
+  local st = QF.snipe
+  if not st.current or st.page == 0 then return "", "" end
+  local n = st.n
+  local a = st.full and (num(n.found) .. (st.page > 1 and (" found (all " .. st.page .. " pages)") or " found (all pages)"))
+    or (num(n.found) .. "+ found (cheapest first, page " .. st.page .. ")")
+  return a .. " > " .. num(n.match) .. " match your filters",
+    "> " .. num(n.priced) .. " have a fair value > " .. plural(n.deals, "deal") .. (n.thin > 0 and (" +" .. n.thin .. " " .. HOLLOW .. " thin") or "")
+end
+
+-- The more-pages line, and whether Load more shows.
+local function moreLine()
+  local st, s = QF.snipe, QF.snipe.current
+  if not s then return "", false end
+  if st.owned and not st.full then
+    return AMBER .. "More " .. s.name .. " listings on the server: press " .. keyName() .. " for page " .. (st.page + 1) .. "|r", true
+  end
+  if st.replaced == true then return AMBER .. "Results were replaced by another search: " .. keyName() .. " runs " .. s.name .. " again|r", false end
+  if st.replaced == "closed" then return AMBER .. "The Auction House was closed: " .. keyName() .. " runs " .. s.name .. " again|r", false end
+  if st.full then return GREY .. (st.page >= 2 and ("All " .. st.page .. " pages loaded") or "All listings loaded") .. "|r", false end
+  return "", false
+end
+
+local function quoted(list) -- message B: '"of the Bear"', '"a", "b" or "c"', 'any of your 4 suffixes'
+  if #list > 3 then return "any of your " .. #list .. " suffixes" end
+  local q = {}
+  for i, x in ipairs(list) do q[i] = '"' .. x .. '"' end
+  return #q == 1 and q[1] or table.concat(q, ", ", 1, #q - 1) .. " or " .. q[#q]
+end
+
+local LEFTCOUNT = { -- message B's counts in order: reason, plural, singular
+  { "suffix", "have other suffixes", "has another suffix" }, { "nosuffix", "none", "none" }, { "own", "are yours", "is yours" },
+  { "ilvl", "are outside your item levels", "is outside your item levels" }, { "commodity", "are stackable", "is stackable" },
+  { "nobuy", "have no buyout", "has no buyout" } }
+
+local function asked(s) -- message A: what the search asked the Auction House for
+  local p, types = {}, {}
+  for _, c in ipairs(s.classes) do
+    if type(c) == "table" and c.class == ARMOR and c.sub then types[#types + 1] = c.sub end
+  end
+  for _, c in ipairs(s.classes) do
+    if c == ARMOR then
+      if #types == 0 then p[#p + 1] = "armor" end
+      for _, t in ipairs(types) do
+        local name = C_Item.GetItemSubClassInfo(ARMOR, t)
+        p[#p + 1] = (name and name ~= "" and name or TYPENAME[t] or "") .. " armor"
+      end
+    elseif type(c) == "number" then
+      p[#p + 1] = CLASSNAME[c] or "items"
+    end
+  end
+  if s.minLevel > 0 or s.maxLevel > 0 then
+    p[#p + 1] = "required level " .. (s.maxLevel > 0 and ((s.minLevel > 0 and s.minLevel or 1) .. "-" .. s.maxLevel) or (s.minLevel .. "+"))
+  end
+  local q = {}
+  for _, x in ipairs(s.qualities) do q[#q + 1] = QNAME[x] end
+  if #q > 0 then p[#p + 1] = table.concat(q, ", ") end
+  if s.text ~= "" then p[#p + 1] = 'name has "' .. s.text .. '"' end
+  return table.concat(p, ", ")
+end
+
+local function suggestion(s)
+  local low, t = math.huge, {}
+  for _, x in ipairs(s.qualities) do low = math.min(low, x) end
+  if s.minLevel > 0 or s.maxLevel > 0 then t[1] = "a wider level range" end
+  if low < math.huge and low > 2 then t[#t + 1] = QNAME[low - 1] .. " quality" end
+  return #t == 0 and "Try a wider search." or ("Try " .. table.concat(t, " or ") .. ".")
+end
+
+local function closest(d) -- message D: why the closest row is no deal
+  local v, s = d.v, d.search
+  if v.why == "limit" then return "your limit is " .. math.floor(s.maxPct * 100 + 0.5) .. "%" end
+  if v.why == "profit" then return "profit " .. minus(v.profit) .. ", your minimum is " .. cash(s.minProfit) end
+  if v.why == "above" then return "above fair value" end
+  if v.why == "loading" then return "name still loading" end
+  return d.f.ev .. " evidence"
+end
+
+-- The state message over the rows (none while showing left-out, nor while ★ deals are listed).
+local function stateNote()
+  local st = QF.snipe
+  local s, n = st.current, st.n
+  if st.showLeft then return nil end
+  if not s then
+    local first = QF.rotating()[1]
+    if not first then return "Make a saved search with New, then press Next." end
+    return key() and ("Press " .. key() .. " or click Next to search " .. first.name .. ".") or ("Click Next to search " .. first.name .. ".")
+  end
+  if st.page == 0 then return nil end -- waiting for page 1: the status line says searching
+  local more = not st.full
+  -- "press for the next page" only while the server has more pages of Snipe's own search (as moreLine): after a
+  -- foreign browse or an AH close the press runs the search again
+  local press = st.owned and more
+  if n.found == 0 then
+    return "The Auction House has no listings for this search right now. It asked for: " .. asked(s) .. ". " .. suggestion(s)
+  end
+  if n.match == 0 then
+    local list = {}
+    for _, c in ipairs(LEFTCOUNT) do
+      local x = n.left[c[1]]
+      if x > 0 then list[#list + 1] = num(x) .. " " .. (x == 1 and c[3] or c[2]) end
+    end
+    local why = table.concat(list, ", ")
+    local nextPage = press and (" More are on the server: press " .. keyName() .. " for page " .. (st.page + 1) .. ".") or ""
+    if #s.suffixes > 0 then
+      return more and ("None of the first " .. num(n.found) .. " cheapest ends in " .. quoted(s.suffixes) .. ": " .. why .. "." .. nextPage)
+        or ("None of the " .. num(n.found) .. " listings (all pages) ends in " .. quoted(s.suffixes) .. ": " .. why .. ".")
+    end
+    return more and ("None of the first " .. num(n.found) .. " cheapest match your filters: " .. why .. ".")
+      or ("None of the " .. num(n.found) .. " listings (all pages) match your filters: " .. why .. ".")
+  end
+  if st.noScan then
+    return "QuickFlips prices items from a full scan of the Auction House, and you haven't scanned yet. Scan now: about a minute, once every 15 minutes."
+  end
+  if n.deals > 0 then return nil end
+  if n.priced == 0 then return "No " .. STAR .. " deals right now: none of these " .. num(n.match) .. " listings has a fair value yet." end
+  local t, close, thin = "No " .. STAR .. " deals right now."
+  for _, d in ipairs(st.rows) do
+    if not close and d.v.rank == 3 and d.v.pct then close = d end
+    if not thin and d.v.star == "hollow" then thin = d end
+  end
+  if close then t = t .. " Closest: " .. close.name .. " at " .. close.v.pct .. "% of fair value (" .. closest(close) .. ")." end
+  if thin then
+    local f = thin.f
+    local one = f.ws > 0 and f.wo == 0 and f.wm == 0 and f.ns == 1 -- "only 1 sale backs"
+    t = t .. " " .. thin.name .. " is a " .. HOLLOW .. " thin deal at " .. thin.v.pct .. "%: only " .. QF.fairSources(f)
+      .. (one and " backs" or " back") .. " its fair value."
+  end
+  if press then t = t .. " This is page " .. st.page .. " of the cheapest: press " .. keyName() .. " for page " .. (st.page + 1) .. "." end
+  return t
+end
+
+local function statusLine()
+  local st = QF.snipe
+  local s, x = st.current, st.status
+  if STATUS[x] then return STATUS[x] end
+  if x == "query" or x == "again" then return "searching " .. (s and s.name or "") .. "..." end
+  if x == "more" or x == "wait" then return "loading page " .. (st.page + 1) .. "..." end
+  if s and st.page > 0 then
+    local age = math.max(0, math.floor(GetTime() - (st.at or GetTime())))
+    return s.name .. " · " .. (not st.full and ("page " .. st.page .. " loaded") or st.page > 1 and ("all " .. st.page .. " pages loaded")
+      or "all listings loaded") .. " · " .. (age < 60 and (age .. " s") or (math.floor(age / 60) .. " min")) .. " ago"
+  end
+  return s and (s.name .. " · no results yet") or "No search yet" -- sent, but its page 1 never came (the AH closed)
+end
+
+local function nextLabel()
+  local st = QF.snipe
+  local s, t = st.current
+  if st.owned and s and not st.full then
+    t = "Next page · " .. s.name .. " page " .. (st.page + 1)
+  elseif st.replaced and s then
+    t = "Search again · " .. s.name
+  else
+    local list = QF.rotating()
+    t = #list > 0 and ("Next search · " .. list[st.i % #list + 1].name) or "Next search"
+  end
+  return t .. (key() and (" (" .. key() .. ")") or "")
 end
 
 -- AuctionHouseFrame loads on demand, so it may not exist yet during the first AUCTION_HOUSE_SHOW.
@@ -304,10 +559,13 @@ local function tick()
   local left = sc.nextIn or 0
   countdown:SetText(sc.running and "Scanning..." or left > 0 and ("Next scan in %d:%02d"):format(math.floor(left / 60), left % 60) or "Scan ready")
   scanBtn:SetEnabled(QF.ahOpen and not sc.running and left <= 0)
-  local key = GetBindingKey("QUICKFLIPS_NEXT")
-  nextBtn:SetText(key and ("Next search (" .. key .. ")") or "Next search")
-  nextBtn:FitToText()
-  hint:SetText(key and "" or "Set a key in Key Bindings > QuickFlips")
+  local bound = key()
+  nextBtn:SetText(nextLabel())
+  hint:SetText(bound and "" or "Set a key in Key Bindings > QuickFlips")
+  -- the tied-up warning (a warning only) goes first
+  local cap = QF.db.opt.tiedCap
+  local tied = cap > 0 and QF.ledger().hold.tiedUp > math.floor(cap * 10000 + 0.5)
+  statusText:SetText((tied and (RED .. "gold tied up over cap|r" .. GREY .. " · |r") or "") .. statusLine())
   local t = QF.snipe.target
   local fresh = t and GetTime() - t.t <= 120
   local over = fresh and not pending and overCap(t.buyout)
@@ -320,17 +578,17 @@ local function refresh()
   if not panel then return end
   searchList.refresh()
   dealList.refresh()
-  local st, n = QF.snipe, 0
-  for _, s in ipairs(QF.db.searches) do
-    if s.rotate then n = n + 1 end
-  end
-  dealTitle:SetText(st.current and ('Deals in "' .. st.current.name .. '"') or "Deals")
-  -- the tied-up warning (a warning only) goes first, in place of "Search i of n:", so the line still fits
-  local cap = QF.db.opt.tiedCap
-  local tied = cap > 0 and QF.ledger().hold.tiedUp > math.floor(cap * 10000 + 0.5)
-  statusText:SetText((tied and (RED .. "gold tied up over cap|r" .. (st.current and (GREY .. " ·|r " .. st.current.name) or ""))
-    or st.current and (GREY .. "Search " .. st.i .. " of " .. n .. ":|r " .. st.current.name) or "No search yet")
-    .. GREY .. " · " .. (STATUS[st.status] or plural(#st.deals, "deal")) .. "|r")
+  local st = QF.snipe
+  local a, b = funnel()
+  funnelA:SetText(a)
+  funnelB:SetText(b)
+  local more, load = moreLine()
+  moreText:SetText(more)
+  moreText:SetWidth(load and 304 or 390)
+  moreBtn:SetShown(load)
+  moreBtn:SetEnabled(st.waiting ~= "more")
+  leftBtn:SetShown(#st.left > 0 or st.showLeft == true)
+  leftBtn:SetText(st.showLeft and ("Show matches (" .. num(st.n.match) .. ")") or ("Show left-out (" .. num(#st.left) .. ")"))
   editBtn:SetEnabled(selected ~= nil)
   tick()
 end
@@ -342,19 +600,18 @@ local FIELDS = { -- key, name (for errors), x, y, width; Tab order is this order
   { "name", "Name", 21, -48, 496 },
   { "text", "Search text", 121, -102, 396 },
   { "minLevel", "Min level", 121, -128, 40 }, { "maxLevel", "Max level", 191, -128, 40 },
-  { "maxPct", "Max % market", 121, -304, 40 }, { "minProfit", "Min profit (g)", 311, -304, 60 },
+  { "maxPct", "Max % of fair", 121, -304, 40 }, { "minProfit", "Min profit (g)", 311, -304, 60 },
   { "ilvlMin", "Min item lvl", 121, -330, 40 }, { "ilvlMax", "Max item lvl", 191, -330, 40 },
 }
 local LABELS = { -- text, x, y, font: each sits left of its input; armor rows grey out with their boxes
   { "Name", 16, -34, "GameFontNormalSmall" },
   { "Search text", 20, -106 }, { "Required level", 20, -132 }, { "to", 168, -132 },
   { "Armor type", 20, -202, armor = true }, { "Slot", 20, -224, armor = true },
-  { "Max % market", 20, -308 }, { "Min profit (g)", 210, -308 },
+  { "Max % of fair", 20, -308 }, { "Min profit (g)", 210, -308 },
   { "Item level", 20, -334 }, { "to", 168, -334 },
   { "Suffixes", 20, -360, "GameFontNormalSmall" }, { "none checked = any suffix", 72, -360, "GameFontDisableSmall" },
 }
 local Q = ITEM_QUALITY_COLORS
-local ARMOR = Enum.ItemClass.Armor
 local CHECKS = { -- key, label, x, y; armor types and slots also carry sub or inv
   { "q2", Q[2].hex .. "Uncommon|r", 16, -148 }, { "q3", Q[3].hex .. "Rare|r", 116, -148 }, { "q4", Q[4].hex .. "Epic|r", 196, -148 },
   { "uncollected", "Uncollected only", 286, -148 },
@@ -363,9 +620,7 @@ local CHECKS = { -- key, label, x, y; armor types and slots also carry sub or in
   { "vendor", "Flag vendor flips", 286, -328 },
   { "sound", "Play sound on a NEW deal", 16, -452 }, { "rotate", "Include in the Next rotation", 216, -452 },
 }
-local A, I = Enum.ItemArmorSubclass, Enum.InventoryType
-local TYPES = { { A.Cloth, "Cloth" }, { A.Leather, "Leather" }, { A.Mail, "Mail" }, { A.Plate, "Plate" }, { A.Shield, "Shield" },
-  { A.Generic, "Other" } } -- Generic: rings, necks, trinkets and held off-hands
+local I = Enum.InventoryType
 local SLOTS = { { I.IndexHeadType, "Head" }, { I.IndexNeckType, "Neck" }, { I.IndexShoulderType, "Shoulder" },
   { I.IndexCloakType, "Back" }, { I.IndexChestType, "Chest" }, { I.IndexWristType, "Wrist" }, { I.IndexHandType, "Hands" },
   { I.IndexWaistType, "Waist" }, { I.IndexLegsType, "Legs" }, { I.IndexFeetType, "Feet" }, { I.IndexFingerType, "Finger" },
@@ -397,15 +652,27 @@ local function fillSuffixes()
   editor.sfxNone:SetShown(#sf.list == 0)
 end
 
--- Armor types and slots count only with Armor checked: otherwise they are greyed out (and searchQuery ignores them).
+-- Armor types and slots count only with Armor checked: otherwise they are greyed out (and searchQuery ignores
+-- them), keeping their ticks. With Armor checked, a slot no ticked type can have (Plate has no Neck) is greyed
+-- and unchecked too, so it is never saved. Clicks send nothing.
 local function gateArmor()
-  local on = editor.checks["c" .. ARMOR]:GetChecked() and true or false
+  local chk = editor.checks
+  local on = chk["c" .. ARMOR]:GetChecked() and true or false
+  local types = {}
+  for _, t in ipairs(TYPES) do if chk["s" .. t[1]]:GetChecked() then types[#types + 1] = t[1] end end
   for _, l in ipairs(editor.armorLabels) do l:SetFontObject(on and "GameFontHighlightSmall" or "GameFontDisableSmall") end
   for _, c in ipairs(CHECKS) do
     if c.sub or c.inv then
-      local cb = editor.checks[c[1]]
-      cb:SetEnabled(on)
-      cb.label:SetFontObject(on and "GameFontHighlightSmall" or "GameFontDisableSmall")
+      local cb, en = chk[c[1]], on
+      if on and c.inv and #types > 0 then
+        en = false
+        for _, t in ipairs(types) do
+          for _, i in ipairs(Core.ARMOR_SLOTS[t] or {}) do en = en or i == c.inv end
+        end
+      end
+      if on and not en then cb:SetChecked(false) end
+      cb:SetEnabled(en)
+      cb.label:SetFontObject(en and "GameFontHighlightSmall" or "GameFontDisableSmall")
     end
   end
 end
@@ -559,6 +826,7 @@ local function createEditor()
     editor.checks[c[1]] = cb
   end
   editor.checks["c" .. ARMOR]:SetScript("OnClick", gateArmor)
+  for _, t in ipairs(TYPES) do editor.checks["s" .. t[1]]:SetScript("OnClick", gateArmor) end
   -- Suffixes: "N checked" and Clear, then a grid of checkboxes the mouse wheel scrolls a row at a time
   local clear = button(editor, "Clear", 50, function()
     editor.sfx.on = {}
@@ -666,21 +934,36 @@ local function createSnipe(p)
   editBtn = button(p, "Edit", 68, function() if selected then openEditor(selected) end end)
   editBtn:SetPoint("TOPRIGHT", searchList, "BOTTOMRIGHT", 0, -4)
 
-  dealTitle = line(p, "GameFontNormal", 390)
-  dealTitle:SetPoint("TOPLEFT", 160, -60)
-  dealList = makeTable(p, { cols = { { "Item" }, { "Price", MONEY }, { "Market", MONEY + 8 }, { "Profit", MONEY + 6 },
-    { "ROI", 40 } }, rows = 11, h = 30, icon = 20, two = true, fill = fillDeal, tip = dealTip,
-    items = function() return QF.snipe.deals end, click = function(d) QF.openDeal(d) end,
-    right = function(d) QF.showMarket(d) end, -- the Market tab, under the key Sniper judged it by (d.name, d.key)
-    empty = "No deals yet: press your Next key or click Next search" })
-  dealList:SetPoint("TOPLEFT", 156, -76)
-  dealList:SetPoint("TOPRIGHT", -10, -76)
+  -- the funnel (two lines), Show left-out, the more-pages line and Load more, over the results table
+  funnelA = line(p, "GameFontHighlightSmall", 390)
+  funnelA:SetPoint("TOPLEFT", 160, -58)
+  funnelB = line(p, "GameFontHighlightSmall", 254)
+  funnelB:SetPoint("TOPLEFT", 160, -72)
+  leftBtn = small(button(p, "", 132, function() -- sends nothing
+    QF.snipe.showLeft = not QF.snipe.showLeft
+    dealList.offset = 0
+    refresh()
+  end, 18))
+  leftBtn:SetPoint("TOPRIGHT", -10, -70)
+  moreText = line(p, "GameFontHighlightSmall", 390)
+  moreText:SetPoint("TOPLEFT", 160, -92)
+  moreBtn = small(button(p, "Load more", 80, function() QF.loadMore() end, 18))
+  moreBtn:SetPoint("TOPRIGHT", -10, -90)
+  dealList = makeTable(p, { cols = { { "Item" }, { "Price", MONEY }, { "Fair value", 60 }, { "% of fair", 50 }, { "Profit", 88 } },
+    rows = 8, h = 38, icon = 20, why = true, note = stateNote, fill = fillRow, tip = dealTip,
+    items = function() local st = QF.snipe; return st.showLeft and st.left or st.rows end,
+    click = function(d) QF.openDeal(d) end, -- listed or left out: one item search
+    right = function(d) QF.showMarket(d) end }) -- the Market tab, under the row's itemID key (d.name, d.key)
+  dealList:SetPoint("TOPLEFT", 156, -110)
+  dealList:SetPoint("TOPRIGHT", -10, -110)
 
-  statusText = line(p, "GameFontHighlight", 360)
+  statusText = line(p, "GameFontHighlightSmall", 330)
   statusText:SetPoint("BOTTOMLEFT", 14, 58)
   hint = label(p, "", "GameFontDisableSmall")
   hint:SetPoint("BOTTOMLEFT", 14, 45)
-  nextBtn = button(p, "Next search", 150, QuickFlips_Next)
+  nextBtn = small(button(p, "Next search", 200, QuickFlips_Next))
+  nextBtn:GetFontString():SetWidth(184) -- long labels end in "..."
+  nextBtn:GetFontString():SetWordWrap(false)
   nextBtn:SetPoint("BOTTOMRIGHT", -10, 46)
   createBuy(p)
 end
@@ -770,10 +1053,7 @@ local function create()
     if event == "AUCTION_HOUSE_PURCHASE_COMPLETED" then
       if id ~= pending.auctionID then return end
       print("|cffffd100QuickFlips|r Bought " .. (pending.link or pending.name) .. " for " .. money(pending.buyout))
-      local deals = QF.snipe.deals
-      for i = #deals, 1, -1 do
-        if deals[i].row.key == pending.key then table.remove(deals, i) end
-      end
+      QF.snipeDrop(pending.key)
     end
     pending = nil
     refresh()
@@ -816,4 +1096,4 @@ end)
 -- shared with LedgerUI.lua, MarketUI.lua, SellUI.lua and IdeasUI.lua, which fill the other tabs; onTick: run each second while shown
 QF.ui = { label = label, line = line, button = button, pick = pick, inset = inset, setItem = setItem, showTab = showTab,
   makeTable = makeTable, money = cash, exact = money, signed = signed, plural = plural, MONEY = MONEY, GREY = GREY, RED = RED, onTick = {},
-  addSearch = addSearch }
+  addSearch = addSearch, select = function(s) for i, x in ipairs(QF.db.searches) do if x == s then selected = i end end end }

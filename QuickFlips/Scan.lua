@@ -42,10 +42,10 @@ end
 -- One replicate row into s.agg and s.cur. Rows without item data go to the retry list (main pass)
 -- or are dropped and counted (retry pass).
 local function readRow(s, i, isRetry)
-  local name, _, count, quality, _, _, _, _, _, buyout, _, _, _, owner, _, _, itemID, hasAllInfo =
+  local name, _, count, quality, _, level, _, _, _, buyout, _, _, _, owner, _, _, itemID, hasAllInfo =
     C_AuctionHouse.GetReplicateItemInfo(i)
   if buyout == 0 or count == 0 then return end
-  local cls = select(6, C_Item.GetItemInfoInstant(itemID))
+  local _, _, _, _, _, cls, sub = C_Item.GetItemInfoInstant(itemID)
   if not KEEP[cls] then return end
   if hasAllInfo == false or quality == -1 then
     if isRetry then
@@ -63,9 +63,18 @@ local function readRow(s, i, isRetry)
   if quality < 2 then return end
   local base = s.base[itemID] -- the item's own name, once per item per scan: the rest of the row's name is its suffix
   if base == nil then
-    local vendor
-    base, _, _, _, _, _, _, _, _, _, vendor = C_Item.GetItemInfo(itemID)
+    local ilvl, req, vendor
+    base, _, _, ilvl, req, _, _, _, _, _, vendor = C_Item.GetItemInfo(itemID)
     s.base[itemID], s.vendor[itemID] = base or false, vendor -- vendor price: deal deposits, from the same read
+    if cls ~= Enum.ItemClass.Battlepet then -- every cage shares one itemID
+      req = req and req > 0 and req or nil
+      QF.setItem(itemID, { class = cls, sub = sub, inv = C_Item.GetItemInventoryTypeByID(itemID), q = quality, req = req,
+        ilvl = ilvl, lvl = level and level > 0 and level or nil, vendor = vendor })
+      if req then -- open check 2: is the replicate level the required level or the item level?
+        local lc = s.lc
+        lc.n, lc.req, lc.ilvl = lc.n + 1, lc.req + (level == req and 1 or 0), lc.ilvl + (level == ilvl and 1 or 0)
+      end
+    end
   end
   local link = C_AuctionHouse.GetReplicateItemLink(i)
   local key = QF.keyFromLink(link)
@@ -116,15 +125,18 @@ local function commitKey(s, k)
   end
 end
 
--- After the commit, one link key's cheapest listing against the default deal rule, and its listing count
--- against the flood rule. Only scan state and saved history are read: no API calls.
+-- After the commit, one link key's cheapest listing against the default deal rule (vendor flips off: the fair
+-- value rule only), and its listing count against the flood rule. Only scan state, saved history and db.items
+-- are read: no API calls.
 local function judge(s, k)
-  local a, opt, id = s.agg[k], QF.db.opt, Core.itemIDFromKey(k)
-  local deal, market, source = QF.dealFor(a.min, k, id, s.vendor[id], nil, s.ctx)
-  if market and Core.isHit(a.min, { profit = deal.profit, confidence = deal.confidence }, -- market rule only, as Sniper's isDeal
-      { minProfit = opt.defaultMinProfit, maxPct = opt.defaultMaxPct > 0 and opt.defaultMaxPct or nil, market = market }) then
-    Core.pushTop(s.deals, { key = k, link = a.link, name = a.name, quality = a.q, price = a.min, profit = deal.profit,
-      market = market, source = source }, 50, "profit")
+  local a, id = s.agg[k], Core.itemIDFromKey(k)
+  local min -- the key's own cheapest: an itemID key's agg also holds its variants' listings
+  for _, x in pairs(s.cur[k]) do if not min or x.buyout < min then min = x.buyout end end
+  local f = QF.fair(id and tostring(id) or k, id, s.ctx, min, id and QF.factsFor(id, nil, nil, true))
+  local v = QF.verdict(min, f, s.rule, s.ctx, s.vendor[id])
+  if v.star == "full" then
+    Core.pushTop(s.deals, { key = k, link = a.link, name = a.name, quality = a.q, price = min, profit = v.profit,
+      market = f.v, source = f.ev }, 50, "profit")
   end
   local ratio = Core.floodRatio(s.h[k], s.today)
   if ratio then Core.pushTop(s.floods, { key = k, name = a.name, quality = a.q, n = a.n, ratio = ratio }, 30, "ratio") end
@@ -134,6 +146,7 @@ local function finish(s)
   local db = QF.db
   db.scanDeals = { t = s.t, house = s.house, list = s.deals }
   db.flooded = { t = s.t, house = s.house, list = s.floods }
+  if s.lc.n > 0 then db.lvlCheck = { n = s.lc.n, req = s.lc.req, ilvl = s.lc.ilvl, t = s.t } end
   if s.pairMin then -- a scan pair: its minutes and its activity per class, under the scan's server hour
     local rows = db.hours[s.house]
     local day = rows[s.today] or {}
@@ -198,6 +211,7 @@ function WORK.commit(s)
     commitKey(s, s.keys[s.j])
   else
     s.phase, s.j = "judge", 0
+    QF.fairChanged() -- today's history is in: similar items' usual prices change
   end
 end
 
@@ -254,7 +268,8 @@ function QF.startScan()
   local c = QF.ctx()
   local s = { t = db.lastScan, house = c.house, today = c.today, ctx = c, hour = (GetGameTime()), keepDays = db.opt.keepDays,
     phase = "wait", agg = {}, keys = {}, cur = {}, seen = {}, retry = {}, asked = {}, unread = {}, base = {}, vendor = {},
-    cls = {}, act = {}, deals = {}, floods = {}, listings = 0, items = 0, skipped = 0 }
+    cls = {}, act = {}, deals = {}, floods = {}, listings = 0, items = 0, skipped = 0, rule = QF.defaultRule(),
+    lc = { n = 0, req = 0, ilvl = 0 } }
   s.h, s.sold = db.h[s.house], db.sold[s.house]
   scan = s
   frame:RegisterEvent("REPLICATE_ITEM_LIST_UPDATE")

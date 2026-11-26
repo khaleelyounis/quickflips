@@ -524,6 +524,8 @@ local ITEMS = { -- id = { name, quality, item level, vendor price }
   [9107] = { "Pattern: Red Woolen Bag", 2, 0, 250 },
   [9108] = { "Large Fang", 1, 0, 30 },
   [9109] = { "Thick War Axe of the Knight", 2, 20, 900 },
+  [9110] = { "Lofty Legguards of the Defender", 2, 55, 12670 }, -- the phase 1 acceptance row
+  [9111] = { "Templar Crown of the Defender", 2, 56, 0 },
 }
 local function link(id)
   local it = ITEMS[id]
@@ -620,6 +622,8 @@ G = {
       if it then return it[1], link(id), it[2], it[3], 0, "Armor", "", 1, "", 134000 + id, it[4] end
     end,
     GetItemInfoInstant = function(x) return idOf(x) end,
+    GetItemInventoryTypeByID = function() end,
+    GetItemInventorySlotInfo = function() end,
     GetItemNameByID = function(x) local it = ITEMS[idOf(x)]; return it and it[1] end,
     GetItemQualityByID = function(x)
       local it = ITEMS[idOf(x)]
@@ -708,12 +712,17 @@ local function search(name, t)
   for k, v in pairs(t or {}) do s[k] = v end
   return s
 end
+-- the user's Plate search: Armor + Plate + all 13 slots (5 of them can't be Plate: the editor greys them)
+local PLATE = search("Plate", { classes = { 4, { class = 4, sub = 4 } }, qualities = { 2, 3, 4 }, minLevel = 45, maxLevel = 60,
+  ilvlMax = 400, maxPct = 0.7, suffixes = { "of the Champion", "of the Defender", "of the Knight", "of the Physician" } })
+for _, inv in ipairs({ 1, 2, 3, 16, 5, 9, 10, 6, 7, 8, 11, 12, 23 }) do PLATE.classes[#PLATE.classes + 1] = { class = 4, inv = inv } end
 local SEARCHES = {
+  PLATE,
+  search("BoE trinkets", { qualities = { 2, 3, 4 } }),
   search("Cheap BoE belts", { classes = { 4 } }),
   search("Mail legs < 60%", { minLevel = 20, maxLevel = 40, ilvlMin = 25, ilvlMax = 40, minProfit = 20000,
     classes = { 4, { class = 4, sub = 3 }, { class = 4, sub = 4 }, { class = 4, inv = 7 }, { class = 4, inv = 5 } }, -- Mail, Plate; Legs, Chest
     suffixes = { "of the Monkey", "of the Eagle", "of the Bear", "of the Champion" } }), -- 4 checked in the editor
-  search("BoE trinkets", { qualities = { 2, 3, 4 } }),
   search("Epic weapons", { qualities = { 4 }, classes = { 2 } }),
   search("Recipes < vendor", { classes = { 9 }, maxPct = 0 }),
   search("Uncollected looks", { uncollected = true }),
@@ -745,24 +754,6 @@ local LOG = {
   ev(0.5, "buy", 9101, { amt = 41000 }), -- held, in bags
   ev(0.3, "buy", 9103, { amt = 215000 }), -- held, in bags
 }
-local function deal(id, price, market, src, profit, extra)
-  local it = ITEMS[id]
-  local d = { row = { key = id .. ":" .. it[3] .. ":0:0", itemKey = { itemID = id, itemLevel = it[3], itemSuffix = 0, battlePetSpeciesID = 0 },
-      min = price, qty = 1 },
-    deal = { profit = profit, roi = profit / price, net = profit + price, confidence = 1, score = profit, vendorFlip = false },
-    key = tostring(id), market = market, source = src, isNew = false, search = SEARCHES[3], name = it[1], quality = it[2], uncollected = false }
-  for k, v in pairs(extra or {}) do d[k] = v end
-  return d
-end
-local DEALS = {
-  deal(9101, 42000, 98000, "E", 51100, { isNew = true }),
-  deal(9102, 65000, 110000, "M", 39500, { isNew = true, uncollected = true, st = { obs = 6, str = 0.125 } }),
-  deal(9103, 220000, 340000, "S", 103000),
-  deal(9104, 950000, 1400000, "M", 380000, { uncollected = true }),
-  deal(9105, 4500, nil, nil, -4600),
-  deal(9106, 180000, 210000, "M", -9500),
-}
-DEALS[5].deal.vendorFlip, DEALS[5].deal.vendorProfit = true, 1600
 local SEEN = {} -- about 20 suffixes seen in data, retail-style like the user's
 for _, x in ipairs({ "of the Champion", "of the Defender", "of the Knight", "of the Prophet", "of the Physician", "of the Elder",
   "of the Channeler", "of the Monkey", "of the Eagle", "of the Owl", "of the Whale", "of the Tiger", "of the Falcon",
@@ -1117,20 +1108,95 @@ for _, t in ipairs(tops()) do if rawget(t, "CloseButton") then click(t.CloseButt
 M.Show(AH)
 fire("AUCTION_HOUSE_SHOW")
 local st = QF.snipe
-if st then
-  st.current, st.i, st.status, st.deals = SEARCHES[3], 3, "target", DEALS
-  st.target = { auctionID = 101, buyout = 42000, link = link(9101), name = ITEMS[9101][1], key = "9101", t = 5000,
-    deal = DEALS[1].deal, uncollected = false }
+-- Snipe row entries as Sniper.lua builds them; f: a fair value (Some unless ev says), wm / wo / ns its layers
+local function row(id, price, f, x)
+  x = x or {}
+  local it = ITEMS[id]
+  local d = { row = { key = id .. ":" .. it[3] .. ":" .. (x.sfx or 0) .. ":0", min = price, qty = x.qty or 1,
+      itemKey = { itemID = id, itemLevel = it[3], itemSuffix = x.sfx or 0, battlePetSpeciesID = 0 } },
+    id = id, key = tostring(id), page = x.page or 1, name = x.name or it[1], quality = it[2], search = x.search or PLATE,
+    isNew = x.isNew, uncollected = x.uncollected, slot = x.slot, req = x.req, vendor = x.vendor, left = x.left, sfx = x.sfxName,
+    loading = x.loading }
+  if price > 0 then
+    f = f or {}
+    d.f = { v = f.v, ev = f.ev or (f.v and "Some"), wm = f.wm or 0, nm = f.wm or 0, wo = f.wo or 0, no = f.wo or 0,
+      ws = (f.ns or 0) * 3, ns = f.ns or 0, has = f.has ~= false, gear = true, st = { str = 0.5 }, why = f.why }
+    d.v = ns.Core.verdict(price, d.f, QF.ruleOf(d.search), { cut = 0.05, deposit = x.deposit or 100, str = 0.5, vendor = x.vendor })
+    d.st = d.f.st
+    if d.left then d.v.star = nil end
+  end
+  return d
+end
+local function counts(t)
+  local n = { found = 0, match = 0, priced = 0, deals = 0, thin = 0, left = { suffix = 0, nosuffix = 0, own = 0, ilvl = 0, commodity = 0, nobuy = 0 } }
+  for k, v in pairs(t or {}) do if type(v) == "table" then for r, x in pairs(v) do n.left[r] = x end else n[k] = v end end
+  return n
+end
+local ROWS = { -- the Plate search, page 2 of the cheapest: three deals, a thin one, non-deals and one without a price
+  row(9110, 26969, { v = 69900, wm = 4, wo = 3 }, { sfx = 14333, slot = "Legs", req = 50, deposit = 2534, uncollected = true }),
+  row(9101, 42000, { v = 98000, wm = 6, wo = 4 }, { slot = "Chest", req = 46, isNew = true }),
+  row(9105, 4500, nil, { vendor = 6100, name = "Heavy Copper Broadaxe", page = 2 }),
+  row(9106, 120000, { v = 300000, ev = "Thin", wm = 4 }, { slot = "Chest", req = 33 }),
+  row(9111, 34400, { v = 40000, wm = 5, wo = 7 }, { slot = "Head", req = 51, sfx = 14333 }),
+  row(9102, 59000, { v = 60000, wm = 3, wo = 3 }, { slot = "Hands", req = 27, search = search("Open", { maxPct = 0 }) }),
+  row(9104, 1600000, { v = 1500000, wm = 6 }),
+  row(9109, 9000, {}, { slot = "Two-Hand", req = 15 }), -- the longest no-price line 3: "no similar items, no listings"
+}
+table.sort(ROWS, ns.Core.rowOrder)
+local LEFT = {
+  row(9107, 0, nil, { left = "nobuy" }), row(9103, 250000, { v = 340000 }, { left = "own" }),
+  row(9101, 30000, { v = 98000 }, { left = "suffix", sfxName = "of the Wolf", sfx = 14410 }), row(9102, 31000, nil, { left = "nosuffix" }),
+  row(9104, 900000, nil, { left = "ilvl", search = search("Ilvl", { ilvlMin = 60 }) }), row(9108, 25, nil, { left = "commodity" }),
+}
+local PAGE2 = counts({ found = 1000, match = 63, priced = 59, deals = 3, thin = 1, left = { suffix = 431, nosuffix = 500, own = 6 } })
+-- Snipe's state, then the refreshes that draw it
+local function snipe(t)
+  st.current, st.i, st.page, st.full, st.owned, st.replaced, st.status, st.at, st.showLeft = PLATE, 1, 2, false, true, nil, "done", 5000 - 42, false
+  st.rows, st.left, st.n, st.noScan, st.target = ROWS, LEFT, PAGE2, false, nil
+  for k, v in pairs(t or {}) do st[k] = v end
   for _, fn in ipairs(QF.onDeals or {}) do fn() end
   for _, fn in ipairs(QF.onTarget or {}) do fn() end
 end
-state("snipe", function()
+if st then
+  snipe({ status = "target", target = { auctionID = 101, buyout = 26969, link = link(9110), name = ITEMS[9110][1], key = "9110:55:14333:0",
+    t = 5000, uncollected = false } })
+end
+state("snipe", function() -- deals, a vendor flip, a thin one, non-deals, no price; more pages, Load more, Show left-out
   if not QF.panel or not QF.panel.__shown then return "no panel shown after AUCTION_HOUSE_SHOW" end
   if not st then return "QF.snipe missing" end
-  press("BoE trinkets")
+  press("Plate")
 end)
-state("editor", function()
-  if not press("Mail legs < 60%") then return "no saved-search row to select" end
+state("snipe_left", function()
+  if not press("Show left-out (6)") then return "no Show left-out button" end
+end)
+state("snipe_before", function() -- no search yet this session
+  snipe({ i = 0, page = 0, rows = {}, left = {}, n = counts(), owned = false })
+  st.current = nil
+  for _, fn in ipairs(QF.onDeals or {}) do fn() end
+end)
+state("snipe_stateA", function()
+  snipe({ current = search("Plate", { classes = { 4, { class = 4, sub = 4 } }, minLevel = 58, maxLevel = 60, qualities = { 4 } }),
+    page = 1, full = true, rows = {}, left = {}, n = counts() })
+end)
+state("snipe_stateB", function()
+  snipe({ page = 1, rows = {}, n = counts({ found = 500, left = { suffix = 431, nosuffix = 63, own = 6 } }) })
+end)
+state("snipe_stateC", function()
+  local none = {}
+  for _, id in ipairs({ 9110, 9101, 9111 }) do none[#none + 1] = row(id, 30000, { why = "noscan" }, { slot = "Legs", req = 50 }) end
+  snipe({ page = 1, full = true, rows = none, left = {}, noScan = true, n = counts({ found = 3, match = 3 }) })
+end)
+state("snipe_stateD", function()
+  local s70 = PLATE
+  local thin = row(9101, 49000, { v = 98000, ev = "Thin", wm = 4 }, { slot = "Chest", req = 46, search = s70 })
+  local close = row(9111, 34400, { v = 40000, wm = 5, wo = 7 }, { slot = "Head", req = 51, search = s70 })
+  snipe({ page = 1, rows = { thin, close }, left = {}, n = counts({ found = 500, match = 2, priced = 2, thin = 1 }) })
+end)
+state("snipe_replaced", function() snipe({ owned = false, replaced = true, status = "replaced" }) end)
+snipe({ status = "target", target = { auctionID = 101, buyout = 26969, link = link(9110), name = ITEMS[9110][1], key = "9110:55:14333:0",
+  t = 5000, uncollected = false } })
+state("editor", function() -- the user's Plate search: the 5 slots Plate can't have are greyed and unchecked
+  if not press("Plate") then return "no saved-search row to select" end
   if not press("Edit") then return "no Edit button" end
 end)
 press("Cancel")
@@ -1224,7 +1290,7 @@ state("ideas", function()
   if not press("Ideas") then return "no Ideas tab" end
 end)
 local function ideasList()
-  for _, o in ipairs(objects) do if rawget(o, "why") and visible(o) then return o.__parent end end
+  for _, o in ipairs(objects) do if rawget(o, "why") and not rawget(o, "cells") and visible(o) then return o.__parent end end
 end
 state("ideas_scrolled", function() -- the wheel down to the last card
   local list = ideasList()
@@ -1239,9 +1305,8 @@ state("ideas_caps", function() -- spent under its cap (gold), tied up over its c
 end)
 state("snipe_caps", function() -- an item cap under the target's buyout; gold tied up over its cap
   QF.db.opt.itemCap = 4
-  st.current, st.i, st.status = SEARCHES[3], 3, "target"
-  st.target = { auctionID = 101, buyout = 42000, link = link(9101), name = ITEMS[9101][1], key = "9101", t = 5000,
-    deal = DEALS[1].deal, uncollected = false }
+  st.current, st.i, st.status = PLATE, 1, "target"
+  st.target = { auctionID = 101, buyout = 42000, link = link(9101), name = ITEMS[9101][1], key = "9101", t = 5000, uncollected = false }
   if not press("Snipe") then return "no Snipe tab" end
   for _, fn in ipairs(QF.onTarget or {}) do fn() end
 end)

@@ -304,19 +304,19 @@ T("ideas: GOBLIN AH cut and deposit maths", function()
   eq(of("GOBLIN AH", t)[1].title, "Nightblade sells higher in the faction AH")
 end)
 
-T("ideas: GOBLIN AH at 10% more, not just under; scan values in both houses only", function()
+T("ideas: GOBLIN AH at 10% more, not just under; no thin fair value in either house", function()
   -- no vendor price: 100 deposit each. Here 105368 - 5268 - 100 = 100000; there 129529 - 19429 - 100 = 110000
-  local x = info({ market = { F = 105368, G = 129529 }, src = { F = "M", G = "M" } })
+  local x = info({ market = { F = 105368, G = 129529 }, src = { F = "Some", G = "Some" } })
   local t = { open = { lot("Blade") }, info = { Blade = x } }
   eq(#of("GOBLIN AH", t), 1, "exactly 10% more")
   x.market.G = 129528
   eq(#of("GOBLIN AH", t), 0, "1c under")
   x.market.G = 200000
-  x.src.G = "S"
-  eq(#of("GOBLIN AH", t), 0, "your last sale is no market there")
-  x.src.G, x.src.F = "E", "S"
+  x.src.G = "Thin"
+  eq(#of("GOBLIN AH", t), 0, "thin evidence there")
+  x.src.G, x.src.F = "Solid", "Thin"
   eq(#of("GOBLIN AH", t), 0, "nor here")
-  x.src.F, x.market.G = "E", nil
+  x.src.F, x.market.G = "Solid", nil
   eq(#of("GOBLIN AH", t), 0, "no value there")
   x.market.G = 200000
   t.open, t.flips = {}, { flip("Blade") }

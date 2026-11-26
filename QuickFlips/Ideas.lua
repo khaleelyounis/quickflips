@@ -203,13 +203,13 @@ end
 -- What one sale nets in house h: the buyout less that house's cut, less one 24 h deposit.
 local function net(input, x, h) return Core.netSale(x.market[h], input.cut[h]) - deposit(input, x.vendor, h) end
 
--- An item you hold whose market value in the other house (both from scans, not your last sale) nets 10%+ more.
+-- An item you hold whose fair value in the other house (neither on thin evidence) nets 10%+ more.
 local function goblin(input, out)
   local here = input.house
   local other, seen = here == "F" and "G" or "F", {}
   for _, l in ipairs(input.open) do
     local x = input.info[l.name]
-    if x and not seen[l.name] and x.market[here] and x.market[other] and x.src[here] ~= "S" and x.src[other] ~= "S" then
+    if x and not seen[l.name] and x.market[here] and x.market[other] and x.src[here] ~= "Thin" and x.src[other] ~= "Thin" then
       seen[l.name] = true
       local a, b = net(input, x, here), net(input, x, other)
       if b > 0 and b * 10 >= a * 11 then

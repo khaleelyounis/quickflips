@@ -107,7 +107,7 @@ local function suggest()
   local r = S.sel
   local k = fresh(r.ks)
   local v, _, _, hist = QF.market(r.key, Core.itemIDFromKey(r.key))
-  S.from = k and k.low and "match lowest" or v and "market value" or nil
+  S.from = k and k.low and "match lowest" or v and "fair value" or nil
   S.durHint = Core.suggestDuration(Core.daysToSell(0, Core.stats(hist, QF.today()).salesPerDay))
   S.dur = S.dur or S.durHint
   setPrice(Core.suggestBuyout(k and k.low, v, vendorOf(r.link), C_AuctionHouse.SupportsCopperValues()))
@@ -173,7 +173,7 @@ local function form()
     local v, src = QF.market(r.key, Core.itemIDFromKey(r.key))
     info:SetText((lot and (lot.farmed and "Farmed" or "Bought " .. ui.money(lot.cost)) or "No open lot")
       .. " · " .. (not k and "lowest not checked" or k.low and ("lowest listed " .. ui.money(k.low) .. " (" .. k.n .. " listed)")
-      or "no other listing") .. " · " .. (v and ("market " .. ui.money(v) .. " (" .. src .. ")") or "no market value"))
+      or "no other listing") .. " · " .. (v and ("fair value " .. ui.money(v) .. " (" .. src .. ")") or "no fair value"))
     dep = QF.ahOpen and C_AuctionHouse.CalculateItemDeposit(r.loc, S.dur, 1) or QF.deposit(vendorOf(r.link), S.dur)
   else
     head.name:SetText(GREY .. "Click an item in your bags to price it|r")

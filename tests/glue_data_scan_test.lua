@@ -20,10 +20,11 @@ local function ok(v, msg) if not v then error(msg or "assertion failed", 2) end 
 -- Mock world -----------------------------------------------------------------------------------
 local ITEMS = { [7414] = 4, [3842] = 4, [9774] = 4, [12998] = 2, [2589] = 15, [118] = 0, [5500] = 15, [2000] = 4,
   [10129] = 4, [15420] = 4, [82800] = 17 }
+local INV = {} -- itemID -> inventory type; none: no similar-items group
 
 local function newWorld(db)
   local w = { time = 1795549090, hour = 13, ms = 0, frames = {}, timers = {}, printed = {}, calls = {}, rows = {}, search = {},
-    owned = {}, map = 1456, loaded = {}, tooltip = {}, vendor = {}, base = {} }
+    owned = {}, map = 1456, loaded = {}, tooltip = {}, vendor = {}, base = {}, lvl = {} }
   local function record(name, ...) w.calls[#w.calls + 1] = { name = name, ... } end
   function w.count(name)
     local n = 0
@@ -46,11 +47,14 @@ local function newWorld(db)
   env.C_Map = { GetBestMapForUnit = function() return w.map end }
   env.C_Item = {
     GetItemInfoInstant = function(id) if ITEMS[id] then return id, "", "", "", 0, ITEMS[id], 0 end end,
+    GetItemInventoryTypeByID = function(id) record("GetItemInventoryTypeByID", id); return INV[id] end,
+    GetItemQualityByID = function() return 2 end,
     RequestLoadItemDataByID = function(id) record("RequestLoadItemDataByID", id); w.loaded[id] = true end,
     GetItemInfo = function(link)
       local id = type(link) == "number" and link or tonumber(link:match("item:(%d+)"))
       record("GetItemInfo", id)
-      if w.vendor[id] or w.base[id] then return w.base[id] or "n", link, 2, 1, 1, "", "", 1, "", 0, w.vendor[id] end
+      local l = w.lvl[id] or { 1, 1 } -- item level, required level
+      if w.vendor[id] or w.base[id] then return w.base[id] or "n", link, 2, l[1], l[2], "", "", 1, "", 0, w.vendor[id] end
     end,
   }
   env.C_AuctionHouse = {
@@ -62,7 +66,7 @@ local function newWorld(db)
       if r.missing and not (r.loads and w.loaded[r.id]) then
         return "", nil, r.count, -1, nil, 1, nil, 0, 0, r.buyout, 0, nil, nil, nil, nil, 0, r.id, false
       end
-      return r.name or "x", nil, r.count, r.q, nil, 1, nil, 0, 0, r.buyout, 0, nil, nil, nil, nil, 0, r.id, true
+      return r.name or "x", nil, r.count, r.q, nil, r.level or 1, nil, 0, 0, r.buyout, 0, nil, nil, nil, nil, 0, r.id, true
     end,
     GetReplicateItemLink = function(i) return w.rows[i + 1].link end,
     GetReplicateItemTimeLeft = function(i) return w.rows[i + 1].left end,
@@ -210,8 +214,9 @@ T("defaults are applied on ADDON_LOADED for our addon only", function()
   eq(db, A.env.QuickFlipsDB, "QF.db is QuickFlipsDB")
   eq(db.v, 1); eq(db.lastScan, 0); eq(db.house, "auto")
   eq(db.opt.cut.F, 0.05); eq(db.opt.cut.G, 0.15); eq(db.opt.k[3], 0.60); eq(db.opt.keepDays, 14)
-  eq(db.opt.minDays, 3); eq(db.opt.defaultMaxPct, 0.6); eq(db.opt.defaultMinProfit, 10000); eq(db.opt.sound, true)
+  eq(db.opt.minDays, nil, "retired"); eq(db.opt.defaultMaxPct, 0.6); eq(db.opt.defaultMinProfit, 10000); eq(db.opt.sound, true)
   ok(db.h.F and db.h.G and db.sold.F and db.sold.G and db.keymap and db.log and db.searches, "tables")
+  eq(next(db.items), nil, "items"); eq(next(db.sfxId), nil, "sfxId"); eq(db.lvlCheck, nil, "lvlCheck stays nil until a scan")
   eq(readyCalls, 1, "onReady fired once")
   eq(A.registered("ADDON_LOADED"), false, "ADDON_LOADED unregistered")
 end)
@@ -219,11 +224,12 @@ end)
 T("defaults fill missing keys only, and old history is pruned", function()
   local today = math.floor(1795549090 / 86400)
   local fresh = today .. ":100:100:1:0:0:0:0"
-  local db = { house = "G", opt = { minDays = 5 }, h = { F = { old = "1:1:1:1:0:0:0:0", fresh = fresh } } }
+  local db = { house = "G", opt = { minDays = 5, defaultMaxPct = 0.5 }, h = { F = { old = "1:1:1:1:0:0:0:0", fresh = fresh } } }
   local B = newWorld(db)
   B.fire("ADDON_LOADED", "QuickFlips")
   eq(B.QF.db, db, "same table")
-  eq(db.house, "G"); eq(db.opt.minDays, 5); eq(db.opt.keepDays, 14); eq(db.opt.cut.F, 0.05)
+  eq(db.house, "G"); eq(db.opt.defaultMaxPct, 0.5); eq(db.opt.keepDays, 14); eq(db.opt.cut.F, 0.05)
+  eq(db.opt.minDays, nil, "the retired option is dropped from an old saved file")
   eq(db.h.F.old, nil, "old key pruned"); eq(db.h.F.fresh, fresh, "fresh key kept"); ok(db.h.G, "h.G added")
   eq(db.pruned, today, "prune day saved")
   db.h.F.old = "1:1:1:1:0:0:0:0"
@@ -247,37 +253,45 @@ T("house detection and cut", function()
   eq(A.QF.idKey(15420), "15420"); eq(A.QF.keyFromLink(link(7414, "X", 12718)), "7414:b12718")
 end)
 
-T("market lookup falls back to the itemID key", function()
+T("QF.market: fair value, evidence word, weight and the itemID's history, whatever the link key", function()
   local today = A.QF.today()
   A.QF.db.h.F["15420"] = A.Core.encode({
     { d = today - 2, min = 3000, med = 3500, n = 4, s = 0, early = 1, late = 0, new = 0 },
     { d = today - 1, min = 2000, med = 2500, n = 4, s = 0, early = 1, late = 1, new = 0 },
     { d = today, min = 4000, med = 4500, n = 5, s = 0, early = 0, late = 0, new = 1 },
   })
-  local v, src, n = A.QF.market("15420:s1017", 15420)
-  eq(v, 3000, "value"); eq(src, "M", "source"); eq(n, 3, "samples")
-  eq(A.QF.market("15420:s1017"), nil, "no fallback without itemID")
-  A.QF.db.sold.F["15420:s1017"] = "100,200,300"
-  v, src = A.QF.market("15420:s1017", 15420)
-  eq(v, 200, "exact key wins"); eq(src, "E")
-  A.QF.db.sold.F["15420:s1017"] = nil
+  local v, ev, w, hist = A.QF.market("15420:s1017", 15420)
+  eq(v, 3500, "the median of the daily medians"); eq(ev, "Thin", "5 listings"); eq(w, 5); eq(hist, A.QF.db.h.F["15420"])
+  eq((A.QF.market("15420:s1017")), 3500, "the itemID from the key itself")
+  eq(select(3, A.QF.market("15420:b9", 15420, nil, 4000)), 4, "judging a listing at the newest minimum: that listing left out")
+  A.QF.db.sold.F["15420"] = "100,200,300"
+  v, ev, w = A.QF.market("15420", 15420)
+  eq(v, 3500, "scan sales under half the listing value are snipes, dropped"); eq(w, 5)
+  A.QF.db.sold.F["15420"] = "3000,3200,3400"
+  v, ev, w = A.QF.market("15420", 15420)
+  eq(w, 14, "3 sales x 3 + 5"); eq(ev, "Some"); eq(v, 3300, "(9 x 3200 + 5 x 3500) / 14, whole silver")
+  A.QF.db.sold.F["15420:s1017"] = "100000,100000,100000" -- link keys never feed sales
+  eq((A.QF.market("15420:s1017", 15420)), 3300, "only the plain itemID key")
+  A.QF.db.sold.F["15420"], A.QF.db.sold.F["15420:s1017"] = nil, nil
 end)
 
-T("dealFor uses the market, and returns nil without market or vendor flip", function()
-  local deal, market, source, dst = A.QF.dealFor(1000, "15420:s1017", 15420, nil)
-  eq(market, 3000); eq(source, "M")
-  local st = A.Core.stats(A.QF.db.h.F["15420"], A.QF.today())
-  eq(dst and dst.listings, st.listings, "the stats of the history that answered (for TRAP)"); eq(dst.obs, st.obs)
-  local _, _, _, hist = A.QF.market("15420:s1017", 15420)
-  eq(hist, A.QF.db.h.F["15420"], "QF.market also gives that history")
-  local want = A.Core.deal(1000, { market = 3000, cut = 0.05, deposit = A.QF.deposit(nil, 3), str = st.str, samples = 3,
-    copperOK = true })
-  eq(deal.profit, want.profit, "profit"); eq(deal.score, want.score, "score")
-  eq(A.QF.dealFor(1000, "999", 999, nil), nil, "no market, no vendor")
-  eq(A.QF.dealFor(1000, "999", 999, 900), nil, "vendor below price")
-  local vd, vm = A.QF.dealFor(1000, "999", 999, 1500)
-  ok(vd and vd.vendorFlip, "vendor flip without market"); eq(vd.vendorProfit, 500); eq(vm, nil, "market nil")
-  eq(A.QF.deposit(5598, 1), 279, "deposit 2h"); eq(A.QF.deposit(5598, 3), 3358, "deposit 24h")
+T("QF.verdict: the 8 h deposit and one lost relist at 50% sell-through; vendor flips; QF.deposit", function()
+  local QF, Core = A.QF, A.Core
+  local f = QF.fair("15420", 15420, nil, 1000)
+  eq(f.v, 3500)
+  local dep = QF.deposit(5598, 2)
+  eq(dep, 1119, "8 h: 20% of the vendor price"); eq(QF.deposit(5598, 1), 279, "2 h"); eq(QF.deposit(5598, 3), 3358, "24 h")
+  local v = QF.verdict(1000, f, QF.defaultRule(), nil, 5598)
+  local lost = math.floor(dep * (1 / f.st.str - 1) + 0.5)
+  eq(v.profit, math.floor(3500 * 0.95) - lost - 1000, "fair less the cut, the lost deposit and the price")
+  eq(v.pct, 29); eq(v.band, "Very low"); eq(v.star, nil); eq(v.why, "profit", "under the default 10000 minimum")
+  local flip = QF.verdict(1000, f, { maxPct = 0, minProfit = 0, minEv = "Some", vendor = true }, nil, 1500)
+  eq(flip.star, "full"); eq(flip.flipProfit, 500, "a vendor flip with the search's vendor rule")
+  eq(QF.verdict(1000, f, QF.defaultRule(), nil, 1500).star, nil, "the default rule has vendor flips off")
+  local r = QF.ruleOf({ maxPct = 0.7, minProfit = 10000, vendor = true })
+  eq(r.maxPct .. "|" .. r.minProfit .. "|" .. r.minEv .. "|" .. tostring(r.vendor), "0.7|10000|Some|true", "a search's rule")
+  local d = QF.defaultRule()
+  eq(d.maxPct .. "|" .. d.minProfit .. "|" .. d.minEv .. "|" .. tostring(d.vendor), "0.6|10000|Some|false", "the default rule")
 end)
 
 local KNIGHT = "|cnIQ2:|Hitem:10129::::::::1:1491::1:1:12755:1:28:5252:::::|h[Name of the Knight]|h|r"
@@ -349,19 +363,29 @@ local function tooltipLines(w, lnk, forbidden, data)
   return table.concat(tt.lines, "\n")
 end
 
-T("tooltip block: market, listed, max buy, last buy; nothing when unknown or forbidden", function()
+T("tooltip block: fair value, based on, listed, good buy up to, last buy; nothing when unknown or forbidden", function()
   local s = tooltipLines(A, KNIGHT)
   ok(s:find("Last buy / sell=5000c / -", 1, true), "last buy: " .. s)
   ok(s:find("QuickFlips", 1, true), "header")
-  eq(s:find("Market value", 1, true), nil, "no market for the knight")
+  eq(s:find("Fair value", 1, true), nil, "no fair value for the knight")
   local sfx = "|cnIQ2:|Hitem:15420:0:0:0:0:0:1017:12345:30:0:0:0:0|h[Thing of the Owl]|h|r"
   s = tooltipLines(A, sfx)
-  ok(s:find("Market value (M)=3000c", 1, true), "market: " .. s)
+  ok(s:find("Fair value=3500c · Thin 0%", 1, true), "fair value, evidence and the trend: " .. s)
+  ok(s:find("Based on=5 listings at your last scan", 1, true), "based on: " .. s)
   ok(s:find("Listed · sell-through=5 · 60%", 1, true), "listed: " .. s)
-  ok(s:find("Max buy (30% return)=", 1, true), "max buy: " .. s)
+  eq(s:find("Good buy up to", 1, true), nil, "no price passes the default 10000 minimum on 3500c")
+  eq(s:find("Market value", 1, true), nil, "the old line is gone"); eq(s:find("Max buy", 1, true), nil, "and Max buy")
+  local today = A.QF.today()
+  local h = A.QF.db.h.F["15420"]
+  A.QF.db.h.F["15420"] = A.Core.encode({ { d = today, min = 90000, med = 100000, n = 12, s = 0, early = 0, late = 0, new = 0 } })
+  s = tooltipLines(A, sfx)
+  ok(s:find("Fair value=100000c · Some", 1, true), s)
+  -- the default rule (60%, 10000): min(60000, 95000 - 1 lost deposit - 10000), whole silver
+  ok(s:find("Good buy up to=60000c", 1, true), "good buy up to: " .. s)
+  A.QF.db.h.F["15420"] = h
   eq(tooltipLines(A, link(999, "Nothing")), "", "unknown item adds nothing")
   eq(tooltipLines(A, nil), "", "nil link")
-  ok(tooltipLines(A, nil, false, { id = 15420 }):find("Market value (M)=3000c", 1, true), "no link (Browse row): itemID from the data")
+  ok(tooltipLines(A, nil, false, { id = 15420 }):find("Fair value=3500c", 1, true), "no link (Browse row): itemID from the data")
   eq(tooltipLines(A, sfx, true), "", "forbidden")
 end)
 
@@ -384,19 +408,20 @@ T("slash command", function()
   slash("house g"); eq(A.QF.db.house, "G")
   slash("house auto"); eq(A.QF.db.house, "auto")
   slash("house x"); eq(A.QF.db.house, "auto", "bad house")
-  slash("opt minDays 4"); eq(A.QF.db.opt.minDays, 4)
+  slash("opt minDays 4"); eq(A.QF.db.opt.minDays, nil, "minDays is retired"); ok(A.said("usage: /qf opt"), "usage")
   slash("opt defaultMinProfit 25000"); eq(A.QF.db.opt.defaultMinProfit, 25000)
   slash("opt keepDays 0"); eq(A.QF.db.opt.keepDays, 14, "keepDays 0 refused")
   slash("opt cut 3"); eq(A.QF.db.opt.cut.F, 0.05, "not a top-level numeric option")
-  slash("opt minDays x"); eq(A.QF.db.opt.minDays, 4, "not a number")
-  A.QF.db.opt.minDays = 3
+  slash("opt defaultMinProfit x"); eq(A.QF.db.opt.defaultMinProfit, 25000, "not a number")
+  A.QF.db.opt.defaultMinProfit = 10000
   local toggled = 0
   slash(""); ok(A.said("panel is not loaded"), "no panel yet")
   A.QF.togglePanel = function() toggled = toggled + 1 end
   slash(""); eq(toggled, 1, "toggle")
   A.printed = {}
   slash("stats"); ok(A.said("log events"), "stats"); ok(A.said("last scan: never"), "never scanned")
-  slash("help"); ok(A.said("/qf scan"), "help")
+  ok(A.said("items: 0 known (about 0.0 KB)"), "items line"); ok(A.said("level check: no scan yet"), "level check line")
+  slash("help"); ok(A.said("/qf scan"), "help"); eq(A.said("minDays"), nil, "minDays left the help")
   slash("scan"); ok(A.said("open the Auction House"), "scan via slash refused while closed")
   local good, bad = allTagged(A); ok(good, "untagged message: " .. tostring(bad))
 end)
@@ -606,17 +631,30 @@ local function earlier(n, min, count)
   return H.Core.encode(p)
 end
 
-T("scan deals: link keys passing the default rule, top by profit, names, vendor and market from data already read", function()
+-- scanRows plus six listings each at the going price: the own-prices layer counts (6+ listings left), so the
+-- cheap rows have a fair value with Some evidence. The extras stay in every later scan of these tests.
+local function dealRows()
+  local rows = named(scanRows())
+  for _ = 1, 6 do
+    rows[#rows + 1] = { id = 7414, q = 2, count = 1, buyout = 90000, left = 4, link = link(7414, "Infiltrator Pants of the Eagle", 12718) }
+    rows[#rows + 1] = { id = 3842, q = 2, count = 1, buyout = 40000, left = 4, link = link(3842, "Green Iron Leggings") }
+    rows[#rows + 1] = { id = 5500, q = 2, count = 5, buyout = 250000, left = 4, link = link(5500, "Misc Stack") }
+  end
+  return named(rows)
+end
+
+T("scan deals: link keys passing the default rule, top by profit, names, vendor and fair value from data already read", function()
   local db = H.QF.db
   eq(db.scanDeals, nil, "nil until a scan"); eq(db.flooded, nil)
   eq(type(db.hours.F), "table", "hours default"); eq(type(db.hours.G), "table")
-  db.h.F["3842"], db.h.F["5500"], db.h.F["2000"] = earlier(3, 40000, 3), earlier(3, 50000, 2), earlier(3, 1000, 10)
-  db.h.F["7414"] = earlier(3, 90000, 2) -- the itemID key only: its suffix variants take this market
+  -- as many listings before as now (no flood) for 3842 and 5500; the fillers 30 now over 10 before
+  db.h.F["3842"], db.h.F["5500"], db.h.F["2000"] = earlier(3, 40000, 9), earlier(3, 50000, 7), earlier(3, 1000, 10)
+  db.h.F["7414"] = earlier(3, 90000, 2) -- the itemID key: every suffix variant's own prices
   db.hours.F[HT - 14] = { m = H.Core.hourAdd(nil, 3, 30, 1) }
   db.hours.F[HT - 13] = { m = H.Core.hourAdd(nil, 2, 30, 1), [4] = H.Core.hourAdd(nil, 2, 6, 3) }
   H.vendor[3842], H.base[3842] = 500, "Green Iron Leggings"
   H.fire("AUCTION_HOUSE_SHOW")
-  H.rows = named(scanRows())
+  H.rows = dealRows()
   H.QF.startScan(); runScan(H)
   local sd = db.scanDeals
   local keys = {}
@@ -624,13 +662,14 @@ T("scan deals: link keys passing the default rule, top by profit, names, vendor 
   eq(sd.t, db.lastScan); eq(sd.house, "F")
   eq(table.concat(keys, ","), "7414:b12718,7414:b12721,5500,3842", "link keys only, by profit (not by price)")
   local v = sd.list[1]
-  eq(v.name, "Infiltrator Pants of the Eagle"); eq(v.price, 9000); eq(v.market, 90000, "the itemID key's market")
-  eq(v.profit, 85500 - 2 - 9000)
+  eq(v.name, "Infiltrator Pants of the Eagle"); eq(v.price, 9000); eq(v.market, 90000, "the itemID's fair value")
+  eq(v.source, "Some")
+  eq(v.profit, 85500 - 1 - 9000, "one lost 8 h deposit (1c: no vendor price)")
   local d = sd.list[4]
   eq(d.name, "Green Iron Leggings"); eq(d.quality, 2); eq(d.link, link(3842, "Green Iron Leggings"))
-  eq(d.price, 3798); eq(d.market, 40000, "median of 3 earlier days and today"); eq(d.source, "M")
-  eq(d.profit, 38000 - 2 * 300 - 3798, "deposit from the vendor price read with the base name")
-  eq(sd.list[3].price, 1000, "unit price of a stack"); eq(sd.list[3].profit, 47500 - 2 - 1000)
+  eq(d.price, 3798); eq(d.market, 40000, "median of the daily medians, 3 earlier days and today"); eq(d.source, "Some")
+  eq(d.profit, 38000 - 100 - 3798, "one lost 8 h deposit from the vendor price read with the base name")
+  eq(sd.list[3].price, 1000, "unit price of a stack"); eq(sd.list[3].profit, 47500 - 1 - 1000)
   local fl = db.flooded
   eq(fl.t, db.lastScan); eq(fl.house, "F"); eq(#fl.list, 1)
   eq(fl.list[1].key, "2000"); eq(fl.list[1].name, "Filler"); eq(fl.list[1].quality, 2); eq(fl.list[1].n, 30)
@@ -644,8 +683,8 @@ T("a scan pair adds new and early per class under the scan's server hour, and it
   local db = H.QF.db
   H.advance(1000)
   H.hour = 14
-  local rows = named(scanRows())
-  table.remove(rows, 1) -- 7414:b12718 gone with time left: early, Armor (its class from the previous scan)
+  local rows = dealRows()
+  table.remove(rows, 1) -- 7414:b12718's 9000 listing gone with time left: early, Armor (its class from the previous scan)
   for i = #rows, 1, -1 do
     if rows[i].id == 2000 and (rows[i].buyout == 1040 or rows[i].buyout == 1020) then table.remove(rows, i) end -- late, early
   end
@@ -669,7 +708,7 @@ T("a scan pair adds new and early per class under the scan's server hour, and it
   eq(o.minutes, 47); eq(o.days, 2)
   eq(H.QF.hours(4).early[14], 2); eq(H.QF.hours(4).early[2], 3, "older day"); eq(H.QF.hours().new[14], 3, "all classes")
   eq(db.scanDeals.t, db.lastScan, "lists replaced by the newest scan")
-  eq(db.scanDeals.list[1].key, "7414:b12721", "the sold variant is gone"); eq(#db.scanDeals.list, 3)
+  eq(db.scanDeals.list[1].key, "7414:b12721", "the sold 9000 listing is gone"); eq(#db.scanDeals.list, 3)
 end)
 
 T("no API call per row or key beyond the reads the scan already made", function()
@@ -702,16 +741,16 @@ T("no API call per row or key beyond the reads the scan already made", function(
 end)
 
 T("closing the AH while the scan judges its keys does not abort it", function()
-  local dealFor, fired = H.QF.dealFor, false
-  H.QF.dealFor = function(...)
+  local fair, fired = H.QF.fair, false
+  H.QF.fair = function(...)
     if not fired then fired = true; H.fire("AUCTION_HOUSE_CLOSED") end
-    return dealFor(...)
+    return fair(...)
   end
   H.advance(900)
   H.rows = named(scanRows())
   H.printed = {}
   H.QF.startScan(); runScan(H)
-  H.QF.dealFor = dealFor
+  H.QF.fair = fair
   ok(fired, "judged"); eq(H.said("aborted"), nil, "not aborted"); ok(H.said("Scan done"), "finished")
   eq(H.QF.db.scanDeals.t, H.QF.db.lastScan, "lists saved")
 end)
@@ -739,6 +778,10 @@ local function item(id, buyout)
   ITEMS[id] = 4
   return { id = id, q = 2, count = 1, buyout = buyout, left = 4, link = link(id, "Item " .. id), name = "Item " .. id }
 end
+local function going(rows, id, price) -- six listings at the going price: a fair value with Some evidence
+  for _ = 1, 6 do rows[#rows + 1] = item(id, price) end
+  return rows
+end
 local function listKeys(field)
   local t = {}
   for i, x in ipairs(H.QF.db[field].list) do t[i] = x.key end
@@ -750,30 +793,42 @@ T("scan deals: the default rule drops a price over 60% of market, a profit under
   H.advance(901)
   hist("30001", 100000); hist("30002", 100000); hist("30003", 10000)
   H.vendor[30004] = 50000 -- above its price, but no history: no market
-  H.rows = { item(30001, 20000), item(30002, 70000), item(30003, 1000), item(30004, 1000) }
+  H.rows = going(going(going({ item(30001, 20000), item(30002, 70000), item(30003, 1000), item(30004, 1000) },
+    30001, 100000), 30002, 100000), 30003, 10000)
   H.QF.startScan(); runScan(H)
   eq(table.concat(listKeys("scanDeals"), ","), "30001", "only the deal passing both thresholds")
   ok(H.QF.db.scanDeals.list[1].profit >= 10000, "it passes minProfit")
+end)
+
+T("scan deals: an itemID key is judged at its own cheapest listing, not a variant's, so a deal is listed once", function()
+  H.advance(901)
+  hist("30005", 100000)
+  H.rows = going({ item(30005, 70000), { id = 30005, q = 2, count = 1, buyout = 20000, left = 4,
+    link = link(30005, "Item 30005 of the Bear", 12718), name = "Item 30005 of the Bear" } }, 30005, 100000)
+  H.QF.startScan(); runScan(H)
+  eq(table.concat(listKeys("scanDeals"), ","), "30005:b12718", "the plain key's own 70000 is over the 60% limit")
+  eq(H.QF.db.scanDeals.list[1].price, 20000)
 end)
 
 T("scan lists keep the top 50 deals by profit and the top 30 floods by ratio; commit and judge stay sliced", function()
   H.advance(901)
   local rows = {}
   for i = 1, 51 do -- profit falls as i rises
-    hist(tostring(31000 + i), 40000)
+    hist(tostring(31000 + i), 40000, 7) -- listed as often before: no flood
     rows[#rows + 1] = item(31000 + i, 1000 + i * 10)
+    going(rows, 31000 + i, 40000)
   end
   for j = 1, 31 do -- j + 32 listed now over j before: ratio (j + 32) / j falls as n rises
     hist(tostring(32000 + j), 1000, j)
     for _ = 1, j + 32 do rows[#rows + 1] = item(32000 + j, 1000) end
   end
   H.rows = rows
-  local dealFor, commitDay = H.QF.dealFor, H.Core.commitDay
-  H.QF.dealFor = function(...) H.ms = H.ms + 1; return dealFor(...) end -- 1 ms per judged key
+  local fair, commitDay = H.QF.fair, H.Core.commitDay
+  H.QF.fair = function(...) H.ms = H.ms + 1; return fair(...) end -- 1 ms per judged key
   H.Core.commitDay = function(...) H.ms = H.ms + 1; return commitDay(...) end -- 1 ms per committed key
   H.QF.startScan()
   local worst = runScan(H)
-  H.QF.dealFor, H.Core.commitDay = dealFor, commitDay
+  H.QF.fair, H.Core.commitDay = fair, commitDay
   eq(worst <= 5, true, "worst frame " .. worst .. " ms within the 5 ms budget")
   local d, fl = listKeys("scanDeals"), listKeys("flooded")
   eq(#d, 50, "50 deals"); eq(d[1], "31001", "best profit first"); eq(d[50], "31050", "the 51st dropped")
@@ -781,7 +836,7 @@ T("scan lists keep the top 50 deals by profit and the top 30 floods by ratio; co
   eq(H.QF.db.flooded.list[1].n, 33); eq(H.QF.db.flooded.list[1].ratio, 33)
 end)
 
-T("the scan floods a key with no market, a pet, and a suffix variant by its own history, not its itemID's", function()
+T("the scan floods a key without a week of history, a pet, and a suffix variant by its own history, not its itemID's", function()
   H.advance(901)
   local t = H.QF.today()
   local old = {} -- 8 to 13 days ago only: inside the flood window, outside the market's 7 days
@@ -803,7 +858,6 @@ T("the scan floods a key with no market, a pet, and a suffix variant by its own 
   end
   H.rows = rows
   H.QF.startScan(); runScan(H)
-  eq(H.QF.market("33001", 33001), nil, "no market value")
   local fl = {}
   for _, k in ipairs(listKeys("flooded")) do fl[k] = true end
   ok(fl["33001"], "flooded without a market"); ok(fl["p:5679"], "a pet floods")
@@ -925,118 +979,13 @@ T("suffixes: db.suffixSeen is written only for a new suffix or a new day; QF.suf
   eq(table.concat(P.QF.suffixes(), "|"), "of the Bear|of the Monkey|of the Owl", "union, A-Z, no duplicates")
 end)
 
--- Fix 1: suffix variants find their link key's market ----------------------------------------------
-local LOFTY = { itemID = 14928, itemLevel = 50, itemSuffix = 14333, battlePetSpeciesID = 0 }
-local LNAME = "Lofty Legguards of the Defender"
+-- Suffix learning: sfxBonus, sfxId, the keymap ----------------------------------------------------
 local function fixWorld(db, base)
   local P = newWorld(db)
   for id, name in pairs(base or {}) do P.base[id] = name end
   P.fire("ADDON_LOADED", "QuickFlips")
-  P.maps = 0
-  P.env.C_Map = { GetBestMapForUnit = function() P.maps = P.maps + 1; return P.map end }
   return P
 end
-local function hist(P, days) -- one point per day offset (0 = today), lows 90000
-  local today, pts = P.QF.today(), {}
-  for _, d in ipairs(days) do pts[#pts + 1] = { d = today + d, min = 90000, med = 90000, n = 1, s = 0, early = 0, late = 0, new = 0 } end
-  return P.Core.encode(pts)
-end
-
-T("fix 1: marketKeyFor: keymap, then the suffix's learned bonus with history here, then the itemID; no API call with a ctx", function()
-  local P = fixWorld(nil)
-  local db, QF, today = P.QF.db, P.QF, P.QF.today()
-  local c = QF.ctx()
-  P.maps = 0
-  eq(QF.marketKeyFor(LOFTY, LNAME, nil, c), "14928", "nothing learned: the itemID")
-  db.sfxBonus["of the Defender"] = { b12754 = today }
-  db.h.F["14928:b12754"] = hist(P, { -2, -1 })
-  QF.fire(QF.onScanDone)
-  local row = { key = "14928:50:14333:0", itemKey = LOFTY }
-  eq(QF.marketKeyFor(row, LNAME, nil, c), "14928:b12754", "a browse row: its suffix's bonus")
-  eq(QF.marketKeyFor(LOFTY, LNAME, "Lofty Legguards", c), "14928:b12754", "an ItemKey and a base name")
-  eq(P.maps, 0, "with a ctx: no API call")
-  eq(QF.marketKeyFor({ itemID = 14928, itemLevel = 50, itemSuffix = 0, battlePetSpeciesID = 0 }, LNAME, nil, c), "14928",
-    "itemSuffix 0: no inference")
-  eq(QF.marketKeyFor({ itemID = 14928, itemLevel = 51, itemSuffix = 14333, battlePetSpeciesID = 0 }, nil, nil, c), "14928",
-    "no name: no inference")
-  eq(QF.marketKeyFor({ itemID = 14928, itemLevel = 51, itemSuffix = 14333, battlePetSpeciesID = 0 }, LNAME, nil, c), "14928:b12754",
-    "the nameless call cached nothing")
-  eq(QF.marketKeyFor({ itemID = 14928, itemLevel = 52, itemSuffix = 14333, battlePetSpeciesID = 0 }, "Lofty Legguards of the Bear", nil, c),
-    "14928", "another suffix: its own bonuses only")
-  db.keymap["14928:50:14333:0"] = "14928:b99"
-  eq(QF.marketKeyFor(row, LNAME, nil, c), "14928:b99", "a keymap entry always wins, over the cache too")
-  db.keymap["14928:50:14333:0"] = nil
-  eq(P.maps, 0, "still no API call")
-  P.maps = 0
-  eq(QF.marketKeyFor({ itemID = 14928, itemLevel = 53, itemSuffix = 14333, battlePetSpeciesID = 0 }, LNAME), "14928:b12754", "no ctx")
-  eq(P.maps, 1, "then the house costs one read")
-  P.maps = 0
-  eq(QF.marketKeyFor({ itemID = 14928, itemLevel = 54, itemSuffix = 0, battlePetSpeciesID = 0 }, LNAME), "14928", "itemID, no ctx")
-  eq(P.maps, 0, "the keymap and itemID steps read nothing")
-  -- a two-"of" suffix learned by base subtraction is found only with the base name
-  db.sfxBonus["of Power of the Owl"] = { b5 = today }
-  db.h.F["2000:b5"] = hist(P, { -1 })
-  local robe = { itemID = 2000, itemLevel = 9, itemSuffix = 7, battlePetSpeciesID = 0 }
-  eq(QF.marketKeyFor(robe, "Robe of Power of the Owl", "Robe", c), "2000:b5", "base subtraction")
-  QF.fire(QF.onScanDone)
-  eq(QF.marketKeyFor(robe, "Robe of Power of the Owl", nil, c), "2000", "without the base: the last of-tail, not learned")
-end)
-
-T("fix 1: candidates: only those with history in this house; the newest day, then the most points", function()
-  local P = fixWorld(nil)
-  local db, QF, today = P.QF.db, P.QF, P.QF.today()
-  local F, G = { house = "F" }, { house = "G" }
-  db.sfxBonus["of the Physician"] = { b12748 = today, b12911 = today }
-  local ik = { itemID = 14937, itemLevel = 55, itemSuffix = 14328, battlePetSpeciesID = 0 }
-  local name = "Heroic Pauldrons of the Physician"
-  db.h.G["14937:b12911"] = hist(P, { -3, -2, -1, 0 })
-  eq(QF.marketKeyFor(ik, name, nil, F), "14937", "history only in the other house: none here")
-  eq(QF.marketKeyFor(ik, name, nil, G), "14937:b12911", "and that house finds it")
-  db.h.F["14937:b12748"] = hist(P, { -5, -4 })
-  QF.fire(QF.onScanDone)
-  eq(QF.marketKeyFor(ik, name, nil, F), "14937:b12748", "two bonuses, one with history here: that one")
-  db.h.F["14937:b12911"] = hist(P, { -1 })
-  QF.fire(QF.onScanDone)
-  eq(QF.marketKeyFor(ik, name, nil, F), "14937:b12911", "both: the newest day, over more points")
-  db.h.F["14937:b12748"], db.h.F["14937:b12911"] = hist(P, { -1 }), hist(P, { -5, -4 })
-  QF.fire(QF.onScanDone)
-  eq(QF.marketKeyFor(ik, name, nil, F), "14937:b12748", "swapped, so either visit order meets the longer, older one second")
-  db.h.F["14937:b12748"] = hist(P, { -3, -2, -1 })
-  QF.fire(QF.onScanDone)
-  eq(QF.marketKeyFor(ik, name, nil, F), "14937:b12748", "the same newest day: the most points")
-  db.h.F["14937:b12748"], db.h.F["14937:b12911"] = hist(P, { -1 }), hist(P, { -4, -3, -2, -1 })
-  QF.fire(QF.onScanDone)
-  eq(QF.marketKeyFor(ik, name, nil, F), "14937:b12911", "and the other way round")
-end)
-
-T("fix 1: inferred keys: session cache per house, cleared by a scan or a new bonus; never written to db.keymap", function()
-  local P = fixWorld(nil)
-  local db, QF, today = P.QF.db, P.QF, P.QF.today()
-  local F = { house = "F" }
-  local writes, store = 0, {}
-  db.keymap = setmetatable({}, { __index = store, __newindex = function(_, k, v) writes = writes + 1; store[k] = v end })
-  db.sfxBonus["of the Defender"] = { b12754 = today }
-  db.h.F["14928:b12754"] = hist(P, { -1 })
-  eq(QF.marketKeyFor(LOFTY, LNAME, nil, F), "14928:b12754", "inferred")
-  eq(QF.itemKeyOf("14928:b12754"), "14928:50:14333:0", "the reverse lookup finds the inferred ItemKey")
-  db.h.F["14928:b12754"] = nil
-  eq(QF.marketKeyFor(LOFTY, LNAME, nil, F), "14928:b12754", "cached for the session")
-  QF.fire(QF.onScanDone)
-  eq(QF.marketKeyFor(LOFTY, LNAME, nil, F), "14928", "a scan clears it: no history now, the itemID")
-  eq(QF.itemKeyOf("14928:b12754"), nil, "and the reverse lookup forgets it")
-  db.h.F["14928:b12755"] = hist(P, { -1 })
-  db.sfxBonus["of the Defender"].b12755 = today -- set directly: learnSuffix would clear the cache
-  eq(QF.marketKeyFor(LOFTY, LNAME, nil, F), "14928", "the miss is cached too")
-  db.sfxBonus["of the Defender"].b12755 = nil
-  QF.learnSuffix("Lofty Legguards of the Defender", "Lofty Legguards", nil, "14928:b12755")
-  eq(QF.marketKeyFor(LOFTY, LNAME, nil, F), "14928:b12755", "a new bonus for the suffix clears it")
-  eq(writes, 0, "inference never writes db.keymap"); eq(next(store), nil)
-  db.keymap = { ["14928:51:14333:0"] = "14928:b12755" } -- the same link key as the inferred 14928:50:14333:0
-  eq(QF.itemKeyOf("14928:b12755"), "14928:51:14333:0", "the reverse lookup: keymap first")
-  db.keymap = {}
-  P.map = 1446 -- Tanaris: the goblin AH
-  eq(QF.itemKeyOf("14928:b12755"), nil, "inferred keys of the faction AH are not the goblin AH's")
-end)
 
 T("fix 1: learning suffix bonuses from scan rows, item search results and the keymap at login", function()
   local KN = "|cnIQ2:|Hitem:10129::::::::1:1491::1:1:12755:1:28:5252:::::|h[Name of the Knight]|h|r"
@@ -1046,7 +995,8 @@ T("fix 1: learning suffix bonuses from scan rows, item search results and the ke
       { t = 3, e = "buy", name = "Pants of the Owl", link = link(7414, "Pants of the Owl", 12720) }, -- base cached
       { t = 4, e = "post", link = (KN:gsub("%[.-%]", "[]")) }, -- a later "[]" link, no name: the one found stays
       { t = 5, e = "post", name = "Cap of the Knight", link = link(10131, "", 12756) }, -- only "[]" links: the entry's name
-    }, keymap = { ["10129:30:14334:0"] = "10129:b12755", ["10131:30:14334:0"] = "10131:b12756", ["10130:20:0:0"] = "10130:b12718", ["3842:31:7:0"] = "3842:b9" } },
+    }, keymap = { ["10129:30:14334:0"] = "10129:b12755", ["10131:30:14334:0"] = "10131:b12756", ["10130:20:0:0"] = "10130:b12718", ["3842:31:7:0"] = "3842:b9",
+      ["7414:0:0:0"] = "7414:b12720" } },
     { [7414] = "Pants" })
   local today = P.QF.today()
   local sb = P.QF.db.sfxBonus
@@ -1055,7 +1005,12 @@ T("fix 1: learning suffix bonuses from scan rows, item search results and the ke
   eq(sb["of the Eagle"], nil, "itemSuffix 0 and no base: no guess")
   eq(sb["of the Owl"] and sb["of the Owl"].b12720, today, "a log link with its base name")
   eq(keys(sb), "of the Knight|of the Owl", "nothing else: no log name for 3842:b9")
-  -- item search results: the event's ItemKey says whether the rows are a suffix variant
+  local km = P.QF.db.keymap
+  eq(km["7414:0:0:0"], nil, "login drops keymap entries a generic id:0:0:0 search taught (R9)")
+  eq(km["10129:30:14334:0"], "10129:b12755", "and keeps the specific ones")
+  eq(P.QF.db.sfxId[14334], "of the Knight", "keymap entries with a log name seed db.sfxId")
+  eq(P.QF.db.sfxId[7], nil, "no log name for 3842:b9: no id")
+  -- item search results: each result's own ItemKey says whether it is a suffix variant
   P.fire("AUCTION_HOUSE_SHOW")
   local MK = { itemID = 15000, itemLevel = 40, itemSuffix = 14303, battlePetSpeciesID = 0 }
   P.search = { { auctionID = 1, itemLink = link(15000, "Boots of the Monkey", 12721), buyoutAmount = 10, quantity = 1, itemKey = MK },
@@ -1063,6 +1018,7 @@ T("fix 1: learning suffix bonuses from scan rows, item search results and the ke
     { auctionID = 3, itemLink = link(15000, "", 12723), buyoutAmount = 12, quantity = 1, itemKey = MK } }
   P.fire("ITEM_SEARCH_RESULTS_UPDATED", MK)
   eq(keys(sb["of the Monkey"]), "b12721|b12722", "every result's bonus; an uncached name teaches nothing")
+  eq(P.QF.db.sfxId[14303], "of the Monkey", "and the suffix id")
   local PK = { itemID = 15001, itemLevel = 40, itemSuffix = 0, battlePetSpeciesID = 0 }
   P.search = { { auctionID = 4, itemLink = link(15001, "Gloves of the Bear", 12730), buyoutAmount = 10, quantity = 1, itemKey = PK } }
   P.fire("ITEM_SEARCH_RESULTS_UPDATED", PK)
@@ -1101,6 +1057,217 @@ T("fix 1: db.sfxBonus is written only for a new suffix, a new bonus or a new day
   P.time = P.time + 86400
   QF.learnSuffix("Pants of the Bear", "Pants", nil, "7:b1")
   eq(inner[1], 2, "a new day"); eq(parts.b1, QF.today())
+end)
+
+T("item searches: only a specific ItemKey teaches the keymap; each result's own itemSuffix teaches db.sfxId", function()
+  local P = fixWorld(nil)
+  local QF = P.QF
+  P.fire("AUCTION_HOUSE_SHOW")
+  local G0 = { itemID = 10129, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+  local function res(id, sfx, name, bonus)
+    return { auctionID = id, itemLink = link(10129, name, bonus), buyoutAmount = 10, quantity = 1,
+      itemKey = { itemID = 10129, itemLevel = 30, itemSuffix = sfx, battlePetSpeciesID = 0 } }
+  end
+  P.search = { res(1, 14334, "Revenant Gauntlets of the Knight", 12755), res(2, 14332, "Revenant Gauntlets of the Champion", 12754) }
+  P.fire("ITEM_SEARCH_RESULTS_UPDATED", G0)
+  eq(QF.db.keymap["10129:0:0:0"], nil, "a generic search teaches no keymap entry: its first row is any suffix (R9)")
+  eq(QF.db.sfxId[14334], "of the Knight"); eq(QF.db.sfxId[14332], "of the Champion", "a generic search teaches many ids at once")
+  P.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10129, itemLevel = 30, itemSuffix = 14334, battlePetSpeciesID = 0 })
+  eq(QF.db.keymap["10129:30:14334:0"], "10129:b12755", "a specific search does")
+  local writes, store = 0, QF.db.sfxId
+  QF.db.sfxId = setmetatable({}, { __index = store, __newindex = function(_, k, v) writes = writes + 1; rawset(store, k, v) end })
+  P.fire("ITEM_SEARCH_RESULTS_UPDATED", G0)
+  eq(writes, 0, "known ids: no write")
+  QF.learnSuffix("Boots of the Bear", nil, true, nil, 14334)
+  eq(writes, 1, "a changed name: one write"); eq(store[14334], "of the Bear")
+  QF.db.sfxId = store
+  local PET = { itemID = 82800, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 4321 }
+  P.search = { { auctionID = 3, itemLink = "|cff0070dd|Hbattlepet:4321:25:3:1200:300:300:0000000000000000|h[Pet]|h|r",
+    buyoutAmount = 10, quantity = 1, itemKey = PET } }
+  P.fire("ITEM_SEARCH_RESULTS_UPDATED", PET)
+  eq(QF.db.keymap["82800:0:0:4321"], "p:4321", "a pet's species makes its ItemKey specific")
+end)
+
+T("a scan fills db.items from the reads it already makes: merge, pets skipped, written only when changed", function()
+  local P = fixWorld(nil)
+  local QF, db = P.QF, P.QF.db
+  INV[7414], INV[3842] = 7, 7
+  P.base[7414], P.vendor[7414], P.lvl[7414] = "Infiltrator Pants", 1500, { 30, 25 }
+  P.fire("AUCTION_HOUSE_SHOW")
+  P.rows = { { id = 7414, q = 2, count = 1, buyout = 9000, left = 4, level = 25, link = link(7414, "Infiltrator Pants of the Eagle", 12718) },
+    { id = 7414, q = 2, count = 1, buyout = 9500, left = 4, level = 25, link = link(7414, "Infiltrator Pants of the Owl", 12720) },
+    { id = 3842, q = 2, count = 1, buyout = 4000, left = 4, level = 31, link = link(3842, "Green Iron Leggings") }, -- not cached
+    { id = 82800, q = 3, count = 1, buyout = 5000, left = 4, name = "Pet",
+      link = "|cff0070dd|Hbattlepet:4321:25:3:1200:300:300:0000000000000000|h[Pet]|h|r" } }
+  local inv = P.count("GetItemInventoryTypeByID")
+  QF.startScan()
+  local worst = runScan(P)
+  ok(worst <= 5, "the fill runs inside the 5 ms slices: a frame spent " .. worst .. " ms")
+  eq(db.items[7414], "4:0:7:2:25:30:25:1500", "class:sub:inv:q:req:ilvl:lvl:vendor")
+  eq(db.items[3842], "4:0:7:2:::31:", "uncached: no required level, item level or vendor price yet")
+  eq(db.items[82800], nil, "battle pets share one cage itemID: skipped")
+  eq(P.count("GetItemInventoryTypeByID") - inv, 2, "one inventory type read per item per scan, none per row")
+  eq(P.count("ReplicateItems"), 1, "no other request")
+  P.base[3842], P.lvl[3842] = "Green Iron Leggings", { 31, 26 }
+  P.advance(901); QF.startScan(); runScan(P)
+  eq(db.items[3842], "4:0:7:2:26:31:31:", "learned fields overwrite")
+  P.base[3842], P.lvl[3842] = nil, nil
+  local writes, store = 0, db.items
+  db.items = setmetatable({}, { __index = store, __newindex = function(_, k, v) writes = writes + 1; rawset(store, k, v) end })
+  P.advance(901); QF.startScan(); runScan(P)
+  eq(store[3842], "4:0:7:2:26:31:31:", "a scan without the item cached keeps what was learned")
+  eq(writes, 0, "nothing changed: nothing written")
+  db.items = store
+  P.base[3842], P.lvl[3842] = "Green Iron Leggings", { 31, 0 } -- GetItemInfo's required level 0: none
+  P.advance(901); QF.startScan(); runScan(P)
+  eq(store[3842], "4:0:7:2:26:31:31:", "a required level of 0 is never stored")
+  eq(QF.factsFor(3842).cold, false, "GetItemInfo had the item cached")
+  P.base[3842], P.lvl[3842] = nil, nil
+  local fx = QF.factsFor(3842, { itemID = 3842, itemLevel = 77, itemSuffix = 0, battlePetSpeciesID = 0 }, 4)
+  eq(fx.cold, true, "GetItemInfo had nothing cached"); eq(fx.q, 4, "the ItemKey's quality over the stored 2")
+  eq(fx.ilvl, 77, "the ItemKey's item level over the stored 31")
+  INV[9774] = 6
+  eq(QF.factsFor(9774).inv, 6, "an item not in db.items: the client's inventory type, read live")
+  INV[9774] = nil
+  P.base[9775], P.lvl[9775] = "Plain Cloak", { 0, 0 } -- GetItemInfo's item level and required level 0: unknown, not 0
+  local fz = QF.factsFor(9775)
+  eq(fz.req, nil, "no required level"); eq(fz.ilvl, nil, "no item level"); eq(fz.cold, false)
+  P.base[9775], P.lvl[9775] = nil, nil
+  local R = fixWorld(db) -- a reload decodes db.items into the similar-items index
+  eq(R.QF.factsFor(3842, nil, nil, true).inv, 7, "the facts come back")
+  INV[7414], INV[3842] = nil, nil
+end)
+
+T("level check: counted per scan over cached items with a required level; lvlMode at 95% of 50+; both /qf stats lines", function()
+  local P = fixWorld(nil)
+  local QF, db = P.QF, P.QF.db
+  P.fire("AUCTION_HOUSE_SHOW")
+  local rows = {}
+  for i = 1, 60 do
+    local id = 40000 + i
+    ITEMS[id], P.base[id], P.lvl[id] = 4, "Item " .. id, { 50 + i % 3, 45 }
+    rows[i] = { id = id, q = 2, count = 1, buyout = 1000, left = 4, level = i <= 58 and 45 or 50 + i % 3, link = link(id, "Item " .. id) }
+  end
+  for i = 61, 62 do -- not cached: no required level to check them against
+    local id = 40000 + i
+    ITEMS[id] = 4
+    rows[i] = { id = id, q = 2, count = 1, buyout = 1000, left = 4, level = 45, link = link(id, "Item " .. id) }
+  end
+  P.rows = rows
+  QF.startScan(); runScan(P)
+  local lc = db.lvlCheck
+  eq(lc.n, 60, "the two uncached items are not counted"); eq(lc.req, 58); eq(lc.ilvl, 2, "the last two equal their item level")
+  eq(lc.t, db.lastScan)
+  eq(QF.lvlMode(), "req", "58 of 60 is 97%")
+  P.rows = { rows[61], rows[62] } -- a scan with no cached item checks nothing: the last check stays
+  P.advance(901); QF.startScan(); runScan(P)
+  eq(db.lvlCheck, lc, "kept"); eq(QF.lvlMode(), "req")
+  P.rows = rows
+  P.printed = {}
+  P.env.SlashCmdList.QUICKFLIPS("stats")
+  ok(P.said("items: 62 known (about "), "items line: the uncached two are known by class")
+  ok(P.said("level check (last scan): 60 cached items; replicate level = required level for 58 (97%), = item level for 2 (3%)"),
+    "level check line: " .. tostring(P.printed[#P.printed]))
+  db.lvlCheck = { n = 49, req = 49, ilvl = 0 }; eq(QF.lvlMode(), nil, "under 50 items: lvl unused")
+  db.lvlCheck = { n = 100, req = 94, ilvl = 0 }; eq(QF.lvlMode(), nil, "94%: unused")
+  db.lvlCheck = { n = 100, req = 0, ilvl = 95 }; eq(QF.lvlMode(), "ilvl")
+  db.lvlCheck = { n = 100, req = 0, ilvl = 94 }; eq(QF.lvlMode(), nil, "94% item level: unused too")
+  db.lvlCheck = nil
+  for i = 1, 62 do ITEMS[40000 + i] = nil end
+end)
+
+-- plate legs (group 4.4.7.2): required levels in the 5th field, item level 5 more
+local function plateWorld(meds, extra)
+  local today = math.floor(1795549090 / 86400)
+  local items, h = {}, {}
+  for id, x in pairs(meds) do
+    items[id] = "4:4:" .. (x.inv or 7) .. ":2:" .. x.req .. ":" .. (x.req + 5) .. "::"
+    if x.med then h[tostring(id)] = today .. ":" .. x.med .. ":" .. x.med .. ":1:0:0:0:0" end
+  end
+  for k, v in pairs(extra or {}) do h[k] = v end
+  return fixWorld({ items = items, h = { F = h, G = {} } })
+end
+
+T("fair value glue: similar items from db.items within 3 levels, the judged itemID left out, each once; memos wiped by scans and asks", function()
+  local P = plateWorld({ [50000] = { req = 50, med = 200000 }, -- the judged item: never one of its own similar items
+    [50001] = { req = 47, med = 70000 }, [50002] = { req = 52, med = 80000 }, [50003] = { req = 53, med = 50000 },
+    [50004] = { req = 49, med = 100000 }, [50005] = { req = 54, med = 1 }, -- 4 levels away
+    [50006] = { req = 50 }, -- no history: no usual price
+    [50007] = { req = 50, med = 1, inv = 6 } }) -- another slot
+  local QF = P.QF
+  local f = QF.fair("50000", 50000, nil, nil)
+  eq(f.nm, 4, "47, 49, 52 and 53"); eq(f.wm, 4); eq(f.range, "req. 47-53"); eq(f.gear, true)
+  eq(f.v, 75000, "their median"); eq(f.ev, "Thin", "4 similar items alone")
+  eq(QF.fairSources(f, true), "4 similar items (req. 47-53)")
+  P.QF.db.h.F["50001"] = math.floor(1795549090 / 86400) .. ":170000:170000:1:0:0:0:0"
+  eq(QF.fair("50000", 50000).v, 75000, "memoized until something changes")
+  QF.fire(QF.onScanDone)
+  eq(QF.fair("50000", 50000).v, 90000, "a scan wipes the memos")
+  local c = QF.ctx()
+  c.asks = { [50002] = { 80000 } } -- your own open post: its day's median is not a usual price
+  QF.fairChanged()
+  eq(QF.fair("50000", 50000, c).nm, 3, "an item whose newest median is your own ask is left out")
+  P.QF.db.h.F["50003"] = math.floor(1795549090 / 86400) .. ":40000:40000:1:0:0:0:0"
+  eq(QF.fair("50000", 50000, c).nm, 3, "memoized")
+  QF.logEvent({ e = "post", name = "Plate Legs", key = "50000", amt = 1 })
+  eq(QF.fair("50000", 50000).v, 90000, "a post wipes the memos too: 170000, 80000, 40000, 100000")
+  QF.logEvent({ e = "buy", name = "Plate Legs", key = "50000", amt = 1 })
+  P.QF.db.h.F["50004"] = math.floor(1795549090 / 86400) .. ":10:10:1:0:0:0:0"
+  eq(QF.fair("50000", 50000).v, 90000, "a buy changes no ask: still memoized")
+  P.QF.db.h.F["50004"] = math.floor(1795549090 / 86400) .. ":90000:90000:1:0:0:0:0"
+  P.time = P.time + 86400
+  eq(QF.fair("50000", 50000).v, 85000, "a new UTC day wipes the memos: 170000, 80000, 40000, 90000")
+  P.time = P.time - 86400
+  local fi =QF.fair("50000", 50000, nil, nil, QF.factsFor(50000, { itemID = 50000, itemLevel = 99 }))
+  eq(fi.range, "req. 47-53", "a known required level is never replaced by item level")
+end)
+
+T("noScan, and the no-price and sources texts", function()
+  local P = fixWorld(nil)
+  local QF = P.QF
+  eq(QF.ctx().noScan, true, "nothing scanned")
+  QF.db.items[1] = "4:0:::::"
+  eq(QF.ctx().noScan, true, "items known (the other house's scan) but no history at this house")
+  QF.db.items[1] = nil
+  local f = QF.fair("3842", 3842)
+  eq(f.v, nil); eq(f.why, "noscan"); eq(QF.fairWhy(f), "No price · no scan yet")
+  QF.db.h.F["1"] = "1:1:1:1:0:0:0:0"
+  eq(QF.ctx().noScan, true, "history but no items yet")
+  QF.db.items[1] = "4:0:::::"
+  eq(QF.ctx().noScan, false)
+  f = QF.fair("3842", 3842)
+  eq(f.why, "none"); eq(QF.fairWhy(f), "No price: no history", "not gear: no similar items part")
+  eq(QF.fairWhy({ why = "vary" }), "No price: prices vary a lot")
+  eq(QF.fairWhy({ gear = true, nm = 2, has = false, no = 0 }), "No price: 2 similar items, no history")
+  eq(QF.fairWhy({ gear = true, nm = 0, has = true, no = 0 }), "No price: no similar items, no listings")
+  eq(QF.fairWhy({ gear = true, nm = 1, has = true, no = 1 }), "No price: 1 similar item, 1 listing")
+  eq(QF.fairWhy({ gear = true, nm = 2, has = true, no = 3 }), "No price: 2 similar items, 3 listings")
+  local lofty = { wm = 4, nm = 4, wo = 3, no = 3, ws = 0, ns = 0, range = "req. 47-53" }
+  eq(QF.fairSources(lofty), "4 similar items, 3 listings")
+  eq(QF.fairSources(lofty, true), "4 similar items (req. 47-53), 3 listings at your last scan")
+  eq(QF.fairSources({ wm = 0, wo = 10, no = 12, ws = 0 }), "12 listings", "the listings counted, not their capped weight")
+  eq(QF.fairSources({ wm = 15, nm = 20, wo = 0, ws = 0 }), "20 similar items", "the similar items counted, not their capped weight")
+  eq(QF.fairSources({ wm = 0, wo = 0, ws = 3, ns = 1, vary = true }), "1 sale, prices vary a lot")
+end)
+
+T("the scan wipes the fair-value memos at its commit end, so its deals judge similar items at today's prices", function()
+  local y = math.floor(1795549090 / 86400) - 1
+  local meds, extra = { [60000] = { req = 50 } }, {}
+  for i = 1, 6 do meds[60000 + i] = { req = 50 }; extra[tostring(60000 + i)] = y .. ":100000:100000:1:0:0:0:0" end
+  local P = plateWorld(meds, extra)
+  local QF = P.QF
+  for i = 0, 6 do ITEMS[60000 + i], INV[60000 + i] = 4, 7 end
+  P.env.C_Item.GetItemInfoInstant = function(id) if ITEMS[id] then return id, "", "", "", 0, ITEMS[id], id >= 60000 and 4 or 0 end end
+  eq(QF.fair("60000", 60000).v, 100000, "yesterday's medians, memoized now")
+  P.fire("AUCTION_HOUSE_SHOW")
+  local rows = { item(60000, 20000) }
+  for i = 1, 6 do rows[#rows + 1] = item(60000 + i, 50000) end
+  P.rows = rows
+  QF.startScan(); runScan(P)
+  local d = QF.db.scanDeals.list
+  eq(#d, 1); eq(d[1].key, "60000")
+  eq(d[1].market, 50000, "today's medians of its 6 similar items, not the memo's 100000")
+  for i = 0, 6 do ITEMS[60000 + i], INV[60000 + i] = nil, nil end
 end)
 
 print(("%d passed, %d failed"):format(passed, failed))

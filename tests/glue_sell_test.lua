@@ -228,6 +228,7 @@ local API = {
       if it then return it.name, nil, 2, 30, 25, "", "", 1, "", 0, it.vendor end
     end,
     GetItemQualityByID = function() return 2 end,
+    GetItemInventoryTypeByID = function() end, -- no slot: these items have no similar items
     GetItemIconByID = function(x) return 5000 + (idOf(x) or 0) end,
     GetItemSubClassInfo = function() end,
     GetDetailedItemLevelInfo = function() return 28 end,
@@ -356,7 +357,9 @@ ctx = "test"
 local function slash(msg) within("slash", nil, G.SlashCmdList.QUICKFLIPS, msg) end
 
 fire("ADDON_LOADED", "QuickFlips")
-QF.db.h.F["3842"] = Core.encode({ day(today - 2, 40000), day(today - 1, 41000), day(today, 40000) }) -- market 40000 (M), 1 sale a day
+local now6 = day(today, 40000)
+now6.n = 6 -- 6 listings at the last scan: fair value 40000 (median of the daily medians), Some evidence
+QF.db.h.F["3842"] = Core.encode({ day(today - 2, 40000), day(today - 1, 41000), now6 }) -- 1 sale a day
 QF.db.h.F["9774"] = Core.encode({ day(today - 2, 90000, 13), day(today - 1, 90000, 13), day(today, 90000, 13) }) -- 13 sales a day
 
 -- the Sell page and its parts, found as a player would
@@ -443,9 +446,9 @@ T("Sell is the fourth tab and works floating: it shows and prices, but sends not
   eq(text("Open the auction house to check"), "Open the auction house to check prices and post", "status")
   eq(ownedList.empty.__text, "Open the auction house and press Refresh to list them", "no Refresh to press away from the AH")
   eq(text("|cff1eff00Green"), "|cff1eff00Green Iron Leggings|r", "the header name in its quality colour")
-  eq(text("Bought"), "Bought 15000c · lowest not checked · market 40000c (M)", "the header line")
-  eq(boxes[1].__text .. "|" .. boxes[2].__text .. "|" .. boxes[3].__text, "4|00|00", "suggested: the market value")
-  eq(text("Buyout"), "Buyout (suggested: market value)")
+  eq(text("Bought"), "Bought 15000c · lowest not checked · fair value 40000c (Some)", "the header line")
+  eq(boxes[1].__text .. "|" .. boxes[2].__text .. "|" .. boxes[3].__text, "4|00|00", "suggested: the fair value")
+  eq(text("Buyout"), "Buyout (suggested: fair value)")
   eq(card("Deposit (lost if unsold)"), QF.deposit(500, 3) .. "c", "the estimate: no CalculateItemDeposit away from the AH")
   eq(count("C_AuctionHouse.CalculateItemDeposit"), 0, "not called floating")
   eq(S.ready, nil, "no armed post"); eq(post.__enabled, false, "Post still disabled")
@@ -486,7 +489,7 @@ T("selecting: one SendSearchQuery per click, none while busy; results give the l
   eq(text("checking"), "checking prices...")
   results(key(3842), { row(1, 30000, { containsOwnerItem = true }), row(2, 31000, { containsAccountItem = true }),
     row(3, 0), row(4, 35000), row(5, 38000) })
-  eq(text("Bought"), "Bought 15000c · lowest listed 35000c (2 listed) · market 40000c (M)", "our own and our alts' left out")
+  eq(text("Bought"), "Bought 15000c · lowest listed 35000c (2 listed) · fair value 40000c (Some)", "our own and our alts' left out")
   eq(boxes[1].__text .. "|" .. boxes[2].__text .. "|" .. boxes[3].__text, "3|50|00", "suggested: match the lowest")
   eq(text("Buyout"), "Buyout (suggested: match lowest)")
   eq(text("Duration"), "Duration (suggested: 24 h)", "one sale a day")
@@ -584,7 +587,7 @@ T("Post stays disabled without a price, without gold for the deposit, while the 
   click(bagRow(1))
   click(find(function(f) return f.__text == "8 h" and f.__parent == page end)) -- picked before the prices came
   results(key(3842), { row(4, 30000, { containsOwnerItem = true }) }) -- only our own listing
-  eq(text("Buyout"), "Buyout (suggested: market value)", "no other listing: the market value")
+  eq(text("Buyout"), "Buyout (suggested: fair value)", "no other listing: the fair value")
   eq(boxes[1].__text .. "|" .. boxes[2].__text, "4|00")
   eq(post.__text, "Post Green Iron Leggings (8 h)", "the picked duration survives the new suggestion")
   click(find(function(f) return f.__text == "24 h" and f.__parent == page end))
@@ -1013,7 +1016,7 @@ T("Ideas is the fifth tab: N suggestions, cards from a pool of 6 built once, the
   eq(ideas.__points[1][4], 12 + 4 * 94, "the fifth tab")
   click(ideas)
   for _, f in ipairs(frames) do
-    if rawget(f, "why") then ideaCards[#ideaCards + 1] = f end
+    if rawget(f, "why") and not rawget(f, "cells") then ideaCards[#ideaCards + 1] = f end -- Snipe rows have a why line too
     if rawget(f, "amount") then ideaBars[#ideaBars + 1] = f end
   end
   eq(#ideaCards, 6, "a pool of 6 cards"); eq(#ideaBars, 2, "two cap bars")

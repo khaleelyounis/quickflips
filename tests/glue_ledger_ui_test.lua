@@ -84,6 +84,7 @@ function M.SetTexture(f, t) f.__tex = t end
 function M.SetVertexColor(f, ...) f.__vc = { ... } end
 function M.SetMotionScriptsWhileDisabled(f, v) f.__motion = v end
 function M.SetHeight(f, h) f.__h = h end
+function M.GetStringHeight() return 12 end -- one line of a small font
 
 local Obj, newObj = {}
 function M.GetFontString(f) f.__fs = f.__fs or newObj("FontString", nil, f); return f.__fs end
@@ -182,6 +183,7 @@ ns.QF = QF
 local ahCallbacks = {}
 QF.onAH = function(fn) ahCallbacks[#ahCallbacks + 1] = fn end
 QF.onLog = setmetatable({}, { __call = function(t, fn) t[#t + 1] = fn end })
+QF.onScanDone = setmetatable({}, { __call = function(t, fn) t[#t + 1] = fn end })
 QF.now = function() return NOW end
 QF.house = function() return "F" end
 QF.cut = function() return 0.05 end
@@ -189,7 +191,7 @@ QF.scanState = function() return { running = false, nextIn = 0 } end
 QF.keyFromLink = function(link) return ns.Core.keyFromLink(link) end
 QF.fixNames = function() end
 QF.spentToday = function() return 0 end
-QF.market = rec("QF.market", function(key) if S.market and S.market[key] then return S.market[key], "M", 3 end end)
+QF.market = rec("QF.market", function(key) if S.market and S.market[key] then return S.market[key], "Some", 7 end end)
 
 load("Mail.lua")
 QF.ledger = rec("QF.ledger", QF.ledger)
@@ -442,11 +444,11 @@ T("range cut is exactly 7 and 30 days; 100g+ cells and the tied-up line show who
   eq(cells(shownRows()[1]), "2700000c | 1.0 h | listed", "Holding cost rounds")
   click(shownRows()[1])
   eq(details(shownRows()[1]), GREEN .. "U|r\nBought <" .. (NOW - H) .. "> for 1502530c · deposits so far 1203040c · posted 1×"
-    .. "\nBreak-even sale price 2847969c\nMarket 4004050c (M) · profit at market " .. GREEN .. "+1098277c|r",
+    .. "\nBreak-even sale price 2847969c\nFair value 4004050c (Some) · profit at fair value " .. GREEN .. "+1098277c|r",
     "exact: ceil(2705570 / 0.95); floor(4004050 x 0.95) - 2705570")
   click(shownRows()[2])
   eq(details(shownRows()[2]), "|cffffffffQ|r\nFarmed: no buy recorded · deposits so far 30c · posted 1×\nBreak-even sale price 32c"
-    .. "\nNo market value yet", "a farmed open lot")
+    .. "\nNo fair value yet", "a farmed open lot")
   click(btn("Items"))
   click(shownRows()[1])
   eq(details(shownRows()[1]):match("^[^\n]*\n([^\n]*)"), "1 won, 0 lost · " .. GREEN .. "+2299490c|r per flip", "exact average")
@@ -589,28 +591,28 @@ T("accordion: Flips details (bought, sold, mail paid, deposits, ROI, held, posts
   click(r[1])
 end)
 
-T("accordion: Holding details: deposits, break-even, market and profit at market, or no market", function()
+T("accordion: Holding details: deposits, break-even, fair value and profit at it, or none", function()
   click(btn("Holding"))
   local r = shownRows()
   click(r[2])
   eq(details(r[2]), GREEN .. "E|r\nBought <" .. (NOW - 2 * D) .. "> for 500c · deposits so far 60c · posted 3×\nBreak-even sale price 590c"
-    .. "\nMarket 1000c (M) · profit at market " .. GREEN .. "+390c|r", "E: ceil(560 / 0.95); 1000 x 0.95 - 560")
+    .. "\nFair value 1000c (Some) · profit at fair value " .. GREEN .. "+390c|r", "E: ceil(560 / 0.95); 1000 x 0.95 - 560")
   eq(lastCall("QF.market").args[1], "300", "by the row's link key")
   QF.cut = function() return 0.15 end -- the goblin AH
   click(r[2]); click(r[2])
-  eq(details(r[2]):match("\n(Break.*)"), "Break-even sale price 659c\nMarket 1000c (M) · profit at market " .. GREEN .. "+290c|r",
+  eq(details(r[2]):match("\n(Break.*)"), "Break-even sale price 659c\nFair value 1000c (Some) · profit at fair value " .. GREEN .. "+290c|r",
     "QF.cut(): ceil(560 / 0.85); 1000 x 0.85 - 560")
   QF.cut = function() return 0.05 end
   S.market["300"] = 500
   click(r[2]); click(r[2])
-  eq(details(r[2]):match("[^\n]*$"), "Market 500c (M) · profit at market " .. RED .. "-85c|r", "a loss at market")
+  eq(details(r[2]):match("[^\n]*$"), "Fair value 500c (Some) · profit at fair value " .. RED .. "-85c|r", "a loss at fair value")
   S.market["300"] = nil
   click(r[2]); click(r[2])
-  eq(details(r[2]):match("[^\n]*$"), "No market value yet", "linked, no value")
+  eq(details(r[2]):match("[^\n]*$"), "No fair value yet", "linked, no value")
   S.market["300"] = 1000
   click(r[1])
   eq(details(r[1]), "|cffffffffD|r\nBought <" .. (NOW - 8 * D) .. "> for 3000c · deposits so far 0c · posted 0×\nBreak-even sale price 3158c"
-    .. "\nNo market value yet", "D: no link")
+    .. "\nNo fair value yet", "D: no link")
   click(r[1])
 end)
 

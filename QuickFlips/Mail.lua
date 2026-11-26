@@ -1,5 +1,6 @@
 local _, ns = ...
-local QF, L = ns.QF, ns.Ledger
+local QF, L, Core = ns.QF, ns.Ledger, ns.Core
+local SALE_DAYS = 14
 
 -- Auction mail is read from the inbox headers only: never opened, taken, returned or deleted.
 -- Amounts come from the header money; sold/won invoices have never been seen in game.
@@ -47,6 +48,21 @@ function QF.ledger()
   for _, f in ipairs(r.flips) do table.insert(slot(f.name).flips, f) end
   for _, lot in ipairs(r.open) do table.insert(slot(lot.name).open, lot) end
   for _, it in ipairs(r.items) do slot(it.name).item = it end
+  -- fair value inputs by itemID: the unit asks of your open posts, and what your sales of the last 14 days had asked
+  r.asks, r.sales = {}, {}
+  local function add(t, key, x)
+    local id = key and Core.itemIDFromKey(key)
+    if not id then return end
+    t[id] = t[id] or {}
+    table.insert(t[id], x)
+  end
+  for _, lot in ipairs(r.open) do if lot.posted and lot.ask then add(r.asks, lot.key, lot.ask) end end
+  for _, f in ipairs(r.flips) do -- sell order: newest last
+    if f.ask and f.sellT >= now - SALE_DAYS * 86400 then add(r.sales, f.key, f.ask) end
+  end
+  for id, list in pairs(r.sales) do
+    while #list > 10 do table.remove(list, 1) end
+  end
   r.log, r.n, r.at = log, #log, now
   cache = r
   return r

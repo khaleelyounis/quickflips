@@ -28,11 +28,13 @@ function L.replay(events)
       lot.sunk = lot.sunk + (ev.dep or 0)
       lot.posts = lot.posts + 1
       lot.posted = true
+      if ev.amt then lot.ask = math.floor(ev.amt / math.max(ev.qty or 1, 1)) end -- the unit buyout asked (fair value)
+      lot.key = ev.key or lot.key
     elseif ev.e == "expired" or ev.e == "cancel" then
       local lot = oldest(name, true)
       if lot then
         lot.sunk = lot.sunk + (ev.cost or 0)
-        lot.posted = false
+        lot.posted, lot.ask = false, nil
       end
     elseif ev.e == "fee" then -- a cancel's cost; the mail's own "cancel" event unposts the lot
       local lot = oldest(name, true) or oldest(name)
@@ -51,7 +53,7 @@ function L.replay(events)
       flips[#flips + 1] = {
         name = name, buyT = lot.buyT, sellT = t, cost = lot.cost, sunk = lot.sunk, net = net,
         posts = lot.posts, farmed = lot.farmed, profit = profit,
-        roi = basis ~= 0 and profit / basis or nil, held = t - lot.buyT,
+        roi = basis ~= 0 and profit / basis or nil, held = t - lot.buyT, ask = lot.ask, key = lot.key,
       }
     end
   end

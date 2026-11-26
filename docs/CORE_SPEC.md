@@ -62,39 +62,17 @@ Functions:
   - `listings`: `n` of the latest point.
 - `C.daysToSell(cheaper, salesPerDay)`: `(cheaper+1)/salesPerDay`, or `nil` if `salesPerDay` is nil or 0.
 
-### Market value
-- `C.marketValue(a)`: `a = {sold = {copper,...} or nil, hist = str or nil, lastSale = copper or nil, today = day, minDays = 3}`. Returns `value, source, samples`, taking the first of these that applies:
-  1. If `#sold >= 3`: `C.median(sold)`, `"E"`, `#sold`.
-  2. If there are at least `minDays` points with `d > today-7`: the median of their `min`, `"M"`, the point count.
-  3. If `lastSale` is set: `lastSale`, `"S"`, 1.
-  4. Otherwise `nil`.
+### Scan-pair sale prices
 - `C.pushSold(str, price, keep)`: `str` is a comma list of the last early-vanish prices. It appends `price`, keeps the newest `keep` (default 10), and returns the new string. `C.soldList(str)` returns an array of numbers.
+- The market value `C.marketValue` (sources E, M, S), `C.deal` and `C.isHit` were retired in v2 phase 1: the fair value below replaces them.
+
+### Fair value (v2 phase 1, docs/V2_PHASE1_SPEC.md 5)
+`C.itemEncode` / `C.itemDecode` (the `db.items` string), `C.simGroup`, `C.near`, `C.usual`, `C.ownLayer`, `C.fair`, `C.band`, `C.profit`, `C.goodBuy`, `C.verdict`, `C.rowOrder`, `C.insertSorted`, `C.ARMOR_SLOTS`, `C.armorFilters`, `C.fits` and `C.nextAction`, as V2_PHASE1_SPEC.md 5.10 defines them.
 
 ### Deal maths
-- `C.deal(p, o)`: `p` is the listing price in copper. `o` has these fields:
-  - `market` (required);
-  - `cut` (0.05 faction, 0.15 goblin);
-  - `deposit` (copper per post);
-  - `str` (nil means 0.5);
-  - `samples` (nil means 0);
-  - `vendor` (vendor sell price, may be nil);
-  - `copperOK` (bool).
-
-  Calculation:
-  - `S = copperOK and market or C.floorSilver(market)`
-  - `posts = math.min(1/str, 3)`
-  - `net = math.floor(S*(1-cut)) - math.floor(deposit*posts + 0.5)`
-  - `profit = net - p`; `roi = profit / p`, or `nil` if `p` is 0
-  - `confidence = math.min(1, samples/5)`; `score = profit * confidence`
-
-  Returns `{profit, roi, net, posts, confidence, score, vendorFlip, vendorProfit}`. `vendorFlip = vendor ~= nil and vendor > p`, with `vendorProfit = vendor - p` when it is a vendor flip.
-- `C.maxBuy(R, o)`: returns `math.floor(net / (1+R))`, using the same `o` and `net` as `C.deal`.
-- `C.isHit(p, d, rule)`: `rule = {minProfit=, maxPct=, minConfidence=0.4, market=}`.
-  - If `d.vendorFlip`, it returns `true`.
-  - Otherwise it returns `true` only when all of these hold:
-    - `d.profit >= minProfit`;
-    - `p <= market*maxPct`, when `maxPct` is set;
-    - `d.confidence >= minConfidence`.
+- `C.maxBuy(R, o)`: returns `math.floor(net / (1+R))` (Ideas.lua's REPEAT WINNER). `o = {market, cut, deposit, str, copperOK}`:
+  - `S = copperOK and market or C.floorSilver(market)`; `posts = math.min(1/str, 3)` (`str` nil means 0.5);
+  - `net = math.floor(S*(1-cut)) - math.floor(deposit*posts + 0.5)`.
 - `C.depositEstimate(vendor, dur, k, goblin, copperOK)`: `k` is `{[1]=,[2]=,[3]=}` multipliers.
   - The estimate is `math.floor(vendor * k[dur] * (goblin and 5 or 1))`.
   - The minimum is 100, or 1 when `copperOK`.
@@ -105,11 +83,7 @@ Functions:
   - It returns `nextMap, flagged`. `flagged` is an array of `{key=, why=}` in the order of `rows`.
   - `why` is `"new"` if the key is not in `prev`, `"cheaper"` if `min` dropped, or `"more"` if `qty` rose (in that priority).
   - Unchanged rows aren't flagged. An unchanged second pass flags nothing.
-- `C.pressNext(st, ahOpen, ready, n)`: `st = {i=}` is the index of the last search sent, or 0.
-  - Returns `"closed"` if `not ahOpen`.
-  - Returns `"none"` if `n == 0`.
-  - Returns `"busy"` if `not ready`; nothing is queued and `st` is unchanged.
-  - Otherwise it sets `st.i = st.i % n + 1` and returns `"query", st.i`.
+- `C.nextAction(st, ahOpen, ready, n, now)` (v2 phase 1; replaces `C.pressNext`): the first that applies of `"closed"`, `"none"`, `"busy"` (nothing is queued and `st` is unchanged), `"wait"` (a page asked for under 5 s ago), `"more"` (Snipe owns an incomplete browse), `"again"` (its browse was replaced), else `st.i = st.i % n + 1` and `"query", st.i`.
 
 ### Full-scan diff (supply and demand)
 - `C.scanDiff(prev, cur)`: both map a fingerprint to an entry `{key=, seller=, buyout=, bucket=}`.
@@ -208,7 +182,7 @@ Missing lists count as empty. Money in titles and reasons reads like `"7g 10s"`.
 | TREND | yours, `st.trend >= 0.1`, `st.listings <= 3` and a market value here; suggests `floor(1.1 * market)` | `trend` |
 | TRAP | `C.isTrap(items row, st)` for a name with an open lot or that a saved search finds (as REPEAT WINNER); the reason is isTrap's | 0 |
 | FOCUS | 10+ non-farmed flips with a slot sold in the last 30 days (`sellT > now - 30 * 86400`) across 2+ slots. Per slot, profit per day held = summed profit / max(summed held days, 1/24); the top 3, the best above 0 | 0 |
-| GOBLIN AH | an open lot with market values from scans (source not `"S"`) in both houses, where the other house's `C.netSale(market, cut) - its 24 h deposit` is above 0 and `>= 1.1 x` this house's (in integers: `b * 10 >= a * 11`) | `b - a` |
+| GOBLIN AH | an open lot with fair values in both houses, neither on Thin evidence (v2 phase 1; before: source not `"S"`), where the other house's `C.netSale(market, cut) - its 24 h deposit` is above 0 and `>= 1.1 x` this house's (in integers: `b * 10 >= a * 11`) | `b - a` |
 
 Cards are sorted by kind in the order above (the mockup's), then `score` descending, then `id`. A card is left out while `dismissed[id]` is `day .. "|" .. title` with this title; `I.build` deletes entries 7+ days old (`today - day >= 7`) and malformed ones, so a card comes back on day 7, or at once when its title changes.
 
@@ -222,11 +196,10 @@ Every function above has at least one test, and these cases are required:
 - encode/decode round trip;
 - `commitDay` merging the same day, appending a new day, and trimming;
 - `prune` deleting empty keys;
-- `marketValue` taking each source in turn, plus the `nil` case;
-- `deal` boundaries: `str` nil, `posts` capped at 3, and the vendor flip;
+- the fair-value functions: every threshold boundary, the never-circular rules, the Lofty example and the plate fixture totals (V2_PHASE1_SPEC.md 12.8);
 - `maxBuy`;
 - an unchanged second `browseDiff` pass flagging nothing;
-- the `pressNext` rules: closed, busy (no state change), and wrap-around;
+- the `nextAction` rules: closed, busy (no state change), wait, more, again and wrap-around;
 - `scanDiff` new, early, late and relist;
 - `replay`: buy then post then sold, post with no buy (farmed), post then expired then post then sold (both deposits counted), cancel cost, and two lots of the same name matched FIFO;
 - the `csv` quoting;

@@ -74,6 +74,9 @@ function M.LockHighlight(f) f.__locked = true end
 function M.UnlockHighlight(f) f.__locked = false end
 function M.SetTexture(f, t) f.__tex = t end
 function M.SetTextColor(f, ...) f.__tc = { ... } end
+function M.SetWidth(f, w) f.__w = w end
+function M.GetStringHeight() return 24 end -- two lines of a small font
+function M.SetColorTexture(f, ...) f.__color = { ... } end
 function M.IsVisible(f)
   while f do
     if not f.__shown then return false end
@@ -973,6 +976,191 @@ T("source: each restricted button's OnClick is exactly its one call, set once, w
     end
     eq(sets, 1, "OnClick set once")
   end
+end)
+
+-- Ideas tab (docs/PHASE6_SPEC.md B) -------------------------------------------------------------------
+local QUERIES = { "SendBrowseQuery", "SendSearchQuery", "QueryOwnedAuctions", "ReplicateItems", "PlaceBid", "PostItem",
+  "ConfirmPostItem", "CancelAuction" }
+local function sent()
+  local n = 0
+  for _, q in ipairs(QUERIES) do n = n + count("C_AuctionHouse." .. q) end
+  return n
+end
+local ideasPage, ideaCards, ideaBars = nil, {}, {}
+local function shownCards()
+  local t = {}
+  for _, c in ipairs(ideaCards) do if c.__shown then t[#t + 1] = c end end
+  return t
+end
+local function shownTitles()
+  local t = {}
+  for _, c in ipairs(shownCards()) do t[#t + 1] = c.title.__text end
+  return table.concat(t, "|")
+end
+local function cardOf(id) for _, c in ipairs(shownCards()) do if c.item.id == id then return c end end end
+local REPEAT = { id = "REPEAT WINNER:Junk Armor", kind = "REPEAT WINNER", title = "Snipe Junk Armor under 9g", why = "3 of 3 flips profitable.",
+  score = 1, action = { text = "Create saved search", search = { name = "Junk Armor", text = "Junk Armor", maxPct = 0.55, suffixes = {} } } }
+local realIdeas = QF.ideas
+
+T("Ideas is the fifth tab: N suggestions, cards from a pool of 6 built once, the mockup's tag colours", function()
+  -- a lot held 8 days (STALE LOT, from the real rules), at the front so the log stays in time order
+  table.insert(QF.db.log, 1, { t = W.time - 8 * 86400, e = "buy", name = "Junk Armor", link = link(5000, "Junk Armor"), key = "5000",
+    house = "F", amt = 3000 })
+  local built = 0
+  QF.ideas = function() built = built + 1; local list = realIdeas(); table.insert(list, 1, REPEAT); return list end -- a card with a search
+  local before = created()
+  local ideas = tab("Ideas")
+  eq(ideas.__points[1][4], 12 + 4 * 94, "the fifth tab")
+  click(ideas)
+  for _, f in ipairs(frames) do
+    if rawget(f, "why") then ideaCards[#ideaCards + 1] = f end
+    if rawget(f, "amount") then ideaBars[#ideaBars + 1] = f end
+  end
+  eq(#ideaCards, 6, "a pool of 6 cards"); eq(#ideaBars, 2, "two cap bars")
+  ideasPage = ideaBars[1].__parent
+  eq(ideasPage.__shown, true, "the Ideas page")
+  local cards = QF.ideas()
+  ok(#cards >= 2, "the REPEAT card and a real STALE LOT")
+  local count = find(function(f) return f.__parent == ideasPage and f.__type == "FontString" and (f.__text or ""):find(" suggestion") end)
+  eq(count.__text, #cards .. " suggestions", "N suggestions")
+  local shown = shownCards()
+  for i, c in ipairs(shown) do eq(c.item.id, cards[i].id, "card " .. i .. " in the engine's order") end
+  eq(shown[1].tag.__text, "|cff1eff00REPEAT WINNER|r", "the kind tag in its colour")
+  eq(shown[1].bg.__color[1], 0x0f / 255, "its background"); eq(shown[1].edge.__color[2], 0x5a / 255, "its border")
+  eq(shown[1].title.__text, "Snipe Junk Armor under 9g"); eq(shown[1].why.__text, "3 of 3 flips profitable.")
+  eq(shown[1].why.__tc[1], 0.85, "the reason in grey")
+  eq(shown[1].act.__shown, true, "an action"); eq(shown[1].act.__text, "Create saved search")
+  local stale = cardOf("STALE LOT:Junk Armor")
+  ok(stale, "the real STALE LOT card shows")
+  eq(stale.title.__text, "Junk Armor: held over a week"); eq(stale.act.__text, "Open in Sell")
+  eq(stale.tag.__text, "|cffe8c48aSTALE LOT|r")
+  eq(shown[1].__h, 44 + 24 + 8 + 28, "height: title rows, the reason, the action row")
+  for _, b in ipairs(ideaBars) do eq(b.__shown, false, "no bar without a cap") end
+  local n = created()
+  eq(n - before, 0, "nothing created by showing it")
+  local b = built
+  fire("OWNED_AUCTIONS_UPDATED"); eq(built, b + 1, "rebuilt after the owned auctions are read")
+  QF.fire(QF.onScanDone); eq(built, b + 2, "after a scan")
+  QF.fire(QF.onLog, {}); eq(built, b + 3, "on onLog")
+  click(tab("Sell"))
+  fire("OWNED_AUCTIONS_UPDATED"); QF.fire(QF.onScanDone); QF.fire(QF.onLog, {})
+  eq(built, b + 3, "not while hidden")
+  click(tab("Ideas")); eq(built, b + 4, "on show")
+  eq(created(), n, "refreshes create no frames, font strings or textures")
+end)
+
+T("cap bars: only when set; spent today and gold tied up of the cap; red at or over 100%; the list moves down", function()
+  local o, count = QF.db.opt, find(function(f) return f.__parent == ideasPage and (f.__text or ""):find(" suggestion") end)
+  o.dailyCap, o.tiedCap = 1, 1000
+  QF.fire(QF.onLog, {})
+  local spent, tied = QF.spentToday(), QF.ledger().hold.tiedUp
+  ok(spent > 10000 and tied > 0 and tied < 10000000, "over the daily cap, under the tied-up cap")
+  local d, t = ideaBars[1], ideaBars[2]
+  eq(d.__shown, true); eq(t.__shown, true)
+  eq(d.label.__text, "Spent today · " .. spent .. "c of 10000c cap")
+  eq(t.label.__text, "Gold tied up · " .. (tied >= 1000000 and tied - tied % 10000 or tied) .. "c of 10000000c cap")
+  eq(d.amount.__w, 256, "full"); eq(d.amount.__color[1], 0.9, "red over the cap")
+  eq(t.amount.__w, 256 * tied / 10000000, "the share of the cap"); eq(t.amount.__color[3], 0.9, "blue under it")
+  eq(count.__points[#count.__points][3], -90, "the count under the bars")
+  o.dailyCap = spent / 10000 -- exactly at the cap: red
+  QF.fire(QF.onLog, {})
+  eq(d.amount.__color[1], 0.9, "red at 100%")
+  o.dailyCap = spent / 10000 + 0.01
+  QF.fire(QF.onLog, {})
+  eq(d.amount.__color[1], 1, "gold below it")
+  o.dailyCap = 0
+  QF.fire(QF.onLog, {})
+  eq(d.__shown, false, "the daily bar hides at 0"); eq(t.__shown, true, "the other stays")
+  o.tiedCap = 0
+  QF.fire(QF.onLog, {})
+  eq(t.__shown, false); eq(count.__points[#count.__points][3], -56, "the count moves back up")
+end)
+
+T("Open in Sell: the Sell tab with that item selected, and no search", function()
+  local n = sent()
+  click(cardOf("STALE LOT:Junk Armor").act)
+  eq(page.__shown, true, "the Sell tab"); eq(ideasPage.__shown, false, "Ideas hidden")
+  eq(S.sel and S.sel.name, "Junk Armor", "the item selected")
+  eq(bagRow(1).item.name, "Junk Armor", "on top of In your bags"); eq(bagRow(1).__locked, true, "highlighted")
+  eq(sent(), n, "no search: the user clicks its row for one")
+  eq(#violations, 0, table.concat(violations, "; "))
+  click(tab("Ideas"))
+end)
+
+T("Create saved search: the search added and opened in the editor; nothing sent; greyed out away from the AH", function()
+  local n, list = sent(), QF.db.searches
+  table.insert(list, 1, { name = "Old Search", text = "old", classes = {}, qualities = { 2 }, minLevel = 0, maxLevel = 0, ilvlMin = 0,
+    ilvlMax = 0, maxPct = 0.5, minProfit = 0, suffixes = {}, uncollected = false, vendor = true, sound = true, rotate = true })
+  local had = #list
+  local c = cardOf("REPEAT WINNER:Junk Armor")
+  eq(c.act.__enabled, true, "enabled at the AH")
+  click(c.act)
+  eq(#list, had + 1, "added"); local s = list[#list]
+  eq(s.name, "Junk Armor"); eq(s.text, "Junk Armor"); eq(s.maxPct, 0.55); eq(#s.suffixes, 0)
+  eq(s.minProfit, QF.db.opt.defaultMinProfit, "defaults for the rest"); eq(s.rotate, true); eq(table.concat(s.qualities, ","), "2,3,4")
+  local editor = find(function(f) return rawget(f, "inputs") end)
+  eq(editor.__shown, true, "the editor is open"); eq(editor.inputs.name.__text, "Junk Armor"); eq(editor.inputs.maxPct.__text, "55")
+  eq(ideasPage.__shown, false, "on the Snipe tab")
+  eq(sent(), n, "nothing sent")
+  click(find(function(f) return f.__parent == editor and f.__text == "Cancel" end))
+  eq(#list, had + 1, "Cancel keeps it as added")
+  table.remove(list)
+  fire("AUCTION_HOUSE_CLOSED") -- floating: the panel stays
+  click(tab("Ideas"))
+  c = cardOf("REPEAT WINNER:Junk Armor")
+  eq(ideasPage.__shown, true, "Ideas works floating")
+  eq(c.act.__enabled, false, "the editor needs the AH"); eq(c.act.tooltipText, "Open the auction house")
+  local stale = cardOf("STALE LOT:Junk Armor")
+  eq(stale.act.__enabled, true, "Open in Sell works floating"); eq(stale.act.tooltipText, nil)
+  fire("AUCTION_HOUSE_SHOW")
+  eq(c.act.__enabled, true, "enabled again with the AH"); eq(c.act.tooltipText, nil)
+  eq(sent(), n, "nothing sent")
+  table.remove(list, 1)
+end)
+
+T("dismiss: the X stores today and the title in db.dismissed; the card stays gone; the wheel scrolls one card", function()
+  local stale = cardOf("STALE LOT:Junk Armor")
+  local x = find(function(f) return f.__parent == stale and f.__template == "UIPanelCloseButtonNoScripts" end)
+  ok(x, "the X")
+  local n, made = sent(), created()
+  click(x)
+  eq(QF.db.dismissed["STALE LOT:Junk Armor"], QF.today() .. "|Junk Armor: held over a week", "stored with the title")
+  eq(cardOf("STALE LOT:Junk Armor"), nil, "gone from the list")
+  for _, c in ipairs(realIdeas()) do ok(c.id ~= "STALE LOT:Junk Armor", "still gone on a rebuild") end
+  eq(sent(), n, "nothing sent")
+  -- eight cards, one of each kind: the wheel scrolls one card, stops at the top and once the last shows
+  local eight = {}
+  for i, k in ipairs({ "REPEAT WINNER", "UNDERCUT", "STALE LOT", "FLOODED", "TREND", "TRAP", "FOCUS", "GOBLIN AH" }) do
+    eight[i] = { id = k .. ":x", kind = k, title = "Card " .. i, why = "Why " .. i, score = 0,
+      action = i <= 3 and { text = "Open in Sell", name = "x" } or nil }
+  end
+  QF.ideas = function() return eight end
+  QF.fire(QF.onLog, {})
+  local list = ideaCards[1].__parent
+  local first = shownTitles()
+  eq(first, "Card 1|Card 2|Card 3|Card 4", "as many as fit in 436 px: 3 x 104 + 76 and the gaps")
+  local count = find(function(f) return f.__parent == ideasPage and (f.__text or ""):find(" suggestion") end)
+  eq(count.__text, "8 suggestions · 1-4 shown, scroll for more", "the count says more are below")
+  eq(first:sub(1, 13), "Card 1|Card 2", "from the top")
+  eq(cardOf("UNDERCUT:x").act.__shown, true, "an action"); eq(cardOf("FLOODED:x").act.__shown, false, "none")
+  eq(cardOf("FLOODED:x").__h, 44 + 24 + 8, "no action row")
+  list.__scripts.OnMouseWheel(list, 1)
+  eq(shownTitles(), first, "the top stops")
+  list.__scripts.OnMouseWheel(list, -1)
+  eq(shownTitles():sub(1, 13), "Card 2|Card 3", "one card down")
+  for _ = 1, 10 do list.__scripts.OnMouseWheel(list, -1) end
+  eq(shownTitles(), "Card 4|Card 5|Card 6|Card 7|Card 8", "the wheel stops once the last card shows")
+  eq(count.__text, "8 suggestions · 4-8 shown", "the last card shows")
+  local empty = find(function(f) return (f.__text or ""):find("^No suggestions right now") end)
+  eq(empty.__shown, false, "no empty label with cards")
+  QF.ideas = function() return {} end
+  QF.fire(QF.onLog, {})
+  eq(empty.__shown, true, "the empty label"); eq(count.__text, "0 suggestions"); eq(shownTitles(), "", "no cards")
+  QF.ideas = function() return { eight[5] } end
+  QF.fire(QF.onLog, {})
+  eq(empty.__shown, false, "hidden again"); eq(count.__text, "1 suggestion", "all shown: no range")
+  eq(created(), made, "dismissing and scrolling create nothing")
+  QF.ideas = realIdeas
 end)
 
 T("audit: no rule 1/2 violation, AuctionHouseFrame untouched, only allowed globals, every C_ function original", function()

@@ -1,8 +1,8 @@
 -- Mail, toast, deposit and name glue tests (Lua 5.1): lua5.1 tests/glue_mail_test.lua
--- Loads Core, Ledger, Data and Mail in TOC order into a strict mock WoW with an inbox. Exit code 1 on any failure.
+-- Loads Core, Ledger, Ideas, Data and Mail in TOC order into a strict mock WoW with an inbox. Exit code 1 on any failure.
 local root = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\][^/\\]+%.lua$") or "."
 local ADDON = root .. "/QuickFlips/"
-local MINE = { ["Core.lua"] = true, ["Ledger.lua"] = true, ["Data.lua"] = true, ["Mail.lua"] = true }
+local MINE = { ["Core.lua"] = true, ["Ledger.lua"] = true, ["Ideas.lua"] = true, ["Data.lua"] = true, ["Mail.lua"] = true }
 local ALLOWED = { QuickFlipsDB = true, SLASH_QUICKFLIPS1 = true }
 local MAYBE_NIL = { QuickFlipsDB = true }
 local FORBIDDEN = { "TakeInboxMoney", "TakeInboxItem", "AutoLootMailItem", "DeleteInboxItem", "ReturnInboxItem",
@@ -27,7 +27,7 @@ local violations, writes = {}, {}
 
 -- Mock world -----------------------------------------------------------------------------------
 local function newWorld(db)
-  local w = { time = START, map = 1456, frames = {}, printed = {}, calls = {}, inbox = {}, owned = {}, search = {},
+  local w = { time = START, map = 1456, frames = {}, made = {}, printed = {}, calls = {}, inbox = {}, owned = {}, search = {},
     items = {}, jitter = 0 }
   local function rec(name, fn)
     return function(...)
@@ -97,14 +97,37 @@ local function newWorld(db)
     return "icon", nil, m.sender, m.subject, m.money, 0, days, m.itemCount or 0, false, false, false, true, false
   end)
   G.GetInboxInvoiceInfo = rec("GetInboxInvoiceInfo", function(i) return unpack(w.inbox[i].inv or {}) end)
-  G.CreateFrame = function()
-    local f = { scripts = {}, events = {} }
-    function f:SetScript(k, fn) self.scripts[k] = fn end
-    function f:RegisterEvent(e) self.events[e] = true end
-    function f:UnregisterEvent(e) self.events[e] = nil end
+  -- frames: every method is recorded as Kind:Method; Create* makes a child object (the alert's text and fade)
+  local FM = {}
+  function FM.SetScript(f, k, fn) f.scripts[k] = fn end
+  function FM.RegisterEvent(f, e) f.events[e] = true end
+  function FM.UnregisterEvent(f, e) f.events[e] = nil end
+  function FM.Show(f) f.shown = true end
+  function FM.Hide(f) f.shown = false end
+  function FM.SetText(f, t) f.text = t end
+  function FM.Play(f) f.playing = true end
+  function FM.Stop(f) f.playing = false end
+  local obj
+  function obj(kind, args)
+    return setmetatable({ kind = kind, args = args, scripts = {}, events = {}, shown = true }, { __index = function(_, k)
+      if type(k) ~= "string" or not k:match("^%u") then return nil end
+      return function(self, ...)
+        w.calls[#w.calls + 1] = { name = kind .. ":" .. k, args = { ... } }
+        if FM[k] then return FM[k](self, ...) end
+        if k:match("^Create") then
+          local o = obj(k:sub(7), { ... })
+          w.made[#w.made + 1] = o
+          return o
+        end
+      end
+    end })
+  end
+  G.CreateFrame = function(...)
+    local f = obj(... or "Frame", { ... })
     w.frames[#w.frames + 1] = f
     return f
   end
+  G.UIParent = {}
   G.QuickFlipsDB = db
 
   function w.fire(event, ...)
@@ -160,8 +183,8 @@ end
 -- Loading ------------------------------------------------------------------------------------------
 local A = newWorld(nil)
 
-T("loads Core, Ledger, Data, Mail in TOC order; events before ADDON_LOADED do nothing", function()
-  eq(A.files, "Core.lua,Ledger.lua,Data.lua,Mail.lua", "files")
+T("loads Core, Ledger, Ideas, Data, Mail in TOC order; events before ADDON_LOADED do nothing", function()
+  eq(A.files, "Core.lua,Ledger.lua,Ideas.lua,Data.lua,Mail.lua", "files")
   A.inbox = { mail("Auction expired: Ore", 0, START + 86400) }
   A.fire("MAIL_INBOX_UPDATE")
   A.fire("CHAT_MSG_SYSTEM", "A buyer has been found for your auction of Ore.")
@@ -494,15 +517,15 @@ T("toast: profit for a bought-and-posted item, loss signed, farmed and unknown f
   QF.logEvent({ e = "post", name = "Green Iron Leggings", amt = 8000, dep = 100, link = GIL })
   local n, line = toast(Q, "Green Iron Leggings")
   eq(n, 1, "one line")
-  eq(line, "|cffffd100QuickFlips|r Sold " .. GIL .. ", about +4600c profit", "7600 - 3000, the deposit comes back")
+  eq(line, "|cffffd100QuickFlips|r Sold " .. GIL .. ", about |cff1eff00+4600c|r profit. Gold arrives by mail in ~60 min.", "7600 - 3000, the deposit comes back")
   eq(Q.count("PlaySound"), 1, "sound")
   QF.logEvent({ e = "buy", name = "Pricey", amt = 9000 })
   QF.logEvent({ e = "post", name = "Pricey", amt = 8000, dep = 100 })
   n, line = toast(Q, "Pricey")
-  eq(line, "|cffffd100QuickFlips|r Sold Pricey, about -1400c profit", "a loss")
+  eq(line, "|cffffd100QuickFlips|r Sold Pricey, about |cffff4a3a-1400c|r profit. Gold arrives by mail in ~60 min.", "a loss")
   QF.logEvent({ e = "post", name = "Peacebloom", amt = 1001, dep = 5, link = "[Peacebloom]" })
   n, line = toast(Q, "Peacebloom")
-  eq(line, "|cffffd100QuickFlips|r Sold [Peacebloom] for about 950c", "farmed, 950.95 floored")
+  eq(line, "|cffffd100QuickFlips|r Sold [Peacebloom] for about 950c. Gold arrives by mail in ~60 min.", "farmed, 950.95 floored")
   -- an older copy back in the bags and a newer one listed: the listed lot sold
   QF.logEvent({ e = "buy", name = "Twin", amt = 100 })
   QF.logEvent({ e = "buy", name = "Twin", amt = 300 })
@@ -510,15 +533,15 @@ T("toast: profit for a bought-and-posted item, loss signed, farmed and unknown f
   QF.logEvent({ e = "post", name = "Twin", amt = 1000, dep = 10 })
   QF.logEvent({ e = "expired", name = "Twin" })
   n, line = toast(Q, "Twin")
-  eq(line, "|cffffd100QuickFlips|r Sold Twin, about +650c profit", "950 - 300, not the bagged 100")
+  eq(line, "|cffffd100QuickFlips|r Sold Twin, about |cff1eff00+650c|r profit. Gold arrives by mail in ~60 min.", "950 - 300, not the bagged 100")
   n, line = toast(Q, "Never Posted")
-  eq(line, "|cffffd100QuickFlips|r Sold Never Posted", "no post")
+  eq(line, "|cffffd100QuickFlips|r Sold Never Posted. Gold arrives by mail in ~60 min.", "no post")
   Q.map = 1446 -- goblin AH: the post remembers its house
   QF.logEvent({ e = "buy", name = "Goblin Ware", amt = 100 })
   QF.logEvent({ e = "post", name = "Goblin Ware", amt = 1000, dep = 0 })
   Q.map = 1456
   n, line = toast(Q, "Goblin Ware")
-  eq(line, "|cffffd100QuickFlips|r Sold Goblin Ware, about +750c profit", "15% cut")
+  eq(line, "|cffffd100QuickFlips|r Sold Goblin Ware, about |cff1eff00+750c|r profit. Gold arrives by mail in ~60 min.", "15% cut")
   local sounds = Q.count("PlaySound")
   QF.db.opt.sound = false
   toast(Q, "Pricey")
@@ -528,6 +551,136 @@ T("toast: profit for a bought-and-posted item, loss signed, farmed and unknown f
   Q.fire("CHAT_MSG_SYSTEM", "A buyer has been found for your auction of .")
   Q.fire("CHAT_MSG_SYSTEM", SECRET)
   eq(#Q.printed, p, "non-matching or secret system messages print nothing")
+end)
+
+T("sale alert: our own frame at the centre, built once; Sold <name> in gold, the profit under it; a 4 s fade; opt.alert", function()
+  local Q = newWorld(nil)
+  Q.fire("ADDON_LOADED", "QuickFlips")
+  local QF = Q.QF
+  local GIL = link(3842, "Green Iron Leggings")
+  QF.logEvent({ e = "buy", name = "Green Iron Leggings", amt = 3000, link = GIL })
+  QF.logEvent({ e = "post", name = "Green Iron Leggings", amt = 8000, dep = 100, link = GIL })
+  local frames = #Q.frames
+  toast(Q, "Green Iron Leggings")
+  eq(#Q.frames, frames + 1, "one frame, built at the first sale")
+  local f = Q.frames[#Q.frames]
+  eq(f.args[3], Q.G.UIParent, "our own frame on UIParent")
+  eq(f.shown, true, "shown")
+  eq(f.title.args[3], "GameFontNormalHuge", "gold"); eq(f.title.text, "Sold Green Iron Leggings")
+  eq(f.sub.text, "about |cff1eff00+4600c|r profit", "the signed profit")
+  local function arg(name) for i = #Q.calls, 1, -1 do if Q.calls[i].name == name then return Q.calls[i].args[1] end end end
+  eq(f.fade.kind, "AnimationGroup"); eq(arg("AnimationGroup:CreateAnimation"), "Alpha", "an Alpha animation")
+  eq(arg("Animation:SetFromAlpha"), 1); eq(arg("Animation:SetToAlpha"), 0)
+  eq(arg("Animation:SetStartDelay"), 4, "fades after 4 s"); eq(arg("Animation:SetDuration"), 1)
+  eq(f.fade.playing, true, "the fade runs")
+  f.fade.scripts.OnFinished()
+  eq(f.shown, false, "hidden once faded")
+  QF.logEvent({ e = "post", name = "Peacebloom", amt = 1001, dep = 5, link = "[Peacebloom]" })
+  local from = #Q.calls
+  toast(Q, "Peacebloom")
+  eq(#Q.frames, frames + 1, "the same frame again")
+  eq(f.shown, true); eq(f.title.text, "Sold Peacebloom"); eq(f.sub.text, "for about 950c", "farmed: what it brings")
+  local order = {}
+  for i = from + 1, #Q.calls do
+    local n = Q.calls[i].name
+    if n == "AnimationGroup:Stop" or n == "Frame:Show" or n == "AnimationGroup:Play" then order[#order + 1] = n end
+  end
+  eq(table.concat(order, ","), "AnimationGroup:Stop,Frame:Show,AnimationGroup:Play", "restarted")
+  toast(Q, "Never Posted")
+  eq(f.sub.text, "", "no post: the title alone")
+  f.fade.scripts.OnFinished()
+  QF.db.opt.alert = 0
+  local n, line = toast(Q, "Green Iron Leggings")
+  eq(f.shown, false, "opt.alert 0: no alert"); eq(n, 1, "the chat line still prints")
+  ok(line:find("Gold arrives by mail in ~60 min.$"), line)
+  QF.db.opt.alert = 1
+  Q.fire("CHAT_MSG_SYSTEM", SECRET)
+  eq(f.shown, false, "a secret message shows nothing")
+end)
+
+-- Login summary, mailbox money, today's spend ----------------------------------------------------------
+local H = 3600
+local function at(w, t, e) w.time = t; return w.QF.logEvent(e) end
+
+T("inbox pass: db.mailMoney is the auction money not taken yet", function()
+  local M = newWorld(nil)
+  M.fire("ADDON_LOADED", "QuickFlips")
+  M.inbox = { mail("Auction successful: Ore", 4000, START + 86400), mail("Auction expired: Junk", 0, START + 86400),
+    mail("Auction successful: Taken", 0, START + 86400), mail("Hello there", 999, START + 86400, "Friend"),
+    mail("Auction successful: Herb", 250, START + 86400) }
+  M.fire("MAIL_INBOX_UPDATE")
+  eq(M.QF.db.mailMoney, 4250, "sold mails' money; not a friend's mail")
+  M.inbox = { mail("Auction expired: Junk", 0, START + 86400) }
+  M.fire("MAIL_INBOX_UPDATE")
+  eq(M.QF.db.mailMoney, 0, "taken: none left")
+end)
+
+T("login summary: the first PLAYER_ENTERING_WORLD only; 24 h profit, sold, expired, mailbox money, Ideas count", function()
+  local Q = newWorld(nil)
+  Q.fire("ADDON_LOADED", "QuickFlips")
+  local QF, D = Q.QF, 86400
+  at(Q, START - 5 * D, { e = "buy", name = "Loser", amt = 1000 }) -- two losing flips and a lot held: a TRAP card
+  at(Q, START - 5 * D + H, { e = "post", name = "Loser", amt = 900, dep = 0 })
+  at(Q, START - 4 * D, { e = "sold", name = "Loser", amt = 800 })
+  at(Q, START - 4 * D + H, { e = "buy", name = "Loser", amt = 1000 })
+  at(Q, START - 4 * D + 2 * H, { e = "post", name = "Loser", amt = 900, dep = 0 })
+  at(Q, START - 3.5 * D, { e = "sold", name = "Loser", amt = 700 })
+  at(Q, START - 3.4 * D, { e = "buy", name = "Loser", amt = 1000 })
+  Q.time = START - 3 * D -- the last mailbox visit, three days ago
+  Q.inbox = { mail("Auction successful: Mystery", 4000, Q.time + 29 * D), mail("Auction expired: Junk", 0, Q.time + 29 * D) }
+  Q.fire("MAIL_INBOX_UPDATE")
+  Q.inbox = {}
+  at(Q, START - 3 * D, { e = "buy", name = "Staler", amt = 500 })
+  at(Q, START - 70 * H, { e = "post", name = "Staler", amt = 900, dep = 10 })
+  at(Q, START - 40 * H, { e = "expired", name = "Staler" }) -- outside the 24 h
+  at(Q, START - 39 * H, { e = "post", name = "Staler", amt = 900, dep = 10 })
+  at(Q, START - 30 * H, { e = "buy", name = "Oldie", amt = 1000 })
+  at(Q, START - 29 * H, { e = "post", name = "Oldie", amt = 2000, dep = 0 })
+  at(Q, START - 26 * H, { e = "sold", name = "Oldie", amt = 1600 }) -- +600, outside
+  at(Q, START - 24 * H, { e = "expired", name = "Ghost" }) -- exactly 24 h ago: outside
+  at(Q, START - 20 * H, { e = "buy", name = "Newbie", amt = 1000 })
+  at(Q, START - 19 * H, { e = "post", name = "Newbie", amt = 3000, dep = 100 })
+  at(Q, START - 5 * H, { e = "expired", name = "Staler" })
+  at(Q, START - 4 * H, { e = "post", name = "Staler", amt = 800, dep = 10 }) -- a third post: a stale lot
+  at(Q, START - 3 * H, { e = "post", name = "Herb", amt = 500, dep = 5 })
+  at(Q, START - 2 * H, { e = "sold", name = "Newbie", amt = 3100 }) -- +2000
+  at(Q, START - 1 * H, { e = "sold", name = "Herb", amt = 495 }) -- farmed: sold, no profit counted
+  Q.time = START
+  local p = #Q.printed
+  Q.fire("PLAYER_ENTERING_WORLD", false, true) -- /reload
+  Q.fire("PLAYER_ENTERING_WORLD", false, false) -- a zone change
+  Q.fire("PLAYER_ENTERING_WORLD", true, true)
+  eq(#Q.printed, p, "nothing on a reload or a zone change")
+  Q.fire("PLAYER_ENTERING_WORLD", true, false)
+  eq(#Q.printed, p + 2, "two lines at login")
+  eq(Q.printed[p + 1], "|cffffd100QuickFlips|r Since yesterday: |cff1eff00+2000c|r profit, 2 sold, 1 expired. "
+    .. "4000c waiting in your mailbox (at your last visit).")
+  eq(Q.printed[p + 2], "|cffffd100QuickFlips|r 2 suggestions in Ideas, including 1 stale lot.", "a stale lot and a trap")
+  QF.db.opt.loginSummary = 0
+  Q.fire("PLAYER_ENTERING_WORLD", true, false)
+  eq(#Q.printed, p + 2, "loginSummary 0: nothing")
+  QF.db.opt.loginSummary, QF.db.mailMoney = 1, 0
+  QF.db.dismissed["TRAP:Loser"] = QF.today() .. "|Avoid Loser"
+  Q.fire("PLAYER_ENTERING_WORLD", true, false)
+  eq(Q.printed[p + 4], "|cffffd100QuickFlips|r 1 suggestion in Ideas, including 1 stale lot.", "the trap dismissed")
+  QF.db.dismissed["STALE LOT:Staler"] = QF.today() .. "|Staler: posted 3 times"
+  Q.fire("PLAYER_ENTERING_WORLD", true, false)
+  eq(#Q.printed, p + 5, "no suggestions: one line")
+  eq(Q.printed[p + 5], "|cffffd100QuickFlips|r Since yesterday: |cff1eff00+2000c|r profit, 2 sold, 1 expired.", "no mailbox money")
+  for _, c in ipairs(Q.calls) do ok(not c.name:find("^C_AuctionHouse%.Send"), "sent " .. c.name) end
+end)
+
+T("spentToday: today's buys (server day) only", function()
+  local Q = newWorld(nil)
+  Q.fire("ADDON_LOADED", "QuickFlips")
+  local dayStart = math.floor(START / 86400) * 86400
+  at(Q, dayStart - 10, { e = "buy", name = "Old", amt = 111 })
+  at(Q, dayStart, { e = "buy", name = "New", amt = 222 })
+  at(Q, START - 100, { e = "post", name = "New", amt = 5000 })
+  at(Q, START - 50, { e = "buy", name = "Newer", amt = 333 })
+  at(Q, START - 10, { e = "sold", name = "X", amt = 7000 })
+  Q.time = START
+  eq(Q.QF.spentToday(), 555, "222 + 333")
 end)
 
 -- End to end ---------------------------------------------------------------------------------------
@@ -645,6 +798,23 @@ T("/qf ledger toggles the ledger, or says it is not loaded; help lists it", func
   A.QF.toggleLedger = function() n = n + 1 end
   slash("LEDGER"); eq(n, 1, "toggled")
   slash("help"); ok(A.said("/qf ledger - your flips, profit and what you hold"), "help line")
+end)
+
+T("/qf opt takes the caps (gold) and the alert switches; help lists them; 0 is the default off for caps", function()
+  local slash, o = A.G.SlashCmdList.QUICKFLIPS, A.QF.db.opt
+  eq(o.dailyCap, 0); eq(o.itemCap, 0); eq(o.tiedCap, 0); eq(o.alert, 1); eq(o.dealChat, 1); eq(o.loginSummary, 1)
+  slash("opt dailyCap 300"); eq(o.dailyCap, 300)
+  slash("opt ITEMCAP 25.5"); eq(o.itemCap, 25.5)
+  slash("opt tiedcap 500"); eq(o.tiedCap, 500)
+  slash("opt alert 0"); eq(o.alert, 0)
+  slash("opt dealChat 0"); eq(o.dealChat, 0)
+  slash("opt loginSummary 0"); eq(o.loginSummary, 0)
+  A.printed = {}
+  slash("opt dailyCap -1"); eq(o.dailyCap, 300, "negative refused"); ok(A.said("usage: /qf opt"), "usage")
+  slash("help")
+  ok(A.said("/qf opt dailyCap|itemCap|tiedCap <gold> - spending caps, 0 = off"), "help: caps")
+  ok(A.said("/qf opt alert|dealChat|loginSummary 1|0 - sale alert, new-deal line, login summary"), "help: switches")
+  o.dailyCap, o.itemCap, o.tiedCap, o.alert, o.dealChat, o.loginSummary = 0, 0, 0, 1, 1, 1
 end)
 
 -- Rules -----------------------------------------------------------------------------------------------

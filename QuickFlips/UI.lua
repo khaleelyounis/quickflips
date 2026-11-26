@@ -288,6 +288,14 @@ local function float()
   tabs.snipe.tooltipText = "Open the auction house" -- UIPanelButtonMixin:OnEnter shows it
 end
 
+-- The bankroll caps (gold, 0 = off): the Buy label when this buyout breaks one, else nil. Buy's OnClick is untouched.
+local function overCap(price)
+  local o = QF.db.opt
+  local daily, item = math.floor(o.dailyCap * 10000 + 0.5), math.floor(o.itemCap * 10000 + 0.5)
+  if daily > 0 and QF.spentToday() + price > daily then return "Over daily cap (" .. money(daily) .. ")" end
+  if item > 0 and price > item then return "Over item cap (" .. money(item) .. ")" end
+end
+
 -- Header, Buy state and key hint; runs every second while the panel is shown.
 local function tick()
   dock()
@@ -302,8 +310,9 @@ local function tick()
   hint:SetText(key and "" or "Set a key in Key Bindings > QuickFlips")
   local t = QF.snipe.target
   local fresh = t and GetTime() - t.t <= 120
-  buy:SetEnabled((fresh and not pending and QF.ahOpen and GetMoney() >= t.buyout) and true or false)
-  buy:SetText(pending and "Buying..." or fresh and ("Buy " .. t.name .. " for " .. money(t.buyout)) or "Buy")
+  local over = fresh and not pending and overCap(t.buyout)
+  buy:SetEnabled((fresh and not over and not pending and QF.ahOpen and GetMoney() >= t.buyout) and true or false)
+  buy:SetText(pending and "Buying..." or over or fresh and ("Buy " .. t.name .. " for " .. money(t.buyout)) or "Buy")
   for _, fn in ipairs(QF.ui.onTick) do fn() end
 end
 
@@ -316,7 +325,11 @@ local function refresh()
     if s.rotate then n = n + 1 end
   end
   dealTitle:SetText(st.current and ('Deals in "' .. st.current.name .. '"') or "Deals")
-  statusText:SetText((st.current and (GREY .. "Search " .. st.i .. " of " .. n .. ":|r " .. st.current.name) or "No search yet")
+  -- the tied-up warning (a warning only) goes first, in place of "Search i of n:", so the line still fits
+  local cap = QF.db.opt.tiedCap
+  local tied = cap > 0 and QF.ledger().hold.tiedUp > math.floor(cap * 10000 + 0.5)
+  statusText:SetText((tied and (RED .. "gold tied up over cap|r" .. (st.current and (GREY .. " ·|r " .. st.current.name) or ""))
+    or st.current and (GREY .. "Search " .. st.i .. " of " .. n .. ":|r " .. st.current.name) or "No search yet")
     .. GREY .. " · " .. (STATUS[st.status] or plural(#st.deals, "deal")) .. "|r")
   editBtn:SetEnabled(selected ~= nil)
   tick()
@@ -397,11 +410,16 @@ local function gateArmor()
   end
 end
 
-local function openEditor(i)
+-- A new search with the defaults.
+local function blank()
   local o = QF.db.opt
-  local s = i and QF.db.searches[i] or { name = "", text = "", classes = {}, qualities = { 2, 3, 4 }, minLevel = 0,
-    maxLevel = 0, ilvlMin = 0, ilvlMax = 0, maxPct = o.defaultMaxPct, minProfit = o.defaultMinProfit, suffixes = {},
-    uncollected = false, vendor = true, sound = true, rotate = true }
+  return { name = "", text = "", classes = {}, qualities = { 2, 3, 4 }, minLevel = 0, maxLevel = 0, ilvlMin = 0, ilvlMax = 0,
+    maxPct = o.defaultMaxPct, minProfit = o.defaultMinProfit, suffixes = {}, uncollected = false, vendor = true, sound = true,
+    rotate = true }
+end
+
+local function openEditor(i)
+  local s = i and QF.db.searches[i] or blank()
   editing = i and s -- the table, not the index: the list may change while the editor is open
   editor.title:SetText(i and "Edit saved search" or "New saved search")
   delBtn:SetShown(i ~= nil)
@@ -673,6 +691,18 @@ local function showTab(name)
   pick(tabs, name)
 end
 
+-- An Ideas card's "Create saved search": the defaults plus t, added last and opened in the editor on the Snipe
+-- tab, so the user checks it before keeping it. It sends nothing.
+local function addSearch(t)
+  local s, list = blank(), QF.db.searches
+  for k, v in pairs(t) do s[k] = v end
+  list[#list + 1] = s
+  selected = #list
+  showTab("snipe")
+  refresh()
+  openEditor(selected)
+end
+
 local function create()
   panel = CreateFrame("Frame", nil, UIParent, TPL)
   QF.panel = panel
@@ -699,7 +729,7 @@ local function create()
   countdown:SetPoint("RIGHT", scanBtn, "LEFT", -8, 0)
 
   -- our own tab buttons under the panel's bottom edge (no PanelTemplates, nothing on AuctionHouseFrame)
-  for i, t in ipairs({ { "snipe", "Snipe" }, { "ledger", "Ledger" }, { "market", "Market" }, { "sell", "Sell" } }) do
+  for i, t in ipairs({ { "snipe", "Snipe" }, { "ledger", "Ledger" }, { "market", "Market" }, { "sell", "Sell" }, { "ideas", "Ideas" } }) do
     pages[t[1]] = CreateFrame("Frame", nil, panel)
     pages[t[1]]:SetAllPoints()
     tabs[t[1]] = button(panel, t[2], 90, function() showTab(t[1]) end, 26)
@@ -710,6 +740,7 @@ local function create()
   if QF.ui.buildLedger then QF.ui.buildLedger(pages.ledger) end -- LedgerUI.lua
   if QF.ui.buildMarket then QF.ui.buildMarket(pages.market) end -- MarketUI.lua
   if QF.ui.buildSell then QF.ui.buildSell(pages.sell) end -- SellUI.lua
+  if QF.ui.buildIdeas then QF.ui.buildIdeas(pages.ideas) end -- IdeasUI.lua
   createEditor()
   createConfirm()
   showTab("snipe")
@@ -782,6 +813,7 @@ QF.onAH(function(open)
   end
 end)
 
--- shared with LedgerUI.lua, MarketUI.lua and SellUI.lua, which fill the other tabs; onTick: run each second while shown
+-- shared with LedgerUI.lua, MarketUI.lua, SellUI.lua and IdeasUI.lua, which fill the other tabs; onTick: run each second while shown
 QF.ui = { label = label, line = line, button = button, pick = pick, inset = inset, setItem = setItem, showTab = showTab,
-  makeTable = makeTable, money = cash, exact = money, signed = signed, plural = plural, MONEY = MONEY, GREY = GREY, RED = RED, onTick = {} }
+  makeTable = makeTable, money = cash, exact = money, signed = signed, plural = plural, MONEY = MONEY, GREY = GREY, RED = RED, onTick = {},
+  addSearch = addSearch }

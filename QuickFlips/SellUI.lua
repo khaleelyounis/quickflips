@@ -21,7 +21,7 @@ local AH_ONLY = "Open the auction house"
 -- ready: the armed post, which Post's OnClick reads; warn: the post Blizzard asked to confirm (Confirm's OnClick);
 -- pending / cancel: the post or cancel in flight; lows: ItemKey string -> { low, n, t } from every item search;
 -- owned: the last GetOwnedAuctions(); sel: the chosen bag row; extra: a name a Holding row's right-click added.
-local S = { lows = {} }
+local S = { lows = {}, onOwned = QF.hooks() } -- onOwned: after each owned-auctions read (the Ideas tab)
 QF.sell = S
 
 local page, bagList, ownedList, bagNote, info, buyLabel, durLabel, below, post, confirm, statusText, ownedTitle
@@ -113,13 +113,13 @@ local function suggest()
   setPrice(Core.suggestBuyout(k and k.low, v, vendorOf(r.link), C_AuctionHouse.SupportsCopperValues()))
 end
 
--- A bag row's click: show it, and one item search for its prices (none with the AH closed or busy).
-local function choose(r)
+-- A bag row's click: show it, and one item search for its prices (none with the AH closed or busy, none when quiet).
+local function choose(r, quiet)
   if not (S.sel and S.sel.guid == r.guid) then S.dur = nil end -- another item: its own suggested duration
   S.sel, S.edited = r, false
   if not r.itemKey and QF.ahOpen then r.itemKey = C_AuctionHouse.GetItemKeyFromItem(r.loc) end
   r.ks = r.itemKey and Core.itemKeyString(r.itemKey)
-  search(r.itemKey)
+  if not quiet then search(r.itemKey) end
   suggest()
   refresh()
 end
@@ -202,6 +202,7 @@ local function statusOf(a)
   if not (yours and k) then return "unchecked", yours end
   return (not k.low or yours <= k.low) and "lowest" or "undercut", yours, k
 end
+S.statusOf = statusOf -- for the Ideas cards (QF.ideas)
 
 local function nameOf(a) return a.itemLink and QF.itemName(a.itemLink) or ("item " .. a.itemKey.itemID) end
 
@@ -298,6 +299,7 @@ ev.ITEM_SEARCH_RESULTS_ADDED = ev.ITEM_SEARCH_RESULTS_UPDATED -- rows Blizzard's
 function ev.OWNED_AUCTIONS_UPDATED()
   S.owned, S.ownedAt = C_AuctionHouse.GetOwnedAuctions(), QF.now()
   live()
+  QF.fire(S.onOwned)
 end
 
 -- Data.lua logs the post from QF.pendingPost (left alone here: the order of the two handlers is not fixed).
@@ -369,11 +371,13 @@ QF.onAH(function(open)
 end)
 ui.onTick[#ui.onTick + 1] = function() if page and page:IsVisible() then postState() end end -- gold, AH throttle
 
--- A Holding row's right-click: that item goes on top of "In your bags".
-function QF.showSell(name)
+-- A Holding row's right-click, or an Ideas card's "Open in Sell" (pick): that item goes on top of "In your bags";
+-- pick also selects it, with no search (one click is one request: clicking its row checks the prices).
+function QF.showSell(name, pick)
   S.extra = name
   if not page then return end
   if page:IsVisible() then refresh() else ui.showTab("sell") end -- its OnShow refreshes
+  if pick and bags[1] and bags[1].name == name then choose(bags[1], true) end
 end
 
 -- Build ----------------------------------------------------------------------------------------------------
@@ -405,7 +409,7 @@ function ui.buildSell(pg)
       r.cells[2]:SetText(not b.lot and "" or b.lot.farmed and (GREY .. "farmed|r") or (GREY .. "bought|r " .. ui.money(b.lot.cost)))
       if b == S.sel then r:LockHighlight() else r:UnlockHighlight() end
     end,
-    click = choose, tip = function(b) GameTooltip:SetHyperlink(b.link); return true end,
+    click = function(b) choose(b) end, tip = function(b) GameTooltip:SetHyperlink(b.link); return true end,
     empty = "No unposted lots in your bags" })
   bagList:SetPoint("TOPLEFT", 10, -72)
   bagList:SetPoint("TOPRIGHT", -10, -72)

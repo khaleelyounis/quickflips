@@ -176,7 +176,7 @@ local L = ns.Ledger
 -- worker A's Data.lua contract; QF.ledger itself is the real one from Mail.lua
 local NOW = 1000000000
 local H, D = 3600, 86400
-local db = { log = {}, searches = {}, opt = { cut = { F = 0.05, G = 0.15 } } }
+local db = { log = {}, searches = {}, opt = { cut = { F = 0.05, G = 0.15 }, dailyCap = 0, itemCap = 0, tiedCap = 0 } }
 local QF = { db = db, ahOpen = false }
 ns.QF = QF
 local ahCallbacks = {}
@@ -188,6 +188,7 @@ QF.cut = function() return 0.05 end
 QF.scanState = function() return { running = false, nextIn = 0 } end
 QF.keyFromLink = function(link) return ns.Core.keyFromLink(link) end
 QF.fixNames = function() end
+QF.spentToday = function() return 0 end
 QF.market = rec("QF.market", function(key) if S.market and S.market[key] then return S.market[key], "M", 3 end end)
 
 load("Mail.lua")

@@ -1,6 +1,6 @@
 # QuickFlips pure core: spec
 
-`QuickFlips/Core.lua` and `QuickFlips/Ledger.lua` are **pure Lua 5.1**. They run unchanged inside WoW and under `lua5.1 tests/run.lua`.
+`QuickFlips/Core.lua`, `QuickFlips/Ledger.lua` and `QuickFlips/Ideas.lua` are **pure Lua 5.1**. They run unchanged inside WoW and under `lua5.1 tests/run.lua`.
 
 ## Rules for both files
 - First line: `local _, ns = ...`. Each file exports one table: `ns.Core = C` or `ns.Ledger = L`.
@@ -183,8 +183,39 @@ Returns `{flips = {...}, open = {...}}`. `open` holds the remaining lots, oldest
   - Else `nil`.
 - `L.byItem(flips)`: non-farmed flips grouped by `name` into `{name, n, profit, wins, medianROI, medianHold, lastSell}` (`wins` counts `profit > 0`; the medians skip nil values and are nil with none; `lastSell` is the newest `sellT`), sorted by `profit` descending, ties by `name` ascending.
 
+## Ideas.lua (`ns.Ideas`, called `I` below; docs/PHASE6_SPEC.md A)
+
+Suggestion cards for the Ideas tab. Pure like the files above; it also uses `ns.Core` (`maxBuy`, `depositEstimate`, `netSale`, `daysToSell`, `isTrap`, `median`, `suffixOf`). `Data.lua`'s `QF.ideas()` gathers the input from data already kept (no request, no AH call) and returns `I.build`'s cards.
+
+**`I.build(input)`** returns the cards `{ id, kind, title, why, score, action }`. `input` holds:
+- `now` (epoch seconds), `today` (day number), `house` (`"F"` or `"G"`, where the player is);
+- `cut = { F, G }`, `k` (deposit multipliers, as `C.depositEstimate`), `copperOK`;
+- `flips`, `open`, `items`: `QF.ledger()`'s `r.flips`, `r.open` and `r.items`;
+- `info`: name -> `{ market = { F, G }, src = { F, G }, st, sold, vendor, base, slot }`: both houses' `QF.market` value and source letter, this house's `C.stats`, this house's early-vanish prices (`C.soldList`), the vendor price and base name (`GetItemInfo`), and the equip slot's label (`GetItemInfoInstant`'s equipLoc as its global string, cached per name; nil for none). `market` and `src` are always tables; any value may be nil;
+- `owned`: `{ name, status, yours, low }` per owned auction, `status` as the Sell tab shows it (`"sold"`, `"lowest"`, `"undercut"`, `"unchecked"`);
+- `flooded`: this house's `db.flooded.list` (`{ name, n, ratio }`), else empty;
+- `hours`: `QF.hours()` (`early` and `mins`, 0-23), or nil;
+- `searches`: `db.searches`; `dismissed`: `db.dismissed`.
+
+Missing lists count as empty. Money in titles and reasons reads like `"7g 10s"`. "Yours" below means a name with an open lot (held) or a flip (sold). One card per name and kind, `id = kind .. ":" .. name` (FOCUS: `"FOCUS:slots"`), so the id stays when the title changes.
+
+| Kind | When (all `>=` unless stated) | Score |
+|---|---|---|
+| REPEAT WINNER | an `items` row with `wins >= 3` and `wins * 3 >= n * 2`, a market value here, and no saved search that has the name, or whose `text` is in the name (any case) with an empty suffix list or one the name contains. `max = C.maxBuy(0.3, {market, cut, deposit = one 24 h deposit here, str = st.str, copperOK})`; `maxPct = floor(max * 100 / market) / 100` must be above 0. Action `{ text = "Create saved search", search = { name, text = base or name, maxPct, suffixes = { C.suffixOf(name, base) } } }` | the item's profit |
+| UNDERCUT | an `owned` entry with status `"undercut"` and a `low`. The reason adds the days to sell at the lowest (`C.daysToSell(0, st.salesPerDay)`) and a 24 h deposit when known. Action `{ text = "Open in Sell", name }` | `yours - low` |
+| STALE LOT | an open lot held over 7 days (`now - buyT > 7 * 86400`) or posted 3+ times (the oldest such lot per name). The title says "held over a week" and/or "posted N times", never the day count, so a dismissal holds while the lot ages. The reason adds the vendor price and the median of `sold`. Action as UNDERCUT | `cost + sunk` |
+| FLOODED | a `flooded` entry that is yours. "until HH:00 server time": the hour with the most `early` per observed minute, when at least 3 hours were observed; otherwise "for now" | `ratio` |
+| TREND | yours, `st.trend >= 0.1`, `st.listings <= 3` and a market value here; suggests `floor(1.1 * market)` | `trend` |
+| TRAP | `C.isTrap(items row, st)` for a name with an open lot or that a saved search finds (as REPEAT WINNER); the reason is isTrap's | 0 |
+| FOCUS | 10+ non-farmed flips with a slot sold in the last 30 days (`sellT > now - 30 * 86400`) across 2+ slots. Per slot, profit per day held = summed profit / max(summed held days, 1/24); the top 3, the best above 0 | 0 |
+| GOBLIN AH | an open lot with market values from scans (source not `"S"`) in both houses, where the other house's `C.netSale(market, cut) - its 24 h deposit` is above 0 and `>= 1.1 x` this house's (in integers: `b * 10 >= a * 11`) | `b - a` |
+
+Cards are sorted by kind in the order above (the mockup's), then `score` descending, then `id`. A card is left out while `dismissed[id]` is `day .. "|" .. title` with this title; `I.build` deletes entries 7+ days old (`today - day >= 7`) and malformed ones, so a card comes back on day 7, or at once when its title changes.
+
+**`I.dismiss(dismissed, card, today)`** sets `dismissed[card.id] = today .. "|" .. card.title`.
+
 ## Tests
-`tests/run.lua` is fixed; don't edit it. It loads `Core.lua` and `Ledger.lua` into `ns` and runs `tests/core_test.lua` and `tests/ledger_test.lua`. Each test file sees `ns`, `T(name, fn)`, `eq(actual, expected, msg)`, `near(actual, expected, eps, msg)` and the standard library.
+`tests/run.lua` loads `Core.lua`, `Ledger.lua` and `Ideas.lua` into `ns` (each file it loads gets the purity check) and runs `tests/core_test.lua`, `tests/ledger_test.lua` and `tests/ideas_test.lua`; change it only to add a pure file or its tests. Each test file sees `ns`, `T(name, fn)`, `eq(actual, expected, msg)`, `near(actual, expected, eps, msg)` and the standard library.
 
 Every function above has at least one test, and these cases are required:
 - the `keyFromLink` examples and the uniqueID/linkLevel invariance;
@@ -198,4 +229,5 @@ Every function above has at least one test, and these cases are required:
 - the `pressNext` rules: closed, busy (no state change), and wrap-around;
 - `scanDiff` new, early, late and relist;
 - `replay`: buy then post then sold, post with no buy (farmed), post then expired then post then sold (both deposits counted), cancel cost, and two lots of the same name matched FIFO;
-- the `csv` quoting.
+- the `csv` quoting;
+- `tests/ideas_test.lua`: each Ideas rule at its threshold and just below it, and silent on thin data; ids; the dismissal expiry and title change; the sort; REPEAT WINNER's maxPct, FOCUS's per-day and GOBLIN AH's cut and deposit maths.

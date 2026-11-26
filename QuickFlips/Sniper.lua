@@ -133,8 +133,23 @@ local function judge(s, row, isNew, slots)
     name = name or base or ("item " .. id), quality = info and info.quality or C_Item.GetItemQualityByID(id), uncollected = s.uncollected }
 end
 
+-- The new deals already printed this session: ItemKey string and price.
+local told = {}
+
+-- "New deal: [name] for X (about +Y). Press <key> at the auction house.", once per deal per session.
+local function tell(d)
+  local id = d.row.key .. "@" .. d.row.min
+  if told[id] then return end
+  told[id] = true
+  local q, ui, key = ITEM_QUALITY_COLORS[d.quality], QF.ui, GetBindingKey("QUICKFLIPS_NEXT")
+  local profit = math.max(d.deal.profit, d.deal.vendorProfit or d.deal.profit) -- as the deals table shows it
+  print("|cffffd100QuickFlips|r New deal: " .. (q and q.hex or "|cffffffff") .. "[" .. d.name .. "]|r for " .. ui.money(d.row.min)
+    .. " (about " .. ui.signed(profit) .. "). Press " .. (key or "Next search") .. " at the auction house.")
+end
+
 local function finish(j)
   local st, s = QF.snipe, j.s
+  local looked = st.prev[s.name] ~= nil -- a search's first look this session flags every row NEW: no chat lines then
   st.prev[s.name] = j.map -- only now, so a cancelled batch is flagged NEW again next time
   table.sort(j.deals, function(a, b) return a.deal.score > b.deal.score end)
   st.deals = j.deals
@@ -142,6 +157,9 @@ local function finish(j)
   if j.newCount > 0 and s.sound and QF.db.opt.sound then
     PlaySound(SOUNDKIT.RAID_WARNING)
     print("|cffffd100QuickFlips|r " .. j.newCount .. " new deal(s) in " .. s.name)
+  end
+  if looked and QF.db.opt.dealChat ~= 0 then
+    for _, d in ipairs(j.deals) do if d.isNew then tell(d) end end
   end
   fire(QF.onDeals)
 end

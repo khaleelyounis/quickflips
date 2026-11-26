@@ -6,13 +6,16 @@ ns.QF = QF
 local TAG = "|cffffd100QuickFlips|r "
 local GOBLIN_MAPS = { [1446] = true, [1434] = true, [1452] = true } -- classic uiMapIDs: Tanaris, Stranglethorn Vale, Winterspring
 local CACHE_MAX = 5000
-local OPTS = { defaultmaxpct = "defaultMaxPct", defaultminprofit = "defaultMinProfit", mindays = "minDays", keepdays = "keepDays" }
+local OPTS = { defaultmaxpct = "defaultMaxPct", defaultminprofit = "defaultMinProfit", mindays = "minDays", keepdays = "keepDays",
+  dailycap = "dailyCap", itemcap = "itemCap", tiedcap = "tiedCap", alert = "alert", dealchat = "dealChat", loginsummary = "loginSummary" }
 
 local function defaults()
   return {
     v = 1, lastScan = 0, house = "auto",
     opt = { cut = { F = 0.05, G = 0.15 }, k = { 0.05, 0.20, 0.60 }, goblinDepositMult = 5,
-            keepDays = 14, minDays = 3, defaultMaxPct = 0.6, defaultMinProfit = 10000, sound = true },
+            keepDays = 14, minDays = 3, defaultMaxPct = 0.6, defaultMinProfit = 10000, sound = true,
+            dailyCap = 0, itemCap = 0, tiedCap = 0, -- bankroll caps in gold, 0 = off (UI.lua, IdeasUI.lua)
+            alert = 1, dealChat = 1, loginSummary = 1 }, -- 1 = on: the sale alert, the new-deal line, the login summary
     h = { F = {}, G = {} },
     sold = { F = {}, G = {} },
     keymap = {},
@@ -23,6 +26,7 @@ local function defaults()
     suffixSeen = {}, -- "of the Bear" -> QF.today() it was last seen (QF.learnSuffix)
     sfxBonus = {}, -- "of the Bear" -> { ["b12754"] = QF.today() } link key parts seen with it (QF.learnSuffix)
     hours = { F = {}, G = {} }, -- day -> Core hour rows from scan pairs (Scan.lua finish)
+    dismissed = {}, -- Ideas card id -> "day|title" (Ideas.dismiss)
   } -- scanDeals and flooded (Scan.lua finish) stay nil until the first scan
 end
 
@@ -165,6 +169,17 @@ end
 
 function QF.lastSale(key) return lastSale[key] end
 
+-- Today's buys (server day), for the daily cap. The log is in time order, so the walk stops at the first older entry.
+function QF.spentToday()
+  local log, today, sum = QF.db.log, QF.today(), 0
+  for i = #log, 1, -1 do
+    local r = log[i]
+    if Core.day(r.t) < today then break end
+    if r.e == "buy" then sum = sum + (r.amt or 0) end
+  end
+  return sum
+end
+
 function QF.logEvent(e)
   local r = {}
   for k, v in pairs(e) do r[k] = v end
@@ -232,6 +247,50 @@ function QF.hours(cls) return Core.hourTotals(QF.db.hours[QF.house()], QF.today(
 function QF.observed()
   local t = QF.hours()
   return { minutes = t.minutes, days = t.days }
+end
+
+-- The Ideas cards (Ideas.build) from what is already kept: the ledger, both houses' market values, this house's
+-- stats, early prices, flood list and hours, the Sell tab's owned auctions. Pure reads, nothing sent.
+local slots = {} -- name -> its equip slot's label (GetItemInfoInstant's equipLoc), or false for none
+function QF.ideas()
+  local db, c, led = QF.db, QF.ctx(), QF.ledger()
+  local info = {}
+  local function add(name, link, key)
+    key = key or QF.keyFromLink(link)
+    if not name or not key or info[name] then return end
+    local id = Core.itemIDFromKey(key)
+    local x = { market = {}, src = {}, sold = Core.soldList(db.sold[c.house][key]) }
+    for _, h in ipairs({ "F", "G" }) do
+      local v, src, _, hist = lookup(key, id, { house = h, today = c.today, copperOK = c.copperOK })
+      x.market[h], x.src[h] = v, src
+      if h == c.house then x.st = Core.stats(hist, c.today) end
+    end
+    if id then
+      local base, _, _, _, _, _, _, _, _, _, vendor = C_Item.GetItemInfo(id)
+      x.base, x.vendor = base, vendor
+    end
+    if slots[name] == nil and id then
+      local loc = select(4, C_Item.GetItemInfoInstant(id))
+      slots[name] = loc and loc ~= "" and loc ~= "INVTYPE_NON_EQUIP_IGNORE" and (_G[loc] or loc) or false
+    end
+    x.slot = slots[name] or nil
+    info[name] = x
+  end
+  for name, link in pairs(led.links) do add(name, link) end
+  local owned, S = {}, QF.sell
+  for _, a in ipairs(S and S.owned or {}) do
+    local st, yours, k = S.statusOf(a)
+    local name = a.itemLink and QF.itemName(a.itemLink)
+    if name then
+      owned[#owned + 1] = { name = name, status = st, yours = yours, low = k and k.low }
+      add(name, a.itemLink)
+    end
+  end
+  local fl = db.flooded and db.flooded.house == c.house and db.flooded.list or {}
+  for _, e in ipairs(fl) do add(e.name, nil, e.key) end
+  return ns.Ideas.build({ now = QF.now(), today = c.today, house = c.house, cut = db.opt.cut, k = db.opt.k,
+    copperOK = c.copperOK, flips = led.flips, open = led.open, items = led.items, info = info, owned = owned,
+    flooded = fl, hours = QF.hours(), searches = db.searches, dismissed = db.dismissed })
 end
 
 -- Tooltip
@@ -421,6 +480,8 @@ local function help()
   QF.say("/qf ledger - your flips, profit and what you hold")
   QF.say("/qf house F|G|auto - faction or goblin AH prices")
   QF.say("/qf opt <name> <number> - defaultMaxPct, defaultMinProfit, minDays, keepDays")
+  QF.say("/qf opt dailyCap|itemCap|tiedCap <gold> - spending caps, 0 = off")
+  QF.say("/qf opt alert|dealChat|loginSummary 1|0 - sale alert, new-deal line, login summary")
 end
 
 SLASH_QUICKFLIPS1 = "/qf"
@@ -449,7 +510,7 @@ SlashCmdList.QUICKFLIPS = function(msg)
       QF.db.opt[name] = v
       QF.say(name .. " = " .. v)
     else
-      QF.say("usage: /qf opt defaultMaxPct|defaultMinProfit|minDays|keepDays <number>")
+      QF.say("usage: /qf opt <name> <number>; /qf help lists the names")
     end
   else
     help()

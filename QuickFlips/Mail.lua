@@ -10,8 +10,11 @@ local FMTS, SOLD_PATTERN
 -- (Per value alone would be wrong: a later identical mail can read a value an earlier one had.)
 local prev = {}
 
+local MAIL = " Gold arrives by mail in ~60 min."
+
 local function money(c) return GetMoneyString(c, true) end
-local function signed(c) return (c < 0 and "-" or "+") .. money(math.abs(c)) end
+local function signed(c) return (c < 0 and "|cffff4a3a-" or "|cff1eff00+") .. money(math.abs(c)) .. "|r" end
+local function plural(n, word) return n .. " " .. word .. (n == 1 and "" or "s") end
 
 local function newestPost(name)
   local log = QF.db.log
@@ -56,18 +59,20 @@ local function readInbox()
   QF.fixNames()
   FMTS = FMTS or { sold = AUCTION_SOLD_MAIL_SUBJECT, expired = AUCTION_EXPIRED_MAIL_SUBJECT,
     won = AUCTION_WON_MAIL_SUBJECT, removed = AUCTION_REMOVED_MAIL_SUBJECT }
-  local mails = {}
+  local mails, cash = {}, 0
   for i = 1, GetInboxNumItems() do
-    local _, _, sender, subject, cash, _, daysLeft, itemCount = GetInboxHeaderInfo(i)
+    local _, _, sender, subject, got, _, daysLeft, itemCount = GetInboxHeaderInfo(i)
     local kind, name
     if subject and daysLeft then kind, name = L.parseSubject(subject, FMTS) end
-    cash = cash or 0
+    got = got or 0
     -- a sold mail whose money was taken stays in the inbox (money 0) until it is closed
-    if kind and not (kind == "sold" and cash == 0) then
-      mails[#mails + 1] = { i = i, kind = kind, name = name, sender = sender, subject = subject, money = cash,
-        daysLeft = daysLeft, itemCount = itemCount, group = subject .. "|" .. cash }
+    if kind and not (kind == "sold" and got == 0) then
+      mails[#mails + 1] = { i = i, kind = kind, name = name, sender = sender, subject = subject, money = got,
+        daysLeft = daysLeft, itemCount = itemCount, group = subject .. "|" .. got }
+      cash = cash + got
     end
   end
+  db.mailMoney = cash -- auction money not taken yet, for the login summary
   local same, cur, now = {}, {}, QF.now()
   for _, m in ipairs(mails) do
     m.key = m.group .. "|" .. m.daysLeft
@@ -105,6 +110,35 @@ local function readInbox()
   end
 end
 
+-- The centre-screen sale alert: our own frame, built on the first sale, faded out after 4 s by its own animation.
+local alertFrame
+local function alert(title, sub)
+  local f = alertFrame
+  if not f then
+    f = CreateFrame("Frame", nil, UIParent)
+    f:SetSize(600, 60)
+    f:SetPoint("CENTER", 0, 150)
+    f:SetFrameStrata("HIGH")
+    f.title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalHuge")
+    f.title:SetPoint("TOP")
+    f.sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+    f.sub:SetPoint("TOP", f.title, "BOTTOM", 0, -6)
+    f.fade = f:CreateAnimationGroup()
+    local a = f.fade:CreateAnimation("Alpha")
+    a:SetFromAlpha(1)
+    a:SetToAlpha(0)
+    a:SetStartDelay(4)
+    a:SetDuration(1)
+    f.fade:SetScript("OnFinished", function() f:Hide() end)
+    alertFrame = f
+  end
+  f.title:SetText(title)
+  f.sub:SetText(sub or "")
+  f.fade:Stop()
+  f:Show()
+  f.fade:Play()
+end
+
 -- "A buyer has been found": an estimate only, the mail is the record.
 local function saleToast(msg)
   if issecretvalue and issecretvalue(msg) then return end -- system text can be secret in chat lockdown
@@ -116,26 +150,50 @@ local function saleToast(msg)
   for _, l in ipairs(led.open) do
     if l.name == name and l.posted then lot = l; break end
   end
+  local sub
   if post and post.amt then
     local net = math.floor(post.amt * (1 - QF.db.opt.cut[post.house or QF.house()]))
     if lot and not lot.farmed then
       -- a sale refunds this post's deposit (the mail pays bid + deposit - cut)
-      QF.say("Sold " .. (post.link or name) .. ", about " .. signed(net - lot.cost - (lot.sunk - (post.dep or 0))) .. " profit")
+      sub = "about " .. signed(net - lot.cost - (lot.sunk - (post.dep or 0))) .. " profit"
+      QF.say("Sold " .. (post.link or name) .. ", " .. sub .. "." .. MAIL)
     else
-      QF.say("Sold " .. (post.link or name) .. " for about " .. money(net))
+      sub = "for about " .. money(net)
+      QF.say("Sold " .. (post.link or name) .. " " .. sub .. "." .. MAIL)
     end
   else
-    QF.say("Sold " .. name)
+    QF.say("Sold " .. name .. "." .. MAIL)
   end
+  if QF.db.opt.alert ~= 0 then alert("Sold " .. name, sub) end
   if QF.db.opt.sound and SOUNDKIT.LOOT_WINDOW_COIN_SOUND then PlaySound(SOUNDKIT.LOOT_WINDOW_COIN_SOUND) end
+end
+
+-- The login summary: the last 24 h of the log, the auction money the last inbox pass saw, and the Ideas count.
+local function summary()
+  local db, now, led, sold, expired = QF.db, QF.now(), QF.ledger(), 0, 0
+  for _, r in ipairs(db.log) do
+    if r.t > now - 86400 then
+      if r.e == "sold" then sold = sold + 1 elseif r.e == "expired" then expired = expired + 1 end
+    end
+  end
+  QF.say("Since yesterday: " .. signed(L.summary(led.flips, now, 1).profit) .. " profit, " .. sold .. " sold, " .. expired
+    .. " expired." .. ((db.mailMoney or 0) > 0 and (" " .. money(db.mailMoney) .. " waiting in your mailbox (at your last visit).") or ""))
+  local cards, stale = QF.ideas(), 0
+  for _, c in ipairs(cards) do if c.kind == "STALE LOT" then stale = stale + 1 end end
+  if #cards > 0 then
+    QF.say(plural(#cards, "suggestion") .. " in Ideas" .. (stale > 0 and (", including " .. plural(stale, "stale lot")) or "") .. ".")
+  end
 end
 
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("MAIL_INBOX_UPDATE")
 frame:RegisterEvent("CHAT_MSG_SYSTEM")
-frame:SetScript("OnEvent", function(_, event, msg)
+frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+frame:SetScript("OnEvent", function(_, event, msg, isReloadingUi)
   if event == "CHAT_MSG_SYSTEM" then
     saleToast(msg)
+  elseif event == "PLAYER_ENTERING_WORLD" then -- msg is isInitialLogin: false on a zone change, and on a /reload
+    if msg and not isReloadingUi and QF.db and QF.db.opt.loginSummary ~= 0 then summary() end
   elseif QF.db then
     readInbox()
   end

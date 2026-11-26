@@ -190,7 +190,7 @@ local MARKET = {} -- market key -> value
 local ahCallbacks = {}
 local db = { v = 1, lastScan = 0, house = "auto",
   opt = { cut = { F = 0.05, G = 0.15 }, k = { 0.05, 0.20, 0.60 }, goblinDepositMult = 5, keepDays = 30, minDays = 3,
-    defaultMaxPct = 0.6, defaultMinProfit = 10000, sound = true },
+    defaultMaxPct = 0.6, defaultMinProfit = 10000, sound = true, dailyCap = 0, itemCap = 0, tiedCap = 0, dealChat = 1 },
   h = { F = {}, G = {} }, sold = { F = {}, G = {} }, keymap = {}, log = {}, searches = {} }
 local QF = { db = db, ahOpen = false }
 ns.QF = QF
@@ -214,7 +214,8 @@ local STUBS = {
     return db.keymap[Core.itemKeyString(k)] or tostring(k.itemID)
   end,
   suffixes = function() return S.sfx or {} end, -- Data.lua's A-Z union of seen and saved suffixes
-  ledger = function() return { byName = S.byName or {} } end, -- Mail.lua's cached build: name -> { item = L.byItem row }
+  ledger = function() return { byName = S.byName or {}, hold = { tiedUp = S.tiedUp or 0 } } end, -- Mail.lua's cached build
+  spentToday = function() return S.spent or 0 end, -- Data.lua's sum of today's buys
 }
 for k, fn in pairs(STUBS) do QF[k] = rec("QF." .. k, fn) end
 
@@ -612,6 +613,135 @@ local function sfxBox(editor, text)
   for _, cb in ipairs(editor.boxes) do if cb.__shown and cb.label.__text == text then return cb end end
 end
 local function tick(cb, v) cb.__checked = v; click(cb) end -- the client toggles a CheckButton before its OnClick
+
+T("bankroll caps: Buy disabled as Over daily cap (Y) / Over item cap (Y) in the refresh; its OnClick untouched", function()
+  local buy = find(function(f) return f.__scripts.PostClick end)
+  local onClick, refresh, o = buy.__scripts.OnClick, QF.onTarget[1], db.opt
+  setAH(true)
+  QF.snipe.target = { auctionID = 9, buyout = 6000, name = "Capped", key = "1:0:0:0", t = S.time }
+  o.dailyCap, S.spent = 1, 4000 -- 1g: 4000 + 6000 is exactly the cap
+  refresh()
+  eq(buy.__enabled, true, "at the daily cap: allowed"); eq(buy.__text, "Buy Capped for 6000c")
+  S.spent = 4001; refresh()
+  eq(buy.__enabled, false, "over the daily cap"); eq(buy.__text, "Over daily cap (10000c)")
+  o.itemCap = 0.5; refresh()
+  eq(buy.__text, "Over daily cap (10000c)", "the daily cap first")
+  o.dailyCap = 0; refresh()
+  eq(buy.__enabled, false, "over the item cap"); eq(buy.__text, "Over item cap (5000c)")
+  o.itemCap = 0.5999; refresh()
+  eq(buy.__enabled, false, "1c over the item cap"); eq(buy.__text, "Over item cap (5999c)")
+  o.itemCap = 0.6; refresh()
+  eq(buy.__enabled, true, "at the item cap: allowed"); eq(buy.__text, "Buy Capped for 6000c")
+  o.itemCap, S.spent = 0, 10 ^ 9; refresh()
+  eq(buy.__enabled, true, "0 = off, whatever was spent")
+  o.dailyCap = 1; S.tickers[#S.tickers].fn() -- the 1 s ticker gates too
+  eq(buy.__enabled, false, "gated by the ticker"); eq(buy.__text, "Over daily cap (10000c)")
+  QF.snipe.target.t = S.time - 121; refresh() -- a stale target reads plain Buy, over the cap or not
+  eq(buy.__enabled, false, "stale"); eq(buy.__text, "Buy", "no cap label on a stale target")
+  QF.snipe.target.t = S.time
+  local before = #calls
+  click(buy) -- a disabled button gets no click in game; even so the OnClick is the same one call
+  eq(#calls - before, 1, "OnClick still makes exactly one call"); eq(calls[before + 1].name, "C_AuctionHouse.PlaceBid")
+  eq(buy.__scripts.OnClick, onClick, "the same OnClick")
+  local sets = 0
+  for _, c in ipairs(calls) do
+    if c.self == buy and c.name:find(":SetScript$") and c.args[1] == "OnClick" then sets = sets + 1 end
+  end
+  eq(sets, 1, "set once")
+  o.dailyCap, S.spent, QF.snipe.target = 0, 0, nil
+  refresh()
+end)
+
+T("tied-up warning: red first in the Snipe status line when the ledger's tiedUp is over tiedCap; a warning only", function()
+  local st, refresh, o = QF.snipe, QF.onDeals[1], db.opt
+  db.searches = { search { name = "A" } }
+  st.current, st.i, st.status, st.deals = db.searches[1], 1, "done", {}
+  local status = find(function(f) return type(f.__text) == "string" and f.__text:find("Search %d") end)
+  o.tiedCap, S.tiedUp = 2, 20000 -- exactly 2g: no warning
+  refresh()
+  eq(status.__text, "|cff808080Search 1 of 1:|r A|cff808080 · 0 deals|r", "at the cap")
+  S.tiedUp = 20001; refresh()
+  eq(status.__text, "|cffff4a3agold tied up over cap|r|cff808080 ·|r A|cff808080 · 0 deals|r", "over it: first, for Search i of n")
+  st.current = nil; refresh()
+  eq(status.__text, "|cffff4a3agold tied up over cap|r|cff808080 · 0 deals|r", "no search yet")
+  st.current = db.searches[1]
+  local before = count("C_AuctionHouse.SendBrowseQuery")
+  G.QuickFlips_Next()
+  eq(count("C_AuctionHouse.SendBrowseQuery"), before + 1, "Next still searches")
+  o.tiedCap = 0; refresh()
+  assert(not status.__text:find("tied up"), "0 = off")
+  S.tiedUp, st.current, st.deals = 0, nil, {}
+end)
+
+T("new-deal line: once per deal (key and price) per session, not on a search's first look; price, profit, Next key; opt.dealChat", function()
+  setAH(true)
+  db.searches = { search { name = "P" }, search { name = "Q" } }
+  QF.snipe.i, QF.snipe.prev = 0, {}
+  for id = 700, 704 do MARKET[tostring(id)] = 100000 end
+  S.keyInfo[700] = { itemName = "Told Blade", quality = 3 }
+  S.keyInfo[701] = { itemName = "Quiet Ring", quality = 2 }
+  S.keyInfo[702] = { itemName = "Keyless Cap", quality = 4 }
+  S.keyInfo[703] = { itemName = "Old Axe", quality = 2 }
+  S.keyInfo[704] = { itemName = "Vendor Gem", quality = 2 }
+  S.items[704] = { name = "Vendor Gem", vendor = 200000 }
+  S.browse = { browseRow(703, 30000) }
+  S.bindKey = "F5"
+  local function news(from)
+    local t = {}
+    for i = from + 1, #S.printed do if S.printed[i]:find("New deal:", 1, true) then t[#t + 1] = S.printed[i] end end
+    return t
+  end
+  local function dealOf(id)
+    for _, d in ipairs(QF.snipe.deals) do if d.row.itemKey.itemID == id then return d end end
+  end
+  local p = #S.printed
+  G.QuickFlips_Next(); browse() -- P
+  eq(QF.snipe.deals[1].isNew, true, "every row is new on a search's first look")
+  G.QuickFlips_Next(); browse() -- Q
+  eq(#news(p), 0, "a search's first look this session: no lines")
+  S.browse = { browseRow(703, 30000), browseRow(700, 30000) }
+  G.QuickFlips_Next(); browse() -- P
+  local d = dealOf(700)
+  eq(d.isNew, true, "a new deal")
+  local lines = news(p)
+  eq(#lines, 1, "one line")
+  eq(lines[1], "|cffffd100QuickFlips|r New deal: |cff0070dd[Told Blade]|r for 30000c (about |cff1eff00+" .. d.deal.profit
+    .. "c|r). Press F5 at the auction house.")
+  p = #S.printed
+  G.QuickFlips_Next(); browse() -- Q: the same listing is new to this search
+  eq(dealOf(700).isNew, true, "new in Q")
+  eq(#news(p), 0, "already told this session")
+  G.QuickFlips_Next(); browse() -- P again: not new
+  eq(#news(p), 0, "nothing new")
+  S.browse = { browseRow(703, 30000), browseRow(700, 25000) }
+  G.QuickFlips_Next(); browse() -- Q: relisted cheaper, a new deal
+  lines = news(p)
+  eq(#lines, 1, "a cheaper relisting is told")
+  assert(lines[1]:find("[Told Blade]|r for 25000c", 1, true), lines[1])
+  p = #S.printed
+  db.opt.dealChat = 0
+  S.browse = { browseRow(703, 30000), browseRow(700, 25000), browseRow(701, 40000) }
+  G.QuickFlips_Next(); browse() -- P
+  eq(dealOf(701).isNew, true, "the ring is new")
+  eq(#news(p), 0, "dealChat 0: no line")
+  db.opt.dealChat, S.bindKey = 1, nil
+  S.browse = { browseRow(702, 50000) }
+  G.QuickFlips_Next(); browse() -- Q
+  lines = news(p)
+  eq(#lines, 1, "a third deal")
+  eq(lines[1]:match("Press (.*)$"), "Next search at the auction house.", "no key bound")
+  assert(lines[1]:find("|cffa335ee[Keyless Cap]|r", 1, true), "in its quality colour")
+  p = #S.printed
+  S.browse = { browseRow(701, 40000), browseRow(704, 30000) }
+  G.QuickFlips_Next(); browse() -- P: the ring again, not new, never told; the gem vendors for more than it resells
+  eq(dealOf(701).isNew, false, "seen before")
+  local gem = dealOf(704).deal
+  eq(gem.vendorProfit, 170000); eq(gem.profit < gem.vendorProfit, true, "vendoring beats reselling")
+  lines = news(p)
+  eq(#lines, 1, "only NEW deals are told")
+  assert(lines[1]:find("[Vendor Gem]|r for 30000c (about |cff1eff00+170000c|r)", 1, true), lines[1])
+  db.searches, QF.snipe.deals, QF.snipe.current = {}, {}, nil
+end)
 
 T("editor stores gold as copper and percent as a fraction; validates numbers", function()
   db.searches = {}

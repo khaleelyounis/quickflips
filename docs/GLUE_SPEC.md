@@ -246,6 +246,31 @@ Implement exactly these names; the other worker relies on them.
   - Best hours use the item's class, or every class when that class shows activity in fewer than 3 hours.
   - The Snipe deal badges show a red **TRAP** first; `makeTable` takes `t.right(item)` for right-clicks (rows then register `LeftButtonUp` and `RightButtonUp`).
   - The logo (`Interface\AddOns\QuickFlips\Media\Icon`, 16 px) sits left of the panel title and inside the toggle button's left edge (the button is 116 px, so its centred text clears it).
+- **Phase 6** (docs/PHASE6_SPEC.md B-D):
+  - **Data.lua.** `opt.dailyCap`, `itemCap` and `tiedCap` (gold, 0 = off) and `opt.alert`, `dealChat` and `loginSummary` (1 = on) are defaults and `/qf opt` names. `QF.spentToday()` sums today's buys, walking the log back to its first older entry (the log is in time order).
+  - **Ideas tab.** A fifth tab, **Ideas** (IdeasUI.lua, after SellUI.lua in the TOC), works docked and floating.
+    - It holds the two cap bars, "N suggestions" and a pool of 6 cards, built once. Each card has a tag, a title, a reason of up to 3 lines, an action and an X. The mouse wheel scrolls one card at a time.
+    - It refreshes on show and, while visible, on onLog, onScanDone, onAH and `QF.sell.onOwned`. SellUI.lua fires that hook after reading the owned auctions, so the order of the two event handlers does not matter.
+    - "Create saved search" calls `QF.ui.addSearch(t)`: the editor defaults plus `t`, added last and opened in the editor on the Snipe tab. It is disabled away from the AH, as Snipe is.
+    - "Open in Sell" calls `QF.showSell(name, true)`: the item is selected, and no search is sent.
+    - The X calls `Ideas.dismiss`.
+  - **Buy.** The refresh (`tick`) disables Buy and labels it:
+    - "Over daily cap (Y)" when `QF.spentToday()` plus the buyout is over dailyCap;
+    - otherwise "Over item cap (Y)" when the buyout is over itemCap.
+
+    The OnClick is unchanged.
+  - **Snipe status.** While `QF.ledger().hold.tiedUp` is over tiedCap, the status line starts with a red "gold tied up over cap", which replaces "Search i of n:" so the line still fits.
+  - **Mail.lua.**
+    - The sale chat line ends with " Gold arrives by mail in ~60 min."
+    - The centre-screen alert is our own frame, built at the first sale and shown only with opt.alert. An Alpha animation fades it: a 4 s delay, then 1 s. These names are verified on forever:
+      - `CreateAnimationGroup` (SimpleAnimatableObjectAPI);
+      - `CreateAnimation`, `Play` and `Stop` (SimpleAnimGroupAPI);
+      - `SetFromAlpha` and `SetToAlpha` (SimpleAnimAlphaAPI);
+      - `SetStartDelay` and `SetDuration` (SimpleAnimAPI);
+      - the `OnFinished` script, as Blizzard's ActionButtonSpellAlerts.lua sets it.
+    - Each inbox pass stores `db.mailMoney`, the auction money not yet taken.
+    - The login summary runs on `PLAYER_ENTERING_WORLD` when isInitialLogin is true and isReloadingUi is false (the SystemDocumentation payload).
+  - **Sniper.lua.** "New deal: [name] for X (about +Y). Press <key> at the auction house." prints once per ItemKey and price per session, only with opt.dealChat, and not on a search's first look this session (every row is NEW then). A browse row has no link, so the bracketed name is coloured by quality and is not clickable.
 
 ## Tests (pure Lua, no game)
 Write one standalone test script per worker that loads the real addon files into a **mock WoW environment** and asserts the rules. Run each with `lua5.1 tests/<file>.lua` from the repo root; it exits 1 on failure.

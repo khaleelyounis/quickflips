@@ -45,6 +45,7 @@ local W = { time = 1795549090, ms = 0, money = 10 ^ 9, ready = true, map = 1456,
   rows = {}, browse = {}, search = {}, owned = {}, keyInfo = {}, items = {}, loaded = {}, inbox = {},
   timers = {}, tickers = {}, printed = {}, tooltipHooks = {} }
 local CLASS = { [14928] = 4, [3842] = 4, [9774] = 4, [12998] = 2, [2589] = 4, [118] = 0, [2000] = 15, [3843] = 4, [5000] = 4 }
+local EQUIP = { [3842] = "INVTYPE_LEGS" } -- GetItemInfoInstant's equipLoc (4th return); "" for the rest
 
 -- mock frames: any CamelCase method exists and is recorded; mock state lives in __ fields
 local frames, M, Obj = {}, {}, {}
@@ -88,6 +89,8 @@ end
 function M.CreateFontString(f, name, layer, tpl) return newObj("FontString", name, f, tpl) end
 function M.CreateTexture(f, name, layer, tpl) return newObj("Texture", name, f, tpl) end
 function M.GetFontString(f) f.__fs = f.__fs or newObj("FontString", nil, f); return f.__fs end
+function M.CreateAnimationGroup(f) return newObj("AnimationGroup", nil, f) end
+function M.CreateAnimation(f) return newObj("Animation", nil, f) end
 Obj.__index = function(o, k)
   if type(k) ~= "string" or not k:match("^%u") then return nil end
   return function(self, ...)
@@ -237,7 +240,7 @@ local API = {
     CalculateItemDeposit = function() end, GetCancelCost = function() return 0 end, CanCancelAuction = function() return true end,
   },
   C_Item = {
-    GetItemInfoInstant = function(id) if CLASS[id] then return id, "", "", "", 0, CLASS[id], 0 end end,
+    GetItemInfoInstant = function(id) if CLASS[id] then return id, "", "", EQUIP[id] or "", 0, CLASS[id], 0 end end,
     RequestLoadItemDataByID = function(id) W.loaded[id] = true end,
     GetItemInfo = itemInfo,
     GetItemQualityByID = function() return 2 end,
@@ -354,7 +357,7 @@ local IK = { itemID = 3842, itemLevel = 31, itemSuffix = 0, battlePetSpeciesID =
 
 -- tests ------------------------------------------------------------------------------------------
 T("TOC and Bindings.xml", function()
-  eq(table.concat(files, ","), "Core.lua,Ledger.lua,Data.lua,Mail.lua,Scan.lua,Sniper.lua,UI.lua,LedgerUI.lua,MarketUI.lua,SellUI.lua", "TOC load order")
+  eq(table.concat(files, ","), "Core.lua,Ledger.lua,Ideas.lua,Data.lua,Mail.lua,Scan.lua,Sniper.lua,UI.lua,LedgerUI.lua,MarketUI.lua,SellUI.lua,IdeasUI.lua", "TOC load order")
   ok(toc:find("## Interface: 16001", 1, true), "interface 16001")
   ok(toc:find("## SavedVariables: QuickFlipsDB", 1, true), "saved variables")
   local xml = readFile(ADDON .. "Bindings.xml")
@@ -598,7 +601,8 @@ T("ledger: /qf ledger opens the Ledger tab; buy, post and sold mail make one fli
   eq(list.rows[1].item, nil, "no flip yet")
   local profit = 38000 - 15000 -- the sale refunds the deposit
   fire("CHAT_MSG_SYSTEM", "A buyer has been found for your auction of Green Iron Leggings.")
-  ok(said("Sold " .. GIL .. ", about +" .. profit .. "c profit"), "toast: " .. tostring(W.printed[#W.printed]))
+  ok(said("Sold " .. GIL .. ", about |cff1eff00+" .. profit .. "c|r profit. Gold arrives by mail in ~60 min."),
+    "toast: " .. tostring(W.printed[#W.printed]))
   advance(3600)
   W.inbox = { { subject = "Auction successful: Green Iron Leggings", money = 38000 + dep, daysLeft = 29.96 } }
   local n = #QF.db.log
@@ -1104,6 +1108,54 @@ T("fix 1: Lofty Legguards of the Defender at 26969c is a deal on the user's Plat
   eq(#violations, 0, table.concat(violations, "; "))
 end)
 
+T("ideas: QF.ideas builds Ideas.build's input from data already kept; reads only; the slot read once per name", function()
+  local I, S = ns.Ideas, QF.sell
+  local build, got = I.build, nil
+  I.build = function(x) got = x; return build(x) end
+  G._G, G.INVTYPE_LEGS = G, "Legs"
+  local LB, d = link(6100, "Losing Blade"), QF.today()
+  local function pts(min) return Core.encode({ pt(d - 2, min), pt(d - 1, min), pt(d, min) }) end
+  local hG, flooded, owned = QF.db.h.G["3842"], QF.db.flooded, S.owned
+  QF.db.h.G["3842"] = pts(60000)
+  QF.db.flooded = { t = W.time, house = "F", list = { { key = "6100", name = "Losing Blade", quality = 2, n = 20, ratio = 2.5 } } }
+  local ik = { itemID = 6100, itemLevel = 20, itemSuffix = 0, battlePetSpeciesID = 0 }
+  S.owned = { { auctionID = 9, itemLink = LB, itemKey = ik, buyoutAmount = 30000, quantity = 1, status = 0 } }
+  S.lows[Core.itemKeyString(ik)] = { low = 25000, n = 3, t = W.time }
+  local from = #calls
+  local cards = QF.ideas()
+  for i = from + 1, #calls do
+    local n = calls[i].name
+    ok(n == "C_AuctionHouse.SupportsCopperValues" or not (n:find("^C_AuctionHouse") or n:find("Create")), "QF.ideas called " .. n)
+  end
+  eq(got.house, "F"); eq(got.cut, QF.db.opt.cut); eq(got.k, QF.db.opt.k); eq(got.copperOK, true)
+  eq(got.searches, QF.db.searches); eq(got.dismissed, QF.db.dismissed); eq(got.today, d); eq(got.now, W.time)
+  local led = QF.ledger()
+  eq(got.flips, led.flips); eq(got.open, led.open); eq(got.items, led.items)
+  local gil = got.info["Green Iron Leggings"]
+  eq(gil.market.F, (QF.market("3842", 3842)), "this house's value"); eq(gil.market.G, 60000, "the goblin AH's from its history")
+  eq(gil.src.G, "M"); eq(gil.vendor, 500); eq(gil.base, "Green Iron Leggings"); eq(gil.slot, "Legs", "INVTYPE_LEGS's text")
+  local st = Core.stats(select(4, QF.market("3842", 3842)), d)
+  eq(gil.st.listings, st.listings, "Core.stats of this house"); eq(gil.st.str, st.str); ok(gil.st.listings ~= 3, "not the goblin AH's")
+  local lb = got.info["Losing Blade"]
+  eq(lb.slot, nil, "no equip slot"); eq(lb.market.F, nil, "no market value"); eq(lb.vendor, 100)
+  eq(#got.owned, 1); eq(got.owned[1].name, "Losing Blade"); eq(got.owned[1].status, "undercut")
+  eq(got.owned[1].yours, 30000); eq(got.owned[1].low, 25000)
+  eq(got.flooded, QF.db.flooded.list); eq(got.hours.mins[0] ~= nil, true, "QF.hours()")
+  local ids = {}
+  for _, c in ipairs(cards) do ids[c.id] = c end
+  ok(ids["UNDERCUT:Losing Blade"] and ids["FLOODED:Losing Blade"] and ids["TRAP:Losing Blade"], "the held loser's cards")
+  eq(ids["UNDERCUT:Losing Blade"].title, "Losing Blade: lowest is now 2g 50s")
+  local instant = count("C_Item.GetItemInfoInstant")
+  I.dismiss(QF.db.dismissed, ids["UNDERCUT:Losing Blade"], QF.today())
+  QF.db.flooded.house = "G"
+  for _, c in ipairs(QF.ideas()) do ok(c.id ~= "UNDERCUT:Losing Blade" and c.kind ~= "FLOODED", c.id .. " still shows") end
+  eq(#got.flooded, 0, "the other house's flood list is left out")
+  eq(count("C_Item.GetItemInfoInstant"), instant, "slots are cached per name")
+  I.build, QF.db.h.G["3842"], QF.db.flooded, S.owned, QF.db.dismissed = build, hG, flooded, owned, {}
+  S.lows[Core.itemKeyString(ik)] = nil
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
 T("audit: restricted calls, queries, Blizzard frames, globals", function()
   eq(#violations, 0, "rule 1/2 violations: " .. table.concat(violations, "; "))
   eq(count("C_AuctionHouse.PlaceBid"), 1, "PlaceBid only from the one Buy click")
@@ -1111,7 +1163,7 @@ T("audit: restricted calls, queries, Blizzard frames, globals", function()
   for _, c in ipairs(calls) do
     ok(not c.name:find("^AuctionHouseFrame:"), "called " .. c.name)
   end
-  for _, f in ipairs({ "Data.lua", "Mail.lua", "Scan.lua", "Sniper.lua", "UI.lua", "LedgerUI.lua", "MarketUI.lua", "SellUI.lua" }) do
+  for _, f in ipairs({ "Data.lua", "Mail.lua", "Scan.lua", "Sniper.lua", "UI.lua", "LedgerUI.lua", "MarketUI.lua", "SellUI.lua", "IdeasUI.lua" }) do
     local src = readFile(ADDON .. f)
     for _, bad in ipairs({ "hooksecurefunc", "securecall", "xpcall", "StaticPopup", "AuctionHouseFrame:", "AuctionHouseFrame%.",
       "Auctionator", "MailFrame", "InboxFrame" }) do

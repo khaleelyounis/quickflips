@@ -225,6 +225,8 @@ for _, k in ipairs({ "Normal", "Pushed", "Disabled", "Highlight", "Checked" }) d
   M["Get" .. k .. "Texture"] = function(o) return o["__" .. k:lower()] end
 end
 function M.SetScrollChild(o, child) o.__child = child; child.__scrollParent = o end
+local function anim() return setmetatable({}, { __index = function() return function(a) return a end end }) end -- a no-op that chains
+function M.CreateAnimationGroup() return anim() end
 function M.GetScrollChild(o) return o.__child end
 
 -- text measuring --------------------------------------------------------------------------------
@@ -594,6 +596,8 @@ G = {
     return unpack(t)
   end,
   print = function() end,
+  issecretvalue = function() return false end,
+  ERR_AUCTION_SOLD_S = "A buyer has been found for your auction of %s.",
   debugprofilestop = function() return 0 end,
   GetTime = function() return 5000 end,
   GetServerTime = function() return NOW end,
@@ -1190,6 +1194,60 @@ end)
 state("sell_below", function() -- the war axe: matching the lowest listing is below what it cost
   fire("AUCTION_HOUSE_POST_ERROR")
   return sellPicked(9109)
+end)
+
+-- Ideas.dc.html: one card of each kind, in the engine's order; the caps on and off; Alerts.dc.html: the sale alert
+-- the cards come from the engine (ns.Ideas.build), on the preview's item names, so they read as in game
+local CINCH, AXE, ROBE, BLADE = "Bandit Cinch of the Monkey", ITEMS[9109][1], ITEMS[9106][1], ITEMS[9104][1]
+local CHEST, HANDS, BROAD, BADGE = ITEMS[9101][1], ITEMS[9102][1], ITEMS[9105][1], ITEMS[9103][1]
+local function heldLot(name, buyT, posts) return { name = name, buyT = buyT, cost = 9000, sunk = 0, posts = posts } end
+local function soldFlip(name, profit, held) return { name = name, sellT = NOW - D, profit = profit, held = held, farmed = false } end
+local function about(t) t.market, t.src = t.market or {}, t.src or {}; return t end
+local ideaFlips, ideaHours = {}, { early = {}, mins = {} }
+for _ = 1, 8 do ideaFlips[#ideaFlips + 1] = soldFlip(CHEST, 41000, D / 2) end
+for _ = 1, 6 do ideaFlips[#ideaFlips + 1] = soldFlip(HANDS, 8000, 2 * D) end
+for _ = 1, 3 do ideaFlips[#ideaFlips + 1] = soldFlip(BROAD, 4200, 2 * D) end
+for h = 0, 23 do ideaHours.mins[h], ideaHours.early[h] = 60, h == 19 and 6 or 1 end
+local IDEAS = ns.Ideas.build({ now = NOW, today = math.floor(NOW / D), house = "F", cut = { F = 0.05, G = 0.15 }, k = QF.db.opt.k,
+  copperOK = false, flips = ideaFlips, hours = ideaHours, searches = {}, dismissed = {},
+  items = { { name = CINCH, n = 6, wins = 6, profit = 42000 }, { name = ROBE, n = 2, wins = 0, profit = -5000, medianROI = -0.1 } },
+  open = { heldLot(AXE, NOW - 9 * D, 3), heldLot(ROBE, NOW - D, 0), heldLot(BLADE, NOW - D, 0) },
+  owned = { { name = BADGE, status = "undercut", yours = 340000, low = 310000 } },
+  flooded = { { name = ROBE, n = 14, ratio = 2.6 } },
+  info = { [CINCH] = about({ market = { F = 100000 }, st = { str = 0.68, obs = 6 }, vendor = 1000, base = "Bandit Cinch" }),
+    [BADGE] = about({ st = { salesPerDay = 0.5 }, vendor = 5000 }), [AXE] = about({ vendor = 900, sold = { 21000, 20000, 22000 } }),
+    [BLADE] = about({ market = { F = 1400000, G = 1900000 }, src = { F = "E", G = "M" }, vendor = 40000, st = { trend = 0.12, listings = 2 } }),
+    [CHEST] = about({ slot = "Chest" }), [HANDS] = about({ slot = "Hands" }), [BROAD] = about({ slot = "Two-Hand" }) } })
+assert(#IDEAS == 8, "one card of each kind, got " .. #IDEAS)
+QF.ideas = function() return IDEAS end
+state("ideas", function()
+  if not press("Ideas") then return "no Ideas tab" end
+end)
+local function ideasList()
+  for _, o in ipairs(objects) do if rawget(o, "why") and visible(o) then return o.__parent end end
+end
+state("ideas_scrolled", function() -- the wheel down to the last card
+  local list = ideasList()
+  if not list then return "no Ideas cards shown" end
+  for _ = 1, 8 do list.__scripts.OnMouseWheel(list, -1) end
+end)
+state("ideas_caps", function() -- spent under its cap (gold), tied up over its cap (red)
+  local list = ideasList()
+  for _ = 1, 8 do list.__scripts.OnMouseWheel(list, 1) end
+  QF.db.opt.dailyCap, QF.db.opt.tiedCap = 300, 1000
+  QF.fire(QF.onLog, {})
+end)
+state("snipe_caps", function() -- an item cap under the target's buyout; gold tied up over its cap
+  QF.db.opt.itemCap = 4
+  st.current, st.i, st.status = SEARCHES[3], 3, "target"
+  st.target = { auctionID = 101, buyout = 42000, link = link(9101), name = ITEMS[9101][1], key = "9101", t = 5000,
+    deal = DEALS[1].deal, uncollected = false }
+  if not press("Snipe") then return "no Snipe tab" end
+  for _, fn in ipairs(QF.onTarget or {}) do fn() end
+end)
+state("sale_alert", function() -- a posted lot sells: the centre-screen alert and the chat line
+  QF.logEvent({ e = "post", name = ITEMS[9101][1], link = link(9101), key = "9101", amt = 98000, dep = 1397 })
+  fire("CHAT_MSG_SYSTEM", "A buyer has been found for your auction of " .. ITEMS[9101][1] .. ".")
 end)
 
 local f = assert(io.open(OUT .. "/lint.txt", "wb"))

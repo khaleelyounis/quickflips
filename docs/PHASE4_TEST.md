@@ -15,7 +15,7 @@
 | 5 | Market tab | Look at the 8 cards | Sell-through, Sales / day, Days to sell, Trend 7d / 14d, Listed now, Samples, Volatility, Your flips. A card with too little data shows "-" |
 | 6 | Market tab | Hover the bars and the hour cells | a bar shows its date and lowest price. An hour cell shows "HH:00 · N per hour · M min observed" |
 | 7 | Market tab | Type part of an item name you've traded and press **Enter** | the item loads. With several matches it says "1 of N matches" |
-| 8 | Ledger tab | **Right-click** a flip or a holding | the Market tab opens on that item |
+| 8 | Ledger tab | **Right-click** a flip or an Items row | the Market tab opens on that item (a Holding row opens the Sell tab instead, from phase 5) |
 | 9 | Market tab | Click **Scan deals**, then **Flooded markets** | each lists items from your last scan, with "From the scan at HH:MM". Clicking a row shows that item |
 | 10 | Market tab, at the AH | **Ctrl-click** a Scan deals row | it switches to Snipe with that listing loaded and the Buy button ready. Only buy if you want it |
 | 11 | away from the AH | `/qf ledger`, then click **Market** | the tab works floating. Ctrl-clicking a scan deal there does nothing (the tooltip says to open the AH) |

@@ -1191,8 +1191,8 @@ local function lineOf(d) -- d's row frame, scrolled into view (left-out rows: in
 end
 
 -- One P: a fresh AH open, then presses through to the press after the last page. Returns the press log for the report.
-local function replay(P, label, atLast)
-  local rows = replayRows()
+local function replay(P, label, atLast, rows)
+  rows = rows or replayRows()
   local pages = {}
   for i, r in ipairs(rows) do
     local p = math.floor((i - 1) / P) + 1
@@ -1583,6 +1583,146 @@ T("a rescan that updates two of Lofty's similar items still counts each once: 4 
   f = QF.fair("14928", 14928, QF.ctx(), 26969)
   eq(f.nm .. " " .. f.v, "4 69900", "after: each similar item once")
   restoreWorld()
+end)
+
+-- Real-scan replay (ledger 154): tests/fixtures/plate_scan.lua, stripped from a saved file after a full scan by
+-- tests/tools/make_plate_fixture.lua. The browse rows the server would return for the saved Plate search, rebuilt
+-- from that scan: plate items whose required level (db.items req, else the replicate level: mode req) is in the
+-- search's levels and whose quality it asks for; one row per ItemKey { itemID, item level, suffix id } at the lowest
+-- price its history keys hold on the newest day (a suffix key's bonus part is named by sfxBonus, the name's id is in
+-- sfxId; an item with no suffix key that day is one itemSuffix 0 row at its base key's price), quantity the keys'
+-- listings. Cheapest first, ties by itemID then suffix id. Item names are not in the fixture: "Plate <id>" stands in.
+-- The suffix keys keep the day's lowest price of any scan that day, so a variant sold since the last scan can still
+-- be a row: these rows need not equal a live browse.
+local SX = dofile(root .. "/tests/fixtures/plate_scan.lua")
+local SX_ID, SX_BONUS = {}, {}
+for id, name in pairs(SX.sfxId) do SX_ID[name] = id end
+for name, parts in pairs(SX.sfxBonus) do for p in pairs(parts) do SX_BONUS[p] = name end end
+local function scanRowsOf(s)
+  local quals, best, truth = {}, {}, {}
+  for _, q in ipairs(s.qualities) do quals[q] = true end
+  for hk, v in pairs(SX.h) do
+    local id, part = hk:match("^(%d+):?(.*)$")
+    local f, pts = Core.itemDecode(SX.items[tonumber(id)]), Core.decode(v)
+    local req, p = f.req or f.lvl, pts[#pts]
+    if req and req >= s.minLevel and req <= s.maxLevel and quals[f.q] and p.d == SX.today then
+      local name = SX_BONUS[part]
+      local sx = part == "" and 0 or assert(SX_ID[name], "a suffix with no id")
+      local k = { itemID = tonumber(id), itemLevel = f.ilvl or 0, itemSuffix = sx, battlePetSpeciesID = 0 }
+      local ks = Core.itemKeyString(k)
+      local r = best[ks] or { itemKey = k, minPrice = p.min, totalQuantity = 0, containsOwnerItem = false }
+      r.minPrice, r.totalQuantity, best[ks], truth[ks] = math.min(r.minPrice, p.min), r.totalQuantity + p.n, r, name
+    end
+  end
+  local rows = {}
+  for ks, r in pairs(best) do
+    local base = r.itemKey.itemSuffix == 0 and r.itemKey.itemID .. ":" .. r.itemKey.itemLevel
+    -- the base key is every variant's listings: a row only for an item with no variant listed that day
+    local variant = false
+    if base then for x in pairs(best) do if x ~= ks and x:find("^" .. r.itemKey.itemID .. ":") then variant = true end end end
+    if not variant then rows[#rows + 1] = r end
+  end
+  table.sort(rows, function(a, b)
+    if a.minPrice ~= b.minPrice then return a.minPrice < b.minPrice end
+    if a.itemKey.itemID ~= b.itemKey.itemID then return a.itemKey.itemID < b.itemKey.itemID end
+    return a.itemKey.itemSuffix < b.itemKey.itemSuffix
+  end)
+  return rows, truth
+end
+
+local scanSaved
+local function scanWorld(isCold)
+  local db = QF.db
+  scanSaved = { time = W.time, h = db.h.F, sold = db.sold.F, items = db.items, sfxId = db.sfxId, lvlCheck = db.lvlCheck,
+    log = db.log, searches = db.searches, class = {}, sub = {}, inv = {}, wi = {} }
+  local items = {}
+  for id, s in pairs(SX.items) do
+    local f = Core.itemDecode(s)
+    scanSaved.class[id], scanSaved.sub[id], scanSaved.inv[id], scanSaved.wi[id] = CLASS[id], SUB[id], INV[id], W.items[id]
+    CLASS[id], SUB[id], INV[id] = f.class, f.sub, f.inv
+    if isCold and cold(id) then
+      W.items[id], f.req, f.ilvl = nil, nil, nil -- uncached: no item info, no req or ilvl stored
+    else
+      W.items[id] = { name = "Plate " .. id, vendor = f.vendor, ilvl = f.ilvl or 0, req = f.req or 0 }
+    end
+    items[id] = Core.itemEncode(f)
+  end
+  W.loadedInfo = {}
+  W.keyInfoFn = function(k)
+    local s = SX.items[k.itemID]
+    if not s then return W.keyInfo[k.itemID] end
+    if isCold and cold(k.itemID) then return nil end
+    local sfx = SX.sfxId[k.itemSuffix]
+    return { itemName = "Plate " .. k.itemID .. (sfx and (" " .. sfx) or ""), quality = Core.itemDecode(s).q,
+      isCommodity = false, isEquipment = true }
+  end
+  W.time = SX.t
+  db.h.F, db.sold.F, db.items, db.log, db.searches, db.sfxId = SX.h, {}, items, {}, { SX.search, MAIL_LEGS }, SX.sfxId
+  db.lvlCheck = SX.lvlCheck
+  QF.loadItems()
+  QF.snipe.i, QF.snipe.prev.Plate, W.rowCost = 0, nil, 1
+  QF.snipe.replaced, QF.snipe.current = nil, nil -- press 1 sends the scan's own Plate search, not "again" an earlier one
+end
+local function scanRestore()
+  local db, s = QF.db, scanSaved
+  W.time, db.h.F, db.sold.F, db.items, db.sfxId, db.lvlCheck = s.time, s.h, s.sold, s.items, s.sfxId, s.lvlCheck
+  db.log, db.searches = s.log, s.searches
+  for id in pairs(SX.items) do CLASS[id], SUB[id], INV[id], W.items[id] = s.class[id], s.sub[id], s.inv[id], s.wi[id] end
+  W.keyInfoFn, W.rowCost, W.full, scanSaved = nil, nil, nil, nil
+  QF.loadItems()
+end
+
+T("Plate replay from the real scan, P = 500, warm and cold cache: >= 90% of the suffix-matching rows priced", function()
+  eq(SX.opt.cut.F, QF.db.opt.cut.F, "the scan's cut is the one the judge uses")
+  eq(table.concat(SX.opt.k, " "), table.concat(QF.db.opt.k, " "), "and its deposit rates")
+  for _, mode in ipairs({ "warm", "cold" }) do
+    scanWorld(mode == "cold")
+    eq(QF.lvlMode(), "req", "the scan's level check: the replicate level is the required level")
+    local rows, truth = scanRowsOf(SX.search)
+    local want = {}
+    for _, sfx in ipairs(SX.search.suffixes) do want[sfx] = true end
+    local res
+    local r = replay(500, "real scan " .. mode, function()
+      local st, m, p, p1 = QF.snipe, 0, 0, { rows = 0, match = 0, priced = 0, deals = 0, thin = 0 }
+      ok(st.current == SX.search, "Snipe judged the scan's own Plate search")
+      for _, x in ipairs(rows) do
+        local ks = Core.itemKeyString(x.itemKey)
+        if want[truth[ks]] then
+          local d = st.byKey[ks]
+          m = m + 1
+          if d.f and d.f.v then p = p + 1 end
+        end
+      end
+      for _, d in ipairs(st.all) do
+        if d.page == 1 then
+          p1.rows = p1.rows + 1
+          if not d.left then
+            p1.match = p1.match + 1
+            if d.f and d.f.v then p1.priced = p1.priced + 1 end
+            if d.v.star == "full" then p1.deals = p1.deals + 1 elseif d.v.star == "hollow" then p1.thin = p1.thin + 1 end
+          end
+        end
+      end
+      local top = {}
+      for _, d in ipairs(st.rows) do
+        if d.v.star == "full" and #top < 5 then
+          top[#top + 1] = ("%s %dc, fair %dc, %d%% of fair, +%dc"):format(d.name, d.row.min, d.f.v, d.v.pct, d.v.profit)
+        end
+      end
+      eq(st.n.match, m, mode .. ": every listed row is a suffix match (no suffix left loading)")
+      res = { match = m, priced = p, n = st.n, p1 = p1, top = top }
+    end, rows)
+    local n, p1 = res.n, res.p1
+    print(("real scan replay (%s, req mode): %d rows, %d page(s) of 500, %d presses; matched %d, priced %d, deals %d, thin %d")
+      :format(mode, r.N, r.pages, r.presses, n.match, n.priced, n.deals, n.thin))
+    print(("  page 1: %d rows, matched %d, priced %d, deals %d, thin %d (in game: 500, 67, 66, 4, 1)")
+      :format(p1.rows, p1.match, p1.priced, p1.deals, p1.thin))
+    for i, t in ipairs(res.top) do print(("  deal %d: %s"):format(i, t)) end
+    print(("  priced %d of %d suffix-matching rows (%.1f%%)"):format(res.priced, res.match, res.priced * 100 / res.match))
+    ok(res.match > 0 and res.priced >= 0.9 * res.match, mode .. ": at least 90% of the suffix-matching rows priced")
+    eq(#violations, 0, table.concat(violations, "; "))
+    scanRestore()
+  end
 end)
 
 T("ideas: QF.ideas builds Ideas.build's input from data already kept; reads only; the slot read once per name", function()

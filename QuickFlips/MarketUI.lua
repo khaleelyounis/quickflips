@@ -63,15 +63,15 @@ local function refresh()
   local it = mine and mine.item
   local trap, why = false
   if item then trap, why = Core.isTrap(it, st) end
-  noteTip.tip = trap and ("TRAP: " .. why) or nil
-  note:SetText((trap and (RED .. "TRAP|r  ") or "") .. (matches == 0 and (GREY .. "No item matches that name|r")
+  noteTip.tip = trap and ("Risky: " .. why) or nil
+  note:SetText((trap and (RED .. "Risky|r  ") or "") .. (matches == 0 and (GREY .. "No item matches that name|r")
     or (matches or 0) > 1 and (GREY .. "1 of " .. matches .. " matches|r") or ""))
   valueLabel:SetText("Fair value" .. (src and (" " .. GREY .. "(" .. src .. ")|r") or ""))
   valueText:SetText(v and ui.exact(v) or "-")
   local pts = Core.decode(hist)
   body:SetShown(#pts > 0)
   empty:SetShown(#pts == 0)
-  empty:SetText(item and "No scan data for this item yet" or "Right-click an item in Snipe or Ledger, or type a name")
+  empty:SetText(item and "No scan data for this item yet" or "Use Market > in Snipe or Ledger, or type a name")
   if #pts == 0 then return end
 
   local spd = st.salesPerDay

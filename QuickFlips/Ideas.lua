@@ -147,7 +147,7 @@ local function trend(input, out)
     local st, m = x and x.st, x and x.market[input.house]
     if st and st.trend and st.trend >= 0.1 and st.listings and st.listings <= 3 and m then
       out[#out + 1] = card("TREND", name, name .. " is up " .. pct(st.trend) .. " this week with thin supply",
-        "Only " .. st.listings .. " listed. Pricing at 1.1× market value (" .. money(math.floor(m * 1.1)) .. ") is worth a try.", st.trend)
+        "Only " .. st.listings .. " listed. Pricing at 1.1× fair value (" .. money(math.floor(m * 1.1)) .. ") is worth a try.", st.trend)
     end
   end
 end
@@ -163,7 +163,7 @@ local function trap(input, out)
     local yes, why = Core.isTrap(items[name], x and x.st)
     if yes then
       out[#out + 1] = card("TRAP", name, "Avoid " .. name,
-        why:sub(1, 1):upper() .. why:sub(2) .. ". It shows a TRAP badge in Snipe and tooltips.", 0)
+        why:sub(1, 1):upper() .. why:sub(2) .. ". It shows a Risky badge in Snipe and tooltips.", 0)
     end
   end
   for _, l in ipairs(input.open) do check(l.name) end

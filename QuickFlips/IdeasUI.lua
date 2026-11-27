@@ -12,6 +12,7 @@ local TAGS = { -- kind -> tag background, border and text colour, as the mockup
   ["TREND"] = { "1e1030", "5a3a80", "d9a8ff" }, ["TRAP"] = { "2a0806", "7a2018", "ff6050" },
   ["FOCUS"] = { "1e1b18", "4d4842", "ffffff" }, ["GOBLIN AH"] = { "0f2207", "2d5a1a", "9cff7a" },
 }
+local SHOWN = { TRAP = "RISKY" } -- a tag's text where it differs from the card kind
 local POOL, GAP, WHY_MAX, BAR_W = 6, 6, 40, 258 -- 6 of the shortest cards fill the list; the reason shows 3 lines
 local BARS = { { "dailyCap", "Spent today", { 1, 0.82, 0 } }, { "tiedCap", "Gold tied up", { 0.24, 0.5, 0.9 } } }
 local AH_ONLY = "Open the auction house"
@@ -19,13 +20,13 @@ local AH_ONLY = "Open the auction house"
 local page, count, list, empty
 local bars, cards, all, offset, shownTo, room = {}, {}, {}, 0, 0, 0
 
-local function rgb(hex) return tonumber(hex:sub(1, 2), 16) / 255, tonumber(hex:sub(3, 4), 16) / 255, tonumber(hex:sub(5, 6), 16) / 255 end
+local rgb = ui.rgb
 
 -- One card's text, colours and action; returns its height.
 local function fill(c, item)
   local t = TAGS[item.kind]
   c.item = item
-  c.tag:SetText("|cff" .. t[3] .. item.kind .. "|r")
+  c.tag:SetText("|cff" .. t[3] .. (SHOWN[item.kind] or item.kind) .. "|r")
   c.edge:SetColorTexture(rgb(t[2]))
   c.bg:SetColorTexture(rgb(t[1]))
   c.title:SetText(item.title)

@@ -72,7 +72,7 @@ end
 
 function L.summary(flips, now, days)
   local r = { n = 0, profit = 0, wins = 0 }
-  local rois, holds = {}, {}
+  local rois, holds, profits = {}, {}, {}
   for _, f in ipairs(flips) do
     if not f.farmed and (not days or f.sellT > now - days * 86400) then
       r.n = r.n + 1
@@ -80,11 +80,13 @@ function L.summary(flips, now, days)
       if f.profit > 0 then r.wins = r.wins + 1 end
       if f.roi then rois[#rois + 1] = f.roi end
       holds[#holds + 1] = f.held
+      profits[#profits + 1] = f.profit
     end
   end
   r.winRate = r.n > 0 and r.wins / r.n or nil
   r.medianROI = median(rois)
   r.medianHold = median(holds)
+  r.medianProfit = median(profits) -- the Ledger's "Typical flip"
   return r
 end
 
@@ -199,25 +201,51 @@ function L.postDuration(left, minS, maxS, elapsed)
   end
 end
 
-function L.byItem(flips)
+-- Days a flip was held for profit per day: a part day counts whole, a same-day sale as 1.
+function L.daysHeld(s) return math.max(1, math.ceil(s / 86400)) end
+
+-- Totals per item. baseOf(name) (the Ledger's Totals by item): one row per base item, all suffixes together, with
+-- days (the flips' L.daysHeld summed) and sfx = its per-suffix { name, sfx, n, profit }, most profit first.
+function L.byItem(flips, baseOf)
   local rows, byName, rois, holds = {}, {}, {}, {}
   for _, f in ipairs(flips) do
     if not f.farmed then
-      local r = byName[f.name]
+      local key = baseOf and baseOf(f.name) or f.name
+      local r = byName[key]
       if not r then
-        r = { name = f.name, n = 0, profit = 0, wins = 0 }
-        byName[f.name], rois[f.name], holds[f.name] = r, {}, {}
+        r = { name = key, n = 0, profit = 0, wins = 0 }
+        if baseOf then r.days, r.sfx, r.parts = 0, {}, {} end
+        byName[key], rois[key], holds[key] = r, {}, {}
         rows[#rows + 1] = r
+      end
+      if baseOf then
+        r.days = r.days + L.daysHeld(f.held)
+        local part = r.parts[f.name]
+        if not part then
+          local sfx = f.name ~= key and f.name:sub(1, #key + 1) == key .. " " and f.name:sub(#key + 2) or nil
+          part = { name = f.name, sfx = sfx, n = 0, profit = 0 }
+          r.parts[f.name], r.sfx[#r.sfx + 1] = part, part
+        end
+        part.n, part.profit = part.n + 1, part.profit + f.profit
       end
       r.n = r.n + 1
       r.profit = r.profit + f.profit
       if f.profit > 0 then r.wins = r.wins + 1 end
-      local ro, h = rois[f.name], holds[f.name]
+      local ro, h = rois[key], holds[key]
       ro[#ro + 1], h[#h + 1] = f.roi, f.held -- nil appends nothing
       if not r.lastSell or f.sellT > r.lastSell then r.lastSell = f.sellT end
     end
   end
-  for _, r in ipairs(rows) do r.medianROI, r.medianHold = median(rois[r.name]), median(holds[r.name]) end
+  for _, r in ipairs(rows) do
+    r.medianROI, r.medianHold = median(rois[r.name]), median(holds[r.name])
+    if r.sfx then
+      r.parts = nil
+      table.sort(r.sfx, function(a, b)
+        if a.profit ~= b.profit then return a.profit > b.profit end
+        return a.name < b.name
+      end)
+    end
+  end
   table.sort(rows, function(a, b)
     if a.profit ~= b.profit then return a.profit > b.profit end
     return a.name < b.name

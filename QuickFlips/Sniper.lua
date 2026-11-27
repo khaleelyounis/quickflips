@@ -14,7 +14,10 @@ local function counts()
   for _, r in ipairs(LEFT) do n.left[r] = 0 end
   return n
 end
-QF.snipe = { i = 0, prev = {}, page = 0, all = {}, byKey = {}, byID = {}, rows = {}, left = {}, n = counts() }
+-- lastDeals: search name -> its deals at its last run this session (the chips' pills); filter: "match" (every
+-- listed row) or "deals" (the ★ and ☆ rows), the funnel's two filters
+QF.snipe = { i = 0, prev = {}, page = 0, all = {}, byKey = {}, byID = {}, rows = {}, left = {}, n = counts(), lastDeals = {},
+  filter = "match" }
 QF.onDeals, QF.onTarget = {}, {}
 
 local function fire(list)
@@ -176,21 +179,23 @@ end
 -- The new deals already printed this session: ItemKey string and price.
 local told = {}
 
--- "New deal: [name] for X (39% of fair value, about +Y). Press <key> at the auction house.", once per deal per session.
+-- "New deal: [name] 2g 69s 69c (39% of fair value, about +3g 69s). Press <key> at the auction house.", once per deal
+-- per session; a vendor flip without a fair value reads "(vendor flip, about +16s)".
 local function tell(d)
   local id = d.row.key .. "@" .. d.row.min
   if told[id] then return end
   told[id] = true
   local q, ui, key = ITEM_QUALITY_COLORS[d.quality], QF.ui, GetBindingKey("QUICKFLIPS_NEXT")
-  print("|cffffd100QuickFlips|r New deal: " .. (q and q.hex or "|cffffffff") .. "[" .. d.name .. "]|r for " .. ui.money(d.row.min)
-    .. " (" .. (d.v.pct and (d.v.pct .. "% of fair value, ") or "") .. "about " .. ui.signed(d.v.sort) .. "). Press "
-    .. (key or "Next search") .. " at the auction house.")
+  print("|cffffd100QuickFlips|r New deal: " .. (q and q.hex or "|cffffffff") .. "[" .. d.name .. "]|r " .. QF.money(d.row.min, "exact")
+    .. " (" .. (d.v.pct and (d.v.pct .. "% of fair value, ") or "vendor flip, ") .. "about " .. ui.signed(d.v.sort) .. "). Press "
+    .. (key or "Next") .. " at the auction house.")
 end
 
 -- The queue is empty: counts, status, then this batch's NEW deals (chat, sound), then the refresh.
 local function finish()
   local st, s = QF.snipe, QF.snipe.current
   recount()
+  if s then st.lastDeals[s.name] = st.n.deals end
   if st.status == "query" or st.status == "more" or st.status == "again" or st.status == "wait" then st.status = "done" end
   local run = st.run
   if s and run and #pend > 0 then
@@ -204,7 +209,7 @@ local function finish()
     end
     if news > 0 and s.sound and QF.db.opt.sound then
       PlaySound(SOUNDKIT.RAID_WARNING)
-      print("|cffffd100QuickFlips|r " .. news .. " new deal(s) in " .. s.name)
+      print("|cffffd100QuickFlips|r " .. news .. " new deal" .. (news == 1 and "" or "s") .. " in " .. s.name)
     end
   end
   pend = {}
@@ -214,7 +219,7 @@ end
 local function step()
   local j, t0 = job, debugprofilestop()
   if not j.c then
-    j.c = QF.ctx() -- once per batch, not per row
+    j.c = QF.ctx(QF.snipe.current and QF.snipe.current.sim) -- once per batch, not per row; the search's similar window
     QF.snipe.noScan = j.c.noScan
   end
   while j.i <= #j.q do
@@ -357,7 +362,24 @@ local function send(s)
   st.current, st.waiting, st.sentAt, st.replaced, st.owned, st.full = s, "browse", GetTime(), nil, false, nil
   -- a new search starts empty: no pages, rows or counts of the last one while (or if never) its page 1 arrives
   st.page, st.showLeft, st.all, st.byKey, st.byID, st.rows, st.left, st.n = 0, false, {}, {}, {}, {}, {}, counts()
-  if QF.ui and QF.ui.select then QF.ui.select(s) end -- the search list selects it
+  st.filter = "match"
+  if QF.ui and QF.ui.select then QF.ui.select(s) end -- its chip becomes the current one
+end
+
+-- A search chip click, a "More (N)" row and Save and search: one SendBrowseQuery for s, nothing when the AH is
+-- closed or busy. A search in the rotation moves the rotation to it, so the next press continues after it.
+function QF.runSearch(s)
+  local st = QF.snipe
+  if not QF.ahOpen then
+    st.status = "closed"
+  elseif not C_AuctionHouse.IsThrottledMessageSystemReady() then
+    st.status = "busy"
+  else
+    send(s)
+    for i, x in ipairs(rotating()) do if x == s then st.i = i end end
+    st.status = "query"
+  end
+  fire(QF.onDeals)
 end
 
 -- Key binding and Next button: one request per press (Core.nextAction), nothing queued.
@@ -433,7 +455,7 @@ local function onItem(itemKey)
     -- (Market's Ctrl-click entry is a scan deal: starred, with no fair value yet)
     local armed = unit <= o.row.min
     if not armed and (not o.v or o.v.star) then
-      local c = QF.ctx()
+      local c = QF.ctx(o.search.sim)
       local f = o.f or QF.fair(tostring(id), id, c, unit)
       armed = QF.verdict(unit, f, QF.ruleOf(o.search), c, (select(11, C_Item.GetItemInfo(id)))).star ~= nil
     end

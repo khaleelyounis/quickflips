@@ -53,20 +53,28 @@ function M.RegisterEvent(f, e) f.__events[e] = true end
 function M.UnregisterEvent(f, e) f.__events[e] = nil end
 function M.RegisterForClicks(f, ...) f.__clicks = { ... } end
 function M.SetFocus(f) S.focus = f end
+function M.ClearFocus(f) -- as in game: losing focus fires OnEditFocusLost
+  if S.focus == f then S.focus = nil; if f.__scripts.OnEditFocusLost then f.__scripts.OnEditFocusLost(f) end end
+end
 function M.SetPoint(f, ...) f.__points = f.__points or {}; f.__points[#f.__points + 1] = { ... } end
 function M.ClearAllPoints(f) f.__points = {} end
 function M.LockHighlight(f) f.__locked = true end
 function M.SetFrameStrata(f, s) f.__strata = s end
 function M.UnlockHighlight(f) f.__locked = false end
 function M.SetTexture(f, t) f.__tex = t end
+function M.SetAtlas(f, a) f.__atlas = a end
 function M.SetFontObject(f, font) f.__font = font end
 function M.SetVertexColor(f, ...) f.__vc = { ... } end
 function M.IsOwned(f, owner) return S.tipOwner == owner end
 function M.SetWidth(f, w) f.__w = w end
+function M.SetSize(f, w, h) f.__w, f.__h = w, h or w end
+function M.SetHeight(f, h) f.__h = h end
+function M.SetTextColor(f, r, g, b) f.__tc = { r, g, b } end
+function M.SetAlpha(f, a) f.__alpha = a end
 function M.GetStringHeight(f) return f.__text and f.__text ~= "" and 24 or 0 end -- two lines of a small font
 
 local Obj, newObj = {}
-function M.GetFontString(f) f.__fs = f.__fs or newObj("FontString", nil, f); return f.__fs end
+function M.GetFontString(f) f.__fs = f.__fs or newObj("FontString", nil, f); if f.__type ~= "FontString" and rawget(f, "__text") then f.__fs.__text = f.__text end return f.__fs end
 function newObj(otype, name, parent, tpl, label)
   local o = setmetatable({ __type = otype, __name = name, __parent = parent, __template = tpl, __label = label or otype,
     __scripts = {}, __events = {}, __shown = true, __enabled = true }, Obj)
@@ -135,7 +143,7 @@ local API = {
     end,
     GetItemQualityByID = function() return 2 end,
     GetItemIconByID = function(id) return 1000 + id end,
-    GetItemSubClassInfo = function(class, sub) return class == 4 and ({ [0] = "Miscellaneous", [1] = "", [6] = "Shields" })[sub] end,
+    GetItemSubClassInfo = function(class, sub) return class == 4 and ({ [0] = "Miscellaneous", [1] = "", [4] = "Plate", [6] = "Shields" })[sub] end,
     GetItemInfoInstant = function(id) local it = S.items[id]; if it then return id, "", "", "", 0, it.class or 4, 0 end end,
     GetItemInventoryTypeByID = function(id) return S.items[id] and S.items[id].inv end,
     GetItemInventorySlotInfo = function(inv) return ({ [1] = "Head", [6] = "Waist", [7] = "Legs", [16] = "Back" })[inv] end,
@@ -156,7 +164,14 @@ for nsName, t in pairs(API) do
   for k, fn in pairs(t) do G[nsName][k] = rec(nsName .. "." .. k, fn) end
 end
 local GLOBAL_FN = {
-  CreateFrame = function(otype, name, parent, tpl) return newObj(otype, name, parent, tpl) end,
+  CreateFrame = function(otype, name, parent, tpl)
+    local o = newObj(otype, name, parent, tpl)
+    if tpl == "BasicFrameTemplateWithInset" then -- the template's parts the addon uses
+      o.TitleText, o.CloseButton = newObj("FontString", nil, o, nil, "TitleText"), newObj("Button", nil, o, nil, "CloseButton")
+    end
+    return o
+  end,
+  date = function(fmt, t) return os.date("!" .. fmt, t) end,
   GetTime = function() return S.time end,
   debugprofilestop = function() S.ms = S.ms + S.tick; return S.ms end, -- tick 0: never yields
   GetMoney = function() return S.money end,
@@ -197,10 +212,35 @@ local MARKET = {}
 local ahCallbacks = {}
 local db = { v = 1, lastScan = 0, house = "auto",
   opt = { cut = { F = 0.05, G = 0.15 }, k = { 0.05, 0.20, 0.60 }, goblinDepositMult = 5, keepDays = 30,
-    defaultMaxPct = 0.6, defaultMinProfit = 10000, sound = true, dailyCap = 0, itemCap = 0, tiedCap = 0, dealChat = 1 },
+    defaultMaxPct = 0.6, defaultMinProfit = 10000, sound = true, dailyCap = 0, itemCap = 0, tiedCap = 0, dealChat = 1,
+    alert = 1, loginSummary = 1, size = 1, dock = true, sim = 3, sellDur = 2 },
   h = { F = {}, G = {} }, sold = { F = {}, G = {} }, keymap = {}, log = {}, searches = {}, sfxId = {} }
 local QF = { db = db, ahOpen = false }
 ns.QF = QF
+-- geometry: the screen (UIParent units) and the panel's own edges, in UIParent units (S.top, S.right, S.left);
+-- the panel reads them in its own scaled units, as GetTop does in game
+S.uiW, S.uiH = 2133, 1200
+function M.SetScale(f, s) f.__scale = s end
+function M.GetScale(f) return f.__scale or 1 end
+function M.GetWidth(f) if f == G.UIParent then return S.uiW end return f.__w end
+function M.GetHeight(f) if f == G.UIParent then return S.uiH end return f.__h end
+local function edgeOf(k) return function(f) if f == QF.panel and S[k] then return S[k] / (f.__scale or 1) end end end
+M.GetLeft = edgeOf("left")
+local topOf = edgeOf("top")
+function M.GetTop(f) -- as in game: a clamped panel is lifted until its bottom and the tab bar (34 below) are on screen
+  local t = topOf(f)
+  if t and f == QF.panel and f.__clamped then t = math.max(t, 620 + 34) end
+  return t
+end
+function M.SetClampedToScreen(f, v) f.__clamped = v end
+local rightOf = edgeOf("right")
+function M.GetRight(f) -- as in game: a clamped panel is pulled back on screen, so its right edge never passes the screen's
+  local r = rightOf(f)
+  if r and f.__clamped then r = math.min(r, S.uiW / (f.__scale or 1)) end
+  return r
+end
+function M.GetStringWidth(f) return #(tostring(f.__text or "")) * 6 end
+function M.HasFocus(f) return S.focus == f end
 local function hooks() return setmetatable({}, { __call = function(t, fn) t[#t + 1] = fn end }) end
 QF.onScanDone, QF.onLog = hooks(), hooks()
 local function plural(n, word) return n .. " " .. word .. (n == 1 and "" or "s") end
@@ -209,7 +249,7 @@ local STUBS = {
   keyFromLink = function(link) return Core.keyFromLink(link) end,
   house = function() return "F" end,
   cut = function() return 0.05 end,
-  scanState = function() return { running = false, nextIn = 0 } end,
+  scanState = function() return S.scan or { running = false, nextIn = 0 } end,
   startScan = function() end,
   fair = function(hk, id, c, price, fx)
     local m = MARKET[hk]
@@ -225,7 +265,7 @@ local STUBS = {
   verdict = function(price, f, rule, c, vendor)
     return Core.verdict(price, f, rule, { cut = 0.05, deposit = 100, str = f.st.str, vendor = vendor })
   end,
-  ruleOf = function(s) return { maxPct = s.maxPct or 0, minProfit = s.minProfit or 0, minEv = "Some", vendor = s.vendor } end,
+  ruleOf = function(s) return { maxPct = s.maxPct or 0, minProfit = s.minProfit or 0, minEv = s.minEv or "Some", vendor = s.vendor } end,
   factsFor = function(id, k, q)
     local it = S.items[id] or {}
     return { class = it.class or 4, sub = it.sub, inv = it.inv, q = q or it.q or 2, req = it.req,
@@ -247,6 +287,9 @@ local STUBS = {
   suffixes = function() return S.sfx or {} end, -- Data.lua's A-Z union of seen and saved suffixes
   ledger = function() return { byName = S.byName or {}, hold = { tiedUp = S.tiedUp or 0 } } end, -- Mail.lua's cached build
   spentToday = function() return S.spent or 0 end, -- Data.lua's sum of today's buys
+  money = function(c, mode) return Core.moneyText(c, mode) end, -- Data.lua's, in colour-blind letters
+  now = function() return S.now or 1764000000 end,
+  fairChanged = function() end,
 }
 for k, fn in pairs(STUBS) do QF[k] = rec("QF." .. k, fn) end
 
@@ -371,6 +414,7 @@ T("every row is listed with a value or a reason: ★ by profit, ☆, % of fair, 
   eq(st.left[1].left, "own")
   local n = st.n
   eq(n.found .. "|" .. n.match .. "|" .. n.priced .. "|" .. n.deals .. "|" .. n.thin .. "|" .. n.left.own, "7|6|4|3|1|1", "the funnel counts")
+  eq(st.lastDeals.D, 3, "the search's deals kept for its chip pill")
   for _, d in ipairs(st.all) do eq(d.isNew, true, "first look: new") end
   eq(by[100].name, "Pants of the Monkey", "name from item key info"); eq(by[103].name, "Junk", "else the item's own")
   eq(count("PlaySound"), sounds + 1, "sound on new ★ deals"); eq(lastCall("PlaySound").args[1], 8959, "raid warning")
@@ -618,9 +662,13 @@ T("Buy button: OnClick makes exactly one call, PlaceBid; PostClick does the book
   eq(buy.__type, "Button", "type")
   eq(buy.__clicks and #buy.__clicks, 1, "one click type")
   eq(buy.__clicks[1], "LeftButtonUp", "LeftButtonUp")
-  for k in pairs(buy.__scripts) do -- nothing else may run in the same click, before or after OnClick
-    assert(k == "OnClick" or k == "PostClick", "Buy has a " .. k .. " script")
+  for k in pairs(buy.__scripts) do -- nothing else may run in the same click, before or after OnClick (its tooltip only on hover)
+    assert(k == "OnClick" or k == "PostClick" or k == "OnEnter" or k == "OnLeave", "Buy has a " .. k .. " script")
   end
+  local tipText
+  buy.__scripts.OnEnter(buy)
+  tipText = lastCall("GameTooltip:SetText").args[1]
+  eq(tipText, "Buys this one auction. AH action: 1 purchase.", "Buy's tooltip says what it sends")
   local sets = 0
   for _, c in ipairs(calls) do
     assert(not (c.self == buy and c.name:find(":HookScript$")), "Buy script hooked")
@@ -631,7 +679,8 @@ T("Buy button: OnClick makes exactly one call, PlaceBid; PostClick does the book
   local refresh = QF.onTarget[1]
   refresh()
   eq(buy.__enabled, true, "enabled for a fresh, affordable target with the AH open")
-  eq(buy.__text, "Buy Pants of the Monkey for 21000c", "text")
+  eq(buy.__text, "Buy · 2g 10s 00c", "text: exact money")
+  eq(buy.__locked, true, "armed: the highlight locked")
   S.money = 20999; refresh()
   eq(buy.__enabled, false, "disabled without enough money")
   S.money = 10 ^ 9; S.time = S.time + 121; refresh()
@@ -669,18 +718,18 @@ T("Buy button: OnClick makes exactly one call, PlaceBid; PostClick does the book
   eq(#S.printed, printed, "someone else's purchase is ignored")
   eq(buy.__text, "Buying...", "still pending")
   fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 4)
-  assert(S.printed[#S.printed]:find("Bought " .. LINK .. " for 21000c", 1, true), "bought message")
+  assert(S.printed[#S.printed]:find("Bought " .. LINK .. " for 2g 10s 00c", 1, true), "bought message")
   eq(QF.snipe.byKey["100:0:0:0"], nil, "the bought row leaves the lists"); eq(#QF.snipe.rows, 0); eq(QF.snipe.n.found, 0, "and the counts")
-  eq(buy.__text, "Buy", "no longer pending")
+  eq(buy.__text, "Click a deal to check it, then Buy", "no longer pending")
 
   -- 100g and up: Buy and the Bought line still show every copper
   QF.snipe.target = { auctionID = 8, buyout = 1502530, name = "W", key = "1:0:0:0", t = S.time }
   refresh()
-  eq(buy.__text, "Buy W for 1502530c", "exact Buy label")
+  eq(buy.__text, "Buy · 150g 25s 30c", "exact Buy label")
   click(buy)
   buy.__scripts.PostClick(buy, "LeftButton", false)
   fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 8)
-  assert(S.printed[#S.printed]:find("Bought W for 1502530c", 1, true), "exact bought message")
+  assert(S.printed[#S.printed]:find("Bought W for 150g 25s 30c", 1, true), "exact bought message")
 
   -- the 10 s timeout also releases the button
   QF.snipe.target = { auctionID = 6, buyout = 500, name = "X", key = "1:0:0:0", t = S.time }
@@ -688,7 +737,7 @@ T("Buy button: OnClick makes exactly one call, PlaceBid; PostClick does the book
   buy.__scripts.PostClick(buy, "LeftButton", false)
   eq(buy.__text, "Buying...", "pending again")
   S.timers[#S.timers].fn()
-  eq(buy.__text, "Buy", "timer cleared pending")
+  eq(buy.__text, "Click a deal to check it, then Buy", "timer cleared pending")
   eq(count("C_AuctionHouse.PlaceBid"), 3, "PlaceBid only ever ran from the three clicks")
 end)
 
@@ -707,10 +756,14 @@ T("no target when the cheapest listing left is no longer a deal", function()
   QF.snipe.target = nil
   -- a ☆ row whose cheapest listing went up but is still a ☆ deal at that price arms Buy too
   MARKET["108"] = { v = 100000, ev = "Thin", wm = 4 }
-  QF.openDeal({ row = { itemKey = key(108), min = 20000 }, search = search { name = "G" }, v = { star = "hollow" } })
+  QF.openDeal({ row = { itemKey = key(108), min = 20000 }, search = search { name = "G", sim = 7 }, v = { star = "hollow" } })
   S.search = { { auctionID = 9, buyoutAmount = 25000, quantity = 1, itemLink = LINK, containsOwnerItem = false, containsAccountItem = false } }
+  local n = #calls
   fire("ITEM_SEARCH_RESULTS_UPDATED", key(108))
   eq(QF.snipe.target and QF.snipe.target.auctionID, 9, "still ☆ at 25000: armed"); eq(QF.snipe.status, "target")
+  local sims = {}
+  for i = n + 1, #calls do if calls[i].name == "QF.ctx" then sims[#sims + 1] = tostring(calls[i].args[1]) end end
+  eq(sims[1], "7", "judged again with the search's own similar window")
   QF.snipe.target, MARKET["108"] = nil, nil
   -- a row that was not starred (its name still loading) is armed only at its listed price
   MARKET["109"] = 100000
@@ -754,23 +807,25 @@ T("bankroll caps: Buy disabled as Over daily cap (Y) / Over item cap (Y) in the 
   QF.snipe.target = { auctionID = 9, buyout = 6000, name = "Capped", key = "1:0:0:0", t = S.time }
   o.dailyCap, S.spent = 1, 4000 -- 1g: 4000 + 6000 is exactly the cap
   refresh()
-  eq(buy.__enabled, true, "at the daily cap: allowed"); eq(buy.__text, "Buy Capped for 6000c")
+  eq(buy.__enabled, true, "at the daily cap: allowed"); eq(buy.__text, "Buy · 60s 00c")
   S.spent = 4001; refresh()
-  eq(buy.__enabled, false, "over the daily cap"); eq(buy.__text, "Over daily cap (10000c)")
+  eq(buy.__enabled, false, "over the daily cap"); eq(buy.__text, "Over your daily cap (1g)")
   o.itemCap = 0.5; refresh()
-  eq(buy.__text, "Over daily cap (10000c)", "the daily cap first")
+  eq(buy.__text, "Over your daily cap (1g)", "the daily cap first")
   o.dailyCap = 0; refresh()
-  eq(buy.__enabled, false, "over the item cap"); eq(buy.__text, "Over item cap (5000c)")
+  eq(buy.__enabled, false, "over the item cap"); eq(buy.__text, "Over your item cap (50s 00c)")
   o.itemCap = 0.5999; refresh()
-  eq(buy.__enabled, false, "1c over the item cap"); eq(buy.__text, "Over item cap (5999c)")
+  eq(buy.__enabled, false, "1c over the item cap"); eq(buy.__text, "Over your item cap (59s 99c)")
   o.itemCap = 0.6; refresh()
-  eq(buy.__enabled, true, "at the item cap: allowed"); eq(buy.__text, "Buy Capped for 6000c")
+  eq(buy.__enabled, true, "at the item cap: allowed"); eq(buy.__text, "Buy · 60s 00c")
+  QF.snipe.target.buyout = 30000; o.itemCap = 2; refresh()
+  eq(buy.__text, "Over your item cap (2g)", "a whole-gold cap in whole gold"); QF.snipe.target.buyout = 6000; o.itemCap = 0.6
   o.itemCap, S.spent = 0, 10 ^ 9; refresh()
   eq(buy.__enabled, true, "0 = off, whatever was spent")
   o.dailyCap = 1; S.tickers[#S.tickers].fn() -- the 1 s ticker gates too
-  eq(buy.__enabled, false, "gated by the ticker"); eq(buy.__text, "Over daily cap (10000c)")
+  eq(buy.__enabled, false, "gated by the ticker"); eq(buy.__text, "Over your daily cap (1g)")
   QF.snipe.target.t = S.time - 121; refresh() -- a stale target reads plain Buy, over the cap or not
-  eq(buy.__enabled, false, "stale"); eq(buy.__text, "Buy", "no cap label on a stale target")
+  eq(buy.__enabled, false, "stale"); eq(buy.__text, "Click a deal to check it, then Buy", "no cap label on a stale target")
   QF.snipe.target.t = S.time
   local before = #calls
   click(buy) -- a disabled button gets no click in game; even so the OnClick is the same one call
@@ -785,24 +840,26 @@ T("bankroll caps: Buy disabled as Over daily cap (Y) / Over item cap (Y) in the 
   refresh()
 end)
 
-T("tied-up warning: red first in the Snipe status line when the ledger's tiedUp is over tiedCap; a warning only", function()
+T("unsold stock over its cap: an amber status line with its tooltip instead of the status; a warning only", function()
   local st, refresh, o = QF.snipe, QF.onDeals[1], db.opt
   db.searches = { search { name = "A" } }
   st.current, st.i, st.status, st.page, st.full, st.at = db.searches[1], 1, "done", 1, true, S.time
-  local status = find(function(f) local p = f.__points and f.__points[1]; return f.__type == "FontString" and p and p[1] == "BOTTOMLEFT" and p[3] == 58 end)
+  local status = QF.ui.pages.snipe.body.status
   o.tiedCap, S.tiedUp = 2, 20000 -- exactly 2g: no warning
   refresh()
-  eq(status.__text, "A · all listings loaded · 0 s ago", "at the cap")
+  eq(status.__text, "A · all pages loaded · 0 s ago", "at the cap")
   S.tiedUp = 20001; refresh()
-  eq(status.__text, "|cffff4a3agold tied up over cap|r|cff808080 · |rA · all listings loaded · 0 s ago", "over it: first")
+  eq(status.__text, "|cffe8b45aUnsold stock over your cap|r", "over it: the warning instead")
+  local holder = find(function(f) return rawget(f, "tipText") == "Your unsold stock is 2g 00s, over your 2g 00s cap (Options). A warning only: Buy still works." end)
+  assert(holder, "its tooltip names the stock and the cap")
   st.current, st.page = nil, 0; refresh()
-  eq(status.__text, "|cffff4a3agold tied up over cap|r|cff808080 · |rNo search yet", "no search yet")
+  eq(status.__text, "|cffe8b45aUnsold stock over your cap|r", "no search yet")
   st.current = db.searches[1]
   local before = count("C_AuctionHouse.SendBrowseQuery")
   G.QuickFlips_Next()
   eq(count("C_AuctionHouse.SendBrowseQuery"), before + 1, "Next still searches")
   o.tiedCap = 0; refresh()
-  assert(not status.__text:find("tied up"), "0 = off")
+  assert(not status.__text:find("over your cap"), "0 = off")
   S.tiedUp, st.current = 0, nil
 end)
 
@@ -838,8 +895,10 @@ T("new-deal line: once per deal (key and price) per session, not on a search's f
   eq(d.isNew, true, "a new deal")
   local lines = news(p)
   eq(#lines, 1, "one line")
-  eq(lines[1], "|cffffd100QuickFlips|r New deal: |cff0070dd[Told Blade]|r for 30000c (30% of fair value, about |cff1eff00+"
-    .. d.v.sort .. "c|r). Press F5 at the auction house.")
+  local said = table.concat(S.printed, "\n", p + 1)
+  assert(said:find("|cffffd100QuickFlips|r 1 new deal in P", 1, true), "one new deal, in the singular: " .. said)
+  eq(lines[1], "|cffffd100QuickFlips|r New deal: |cff0070dd[Told Blade]|r 3g 00s 00c (30% of fair value, about |cff5fe08f"
+    .. Core.moneyText(d.v.sort, "signed") .. "|r). Press F5 at the auction house.")
   p = #S.printed
   G.QuickFlips_Next(); browse() -- Q: the same listing is new to this search
   eq(dealOf(700).isNew, true, "new in Q")
@@ -850,7 +909,7 @@ T("new-deal line: once per deal (key and price) per session, not on a search's f
   G.QuickFlips_Next(); browse() -- Q: relisted cheaper, a new deal
   lines = news(p)
   eq(#lines, 1, "a cheaper relisting is told")
-  assert(lines[1]:find("[Told Blade]|r for 25000c", 1, true), lines[1])
+  assert(lines[1]:find("[Told Blade]|r 2g 50s 00c", 1, true), lines[1])
   p = #S.printed
   db.opt.dealChat = 0
   S.browse = { browseRow(703, 30000), browseRow(700, 25000), browseRow(701, 40000) }
@@ -862,7 +921,7 @@ T("new-deal line: once per deal (key and price) per session, not on a search's f
   G.QuickFlips_Next(); browse() -- Q
   lines = news(p)
   eq(#lines, 1, "a third deal")
-  eq(lines[1]:match("Press (.*)$"), "Next search at the auction house.", "no key bound")
+  eq(lines[1]:match("Press (.*)$"), "Next at the auction house.", "no key bound")
   assert(lines[1]:find("|cffa335ee[Keyless Cap]|r", 1, true), "in its quality colour")
   p = #S.printed
   S.browse = { browseRow(701, 40000), browseRow(704, 30000) }
@@ -872,7 +931,7 @@ T("new-deal line: once per deal (key and price) per session, not on a search's f
   eq(gem.flipProfit, 170000); eq(gem.profit < gem.flipProfit, true, "vendoring beats reselling")
   lines = news(p)
   eq(#lines, 1, "only NEW deals are told")
-  assert(lines[1]:find("[Vendor Gem]|r for 30000c (30% of fair value, about |cff1eff00+170000c|r)", 1, true), lines[1])
+  assert(lines[1]:find("[Vendor Gem]|r 3g 00s 00c (30% of fair value, about |cff5fe08f+17g 00s|r)", 1, true), lines[1])
   -- a new ☆ is listed but neither told nor sounded; the sound needs the search's and the option's switches
   MARKET["705"], MARKET["706"], MARKET["707"] = { v = 100000, ev = "Thin", wm = 4 }, 100000, 100000
   S.keyInfo[705], S.keyInfo[706], S.keyInfo[707] = { itemName = "Thin Hood", quality = 2 }, { itemName = "Mute Hood", quality = 2 },
@@ -892,79 +951,20 @@ T("new-deal line: once per deal (key and price) per session, not on a search's f
   G.QuickFlips_Next(); browse() -- Q, sound option off
   eq(#news(p), 2, "told"); eq(count("PlaySound"), sounds, "the sound option off: silent")
   db.opt.sound = true
+  -- a vendor flip without a fair value says so
+  p = #S.printed
+  S.items[708], S.keyInfo[708] = { name = "Shiny Rock", vendor = 6100 }, { itemName = "Shiny Rock", quality = 2 }
+  S.browse = { browseRow(708, 4500) }
+  G.QuickFlips_Next(); browse() -- P
+  local rock = dealOf(708)
+  eq(rock.v.star, "full"); eq(rock.v.pct, nil, "no fair value")
+  lines = news(p)
+  eq(#lines, 1, "a vendor flip is told")
+  eq(lines[1], "|cffffd100QuickFlips|r New deal: |cff1eff00[Shiny Rock]|r 45s 00c (vendor flip, about |cff5fe08f"
+    .. Core.moneyText(rock.v.sort, "signed") .. "|r). Press Next at the auction house.")
   db.searches, QF.snipe.current = {}, nil
 end)
 
-T("editor stores gold as copper and percent as a fraction; validates numbers", function()
-  db.searches = {}
-  S.sfx = { "of the Bear", "of the Monkey", "of the Owl" }
-  local newBtn = find(function(f) return f.__text == "New" and f.__template == "UIPanelButtonTemplate" end)
-  local editor = find(function(f) return rawget(f, "inputs") end)
-  click(newBtn)
-  eq(editor.__shown, true, "editor shown")
-  local inp, chk = editor.inputs, editor.checks
-  eq(inp.maxPct.__text, "60", "default max %")
-  eq(inp.minProfit.__text, "1", "default min profit in gold")
-  inp.name.__text = "  Cloth legs "
-  inp.minProfit.__text = "2.5"
-  inp.maxPct.__text = "45"
-  inp.ilvlMin.__text = ""
-  eq(inp.suffixes, nil, "no Suffixes input any more")
-  tick(sfxBox(editor, "of the Owl"), true)
-  tick(sfxBox(editor, "of the Monkey"), true)
-  chk.q4.__checked = false
-  chk.c4.__checked = true
-  local save = find(function(f) return f.__text == "Save" and f.__parent == editor end)
-  click(save)
-  eq(#db.searches, 1, "saved")
-  local s = db.searches[1]
-  eq(s.name, "Cloth legs", "trimmed name")
-  eq(s.minProfit, 25000, "2.5 g = 25000 copper")
-  eq(s.maxPct, 0.45, "45% = 0.45")
-  eq(s.ilvlMin, 0, "empty = 0")
-  eq(table.concat(s.suffixes, "|"), "of the Monkey|of the Owl", "checked suffixes, A-Z")
-  eq(table.concat(s.qualities, ","), "2,3", "qualities")
-  eq(table.concat(s.classes, ","), "4", "classes")
-  eq(s.rotate, true, "rotate default")
-  eq(editor.__shown, false, "editor closed")
-
-  click(newBtn)
-  inp.name.__text = "Other"
-  inp.minProfit.__text = "abc"
-  click(save)
-  eq(#db.searches, 1, "bad number not saved")
-  assert(editor.err.__text ~= "", "error shown")
-  inp.minProfit.__text = "1"
-  inp.name.__text = "Cloth legs"
-  click(save)
-  eq(#db.searches, 1, "duplicate name not saved")
-end)
-
-T("Tab / Shift-Tab move through the editor inputs and wrap", function()
-  local editor = find(function(f) return rawget(f, "inputs") end)
-  local inp = editor.inputs
-  local function tab(eb, shift) S.shift = shift; eb.__scripts.OnTabPressed(eb); S.shift = nil; return S.focus end
-  eq(tab(inp.name), inp.text, "name -> search text")
-  eq(tab(inp.maxPct), inp.minProfit, "max % -> min profit")
-  eq(tab(inp.ilvlMin), inp.ilvlMax, "min item lvl -> max item lvl")
-  eq(tab(inp.ilvlMax), inp.name, "last wraps to first")
-  eq(tab(inp.text, true), inp.name, "shift: search text -> name")
-  eq(tab(inp.name, true), inp.ilvlMax, "shift: first wraps to last")
-  local order, back, at = { "name", "text", "minLevel", "maxLevel", "maxPct", "minProfit", "ilvlMin", "ilvlMax" }, {}, inp.name
-  for i, k in ipairs(order) do
-    eq(at, inp[k], "Tab step " .. i)
-    at = tab(at)
-  end
-  eq(at, inp.name, "the full cycle wraps")
-  for i = #order, 1, -1 do back[#back + 1] = order[i] end
-  for i, k in ipairs(back) do at = tab(at, true); eq(at, inp[k], "Shift-Tab step " .. i) end
-  for i = 2, #order do -- the Tab order is the reading order: top to bottom, left to right
-    local a, b = inp[order[i - 1]].__points[1], inp[order[i]].__points[1]
-    assert(b[3] < a[3] or (b[3] == a[3] and b[2] > a[2]), order[i] .. " reads after " .. order[i - 1])
-  end
-end)
-
--- armor types and slots: the query's class filters as "class:sub:inv", and an armor entry
 local function classFilters(classes)
   local q, check = QF.searchQuery(search { classes = classes })
   local t = {}
@@ -1013,307 +1013,13 @@ T("searchQuery: valid armor type x slot pairs only: slots alone, Chest adds Robe
 end)
 
 -- a search exactly as the user's saved file holds it, as a string with sorted keys and exact numbers
-local function dump(v)
-  if type(v) == "number" then return ("%.17g"):format(v) end
-  if type(v) ~= "table" then return type(v) == "string" and ("%q"):format(v) or tostring(v) end
-  local ks, t = {}, {}
-  for k in pairs(v) do ks[#ks + 1] = k end
-  table.sort(ks, function(a, b) return tostring(a) < tostring(b) end)
-  for _, k in ipairs(ks) do t[#t + 1] = tostring(k) .. "=" .. dump(v[k]) end
-  return "{" .. table.concat(t, ",") .. "}"
-end
-local function armorBoxes(editor) -- the checked type and slot boxes, whether they are enabled, and any other box greyed
-  local t, on, off = {}, nil, {}
-  for k, cb in pairs(editor.checks) do
-    if k:find("^[si]%d") then
-      if cb.__checked then t[#t + 1] = k end
-      if on == nil then on = cb.__enabled elseif on ~= cb.__enabled then on = "mixed" end
-    elseif cb.__enabled ~= true then off[#off + 1] = k end
-  end
-  table.sort(t); table.sort(off)
-  return table.concat(t, ","), on, table.concat(off, ",")
-end
-local function editSearch(i)
-  local searchList = find(function(f) return rawget(f, "rows") end)
-  searchList.refresh()
-  click(searchList.rows[i])
-  click(find(function(f) return f.__text == "Edit" and f.__template == "UIPanelButtonTemplate" end))
-end
-
-T("editor: Armor type and Slot boxes, labelled by the client, greyed and enabled with Armor; clicks send nothing", function()
-  local editor = find(function(f) return rawget(f, "inputs") end)
-  local chk = editor.checks
-  db.searches = {}
-  local ah = 0
-  for _, c in ipairs(calls) do if c.name:find("^C_AuctionHouse%.") then ah = ah + 1 end end
-  click(find(function(f) return f.__text == "New" and f.__template == "UIPanelButtonTemplate" end))
-  local labels = {}
-  for _, k in ipairs({ "s1", "s2", "s3", "s4", "s6", "s0", "i1", "i2", "i3", "i16", "i5", "i9", "i10", "i6", "i7", "i8", "i11",
-    "i12", "i23" }) do labels[#labels + 1] = chk[k].label.__text end
-  eq(table.concat(labels, ","), "Cloth,Leather,Mail,Plate,Shields,Miscellaneous,Head,Neck,Shoulder,Back,Chest,Wrist,Hands,"
-    .. "Waist,Legs,Feet,Finger,Trinket,Off-hand", "6 types (client names, English without one) and 13 slots")
-  local n = 0
-  for k in pairs(chk) do if k:find("^[si]%d") then n = n + 1 end end
-  eq(n, 19, "no other type or slot boxes")
-  local set, on, off = armorBoxes(editor)
-  eq(set, "", "a new search has none checked"); eq(on, false, "greyed out without Armor")
-  eq(off, "", "Armor and every other box stay enabled")
-  eq(chk.s3.label.__font, "GameFontDisableSmall", "grey label")
-  for _, l in ipairs(editor.armorLabels) do eq(l.__font, "GameFontDisableSmall", "grey row label " .. l.__text) end
-  eq(#editor.armorLabels, 2, "the Armor type and Slot row labels")
-  for k, cb in pairs(chk) do
-    local w
-    for _, c in ipairs(calls) do if c.self == cb and c.name:find(":SetSize$") then w = c.args[1] end end
-    eq(w, k:find("^[si]%d") and 22 or 24, k .. " box size")
-  end
-  tick(chk.c4, true)
-  set, on = armorBoxes(editor)
-  eq(on, true, "Armor checked enables them all")
-  eq(chk.i23.label.__font, "GameFontHighlightSmall", "white label")
-  for _, l in ipairs(editor.armorLabels) do eq(l.__font, "GameFontHighlightSmall", "white row label " .. l.__text) end
-  chk.s3.__checked, chk.i7.__checked = true, true -- plain boxes: the client toggles them, no script
-  tick(chk.c4, false)
-  set, on, off = armorBoxes(editor)
-  eq(on, false, "unchecking Armor greys them again"); eq(set, "i7,s3", "and keeps their checks")
-  eq(off, "", "but no other box")
-  editor.inputs.name.__text = "Off"
-  click(find(function(f) return f.__text == "Save" and f.__parent == editor end))
-  eq(dump(db.searches[1].classes), dump({ AR(3), AR(nil, 7) }), "kept in the saved search")
-  eq(classFilters(db.searches[1].classes), "", "and ignored by the query")
-  editSearch(1)
-  set, on, off = armorBoxes(editor)
-  eq(set, "i7,s3", "reopened with the kept checks"); eq(on, false, "still greyed"); eq(off, "", "the rest enabled")
-  editor:Hide()
-  local ah2 = 0
-  for _, c in ipairs(calls) do if c.name:find("^C_AuctionHouse%.") then ah2 = ah2 + 1 end end
-  eq(ah2, ah, "editor clicks make no auction house call")
-  db.searches = {}
-end)
-
-T("editor round trip: old searches save byte for byte; types and slots open ticked and save the same classes", function()
-  local editor = find(function(f) return rawget(f, "inputs") end)
-  local save = find(function(f) return f.__text == "Save" and f.__parent == editor end)
-  local real = { maxPct = 0.25, suffixes = { "of the Champion", "of the Defender", "of the Knight", "of the Physician" },
-    qualities = { 2, 3, 4 }, sound = true, text = "", vendor = true, classes = { 4, 2 }, ilvlMin = 0, minLevel = 45, maxLevel = 0,
-    ilvlMax = 0, name = "Plate", rotate = true, uncollected = false, minProfit = 2500 } -- the user's saved search, 2026-11-25
-  local armor = search { name = "Mail and plate", classes = { 4, 2, AR(3), AR(4), AR(nil, 5), AR(nil, 7) } }
-  local both = search { name = "Both", classes = { 4, AR(3, 7) } }
-  local plain = { dump(real), dump(armor) }
-  db.searches = { real, armor, both }
-  S.sfx = { "of the Champion", "of the Owl" }
-  editSearch(1)
-  eq(armorBoxes(editor), "", "an old search: no type or slot")
-  eq(editor.checks.c4.__checked and editor.checks.c2.__checked, true, "Armor and Weapon")
-  click(save)
-  eq(dump(db.searches[1]), plain[1], "saved unchanged, byte for byte")
-  editSearch(2)
-  local set, on = armorBoxes(editor)
-  eq(set, "i5,i7,s3,s4", "Mail, Plate, Chest and Legs ticked"); eq(on, "mixed", "enabled with Armor, but slots Mail and Plate lack greyed")
-  click(save)
-  eq(dump(db.searches[2]), plain[2], "saved unchanged")
-  eq(classFilters(db.searches[2].classes), "4:3:5 4:3:20 4:3:7 4:4:5 4:4:20 4:4:7 2:nil:nil", "and its query")
-  editSearch(3)
-  eq(armorBoxes(editor), "i7,s3", "an entry with both ticks both")
-  click(save)
-  eq(classFilters(db.searches[3].classes), "4:3:7", "saved as a type and a slot: the same query")
-  db.searches = {}
-end)
-
-T("editor: greyed or enabled follows the opened search, not the one before", function()
-  local editor = find(function(f) return rawget(f, "inputs") end)
-  db.searches = { search { name = "Armor", classes = { 4, AR(3) } }, search { name = "Old", classes = { 2, AR(4), AR(nil, 7) } },
-    search { name = "Armor only", classes = { 4 } } }
-  local on = {}
-  for i = 1, 3 do
-    editSearch(i)
-    local _, e = armorBoxes(editor)
-    on[i] = tostring(e)
-  end
-  editor:Hide()
-  eq(table.concat(on, ","), "mixed,false,true", "Armor + Mail (slots Mail lacks greyed), no Armor greyed even with saved ticks, Armor alone all enabled")
-  db.searches = {}
-end)
-
-T("armor boxes: opening, gating and saving create no frames, font strings or textures", function()
-  local editor = find(function(f) return rawget(f, "inputs") end)
-  db.searches = { search { name = "M", classes = { 4, AR(3), AR(nil, 7) } } }
-  local function created()
-    local n = 0
-    for _, c in ipairs(calls) do if c.name == "CreateFrame" or c.name:find(":Create") then n = n + 1 end end
-    return n
-  end
-  local n = created()
-  editSearch(1)
-  tick(editor.checks.c4, false); tick(editor.checks.c4, true)
-  editor.checks.s4.__checked = true
-  click(find(function(f) return f.__text == "Save" and f.__parent == editor end))
-  editSearch(1)
-  editor:Hide()
-  eq(created(), n, "nothing created")
-  db.searches = {}
-end)
-
-T("suffix picker: the search's own checked first, then the rest A-Z, fixed while open; count, Clear, save A-Z", function()
-  db.searches = { search { name = "P", suffixes = { "of the Owl", "of the Bear" } } } -- Owl never seen in data
-  S.sfx = { "of Healing", "of the Bear", "of the Eagle", "of the Monkey" }
-  local editor = find(function(f) return rawget(f, "inputs") end)
-  local searchList = find(function(f) return rawget(f, "rows") end)
-  local save = find(function(f) return f.__text == "Save" and f.__parent == editor end)
-  local clear = find(function(f) return f.__text == "Clear" and f.__parent == editor end)
-  searchList.refresh()
-  click(searchList.rows[1]); click(find(function(f) return f.__text == "Edit" end))
-  eq(boxes(editor), "of the Bear+|of the Owl+|of Healing|of the Eagle|of the Monkey", "checked first, an unseen one kept")
-  eq(editor.sfxCount.__text, "2 checked", "count")
-  eq(editor.sfxNone.__shown, false, "no empty line")
-  tick(sfxBox(editor, "of the Eagle"), true)
-  tick(sfxBox(editor, "of the Bear"), false)
-  eq(boxes(editor), "of the Bear|of the Owl+|of Healing|of the Eagle+|of the Monkey", "the order holds while open")
-  eq(editor.sfxCount.__text, "2 checked", "count after two clicks")
-  click(save)
-  eq(table.concat(db.searches[1].suffixes, "|"), "of the Eagle|of the Owl", "saved A-Z, the unseen one kept")
-  click(searchList.rows[1]); click(find(function(f) return f.__text == "Edit" end))
-  eq(boxes(editor), "of the Eagle+|of the Owl+|of Healing|of the Bear|of the Monkey", "reopened: now Eagle comes first")
-  click(clear)
-  eq(boxes(editor), "of the Eagle|of the Owl|of Healing|of the Bear|of the Monkey", "Clear unchecks all, order kept")
-  eq(editor.sfxCount.__text, "0 checked", "count after Clear")
-  click(save)
-  eq(#db.searches[1].suffixes, 0, "none checked = any suffix")
-end)
-
-T("suffix picker: 3 x 3 boxes, the wheel scrolls a row with more than 9; empty state; editor at most 600 px", function()
-  local editor = find(function(f) return rawget(f, "inputs") end)
-  local all = {}
-  for i = 1, 20 do all[i] = ("of S%02d"):format(i) end
-  S.sfx = all
-  db.searches = {}
-  click(find(function(f) return f.__text == "New" and f.__template == "UIPanelButtonTemplate" end))
-  eq(#editor.boxes, 9, "a pool of 9 (3 rows: the armor type and slot rows took the 4th)")
-  local function first() return editor.boxes[1].label.__text end
-  eq(boxes(editor), table.concat(all, "|", 1, 9), "rows 1-3")
-  local grid = editor.boxes[1].__parent
-  grid.__scripts.OnMouseWheel(grid, -1)
-  eq(first(), "of S04", "one row down")
-  for _ = 1, 5 do grid.__scripts.OnMouseWheel(grid, -1) end
-  eq(boxes(editor), table.concat(all, "|", 13, 20), "stops at the last row; the empty box is hidden")
-  tick(sfxBox(editor, "of S20"), true)
-  for _ = 1, 9 do grid.__scripts.OnMouseWheel(grid, 1) end
-  eq(first(), "of S01", "back to the top")
-  eq(editor.sfxCount.__text, "1 checked|cff808080 · 20 known|r", "a box scrolled away keeps its check; more than 12 says how many")
-  click(find(function(f) return f.__text == "Clear" and f.__parent == editor end))
-  eq(editor.sfxCount.__text, "0 checked|cff808080 · 20 known|r", "Clear unchecks a box scrolled out of view too")
-  editor.inputs.name.__text = "Wide"
-  click(find(function(f) return f.__text == "Save" and f.__parent == editor end))
-  eq(#db.searches, 1, "saved"); eq(#db.searches[1].suffixes, 0, "nothing checked after Clear")
-  db.searches = {}
-  click(find(function(f) return f.__text == "New" and f.__template == "UIPanelButtonTemplate" end))
-  grid.__scripts.OnMouseWheel(grid, -1)
-  click(find(function(f) return f.__text == "New" and f.__template == "UIPanelButtonTemplate" end))
-  eq(first(), "of S01", "a reopened editor starts at the top")
-  local hit
-  for _, c in ipairs(calls) do if c.self == editor.boxes[5] and c.name:find(":SetHitRectInsets$") then hit = table.concat(c.args, ",") end end
-  eq(hit, "0,-140,0,0", "the label toggles its box: the hit area runs over the 140 px label")
-  editor.__scripts.OnMouseWheel(editor, -1) -- the dialog itself swallows the wheel elsewhere
-  eq(first(), "of S01", "the wheel outside the grid does nothing")
-  S.sfx = {}
-  click(find(function(f) return f.__text == "New" and f.__template == "UIPanelButtonTemplate" end))
-  eq(boxes(editor), "", "no boxes")
-  eq(editor.sfxNone.__shown, true, "empty line shown")
-  eq(editor.sfxNone.__text, "No suffixes seen yet. Run a Scan, or a search that finds suffix items.", "empty text")
-  local h
-  for _, c in ipairs(calls) do if c.self == editor and c.name:find(":SetSize$") then h = c.args[2] end end
-  assert(h and h <= 600, "editor height " .. tostring(h))
-  editor:Hide()
-end)
-
-T("suffix picker: a box checked and then scrolled out of view is saved", function()
-  local editor = find(function(f) return rawget(f, "inputs") end)
-  local all = {}
-  for i = 1, 20 do all[i] = ("of S%02d"):format(i) end
-  S.sfx = all
-  db.searches = {}
-  click(find(function(f) return f.__text == "New" and f.__template == "UIPanelButtonTemplate" end))
-  local grid = editor.boxes[1].__parent
-  for _ = 1, 6 do grid.__scripts.OnMouseWheel(grid, -1) end
-  tick(sfxBox(editor, "of S20"), true)
-  for _ = 1, 9 do grid.__scripts.OnMouseWheel(grid, 1) end
-  eq(editor.boxes[1].label.__text, "of S01", "S20 is out of view")
-  editor.inputs.name.__text = "Far"
-  click(find(function(f) return f.__text == "Save" and f.__parent == editor end))
-  eq(table.concat(db.searches[1].suffixes, "|"), "of S20", "the hidden check is saved")
-  db.searches = {}
-end)
-
-local function btn(text) return find(function(f) return f.__text == text and f.__template == "UIPanelButtonTemplate" end) end
-local function names()
-  local t = {}
-  for i, s in ipairs(db.searches) do t[i] = s.name end
-  return table.concat(t, ",")
-end
-
-T("Delete is in the editor: hidden for a new search, confirmed in our own box, removes the edited one", function()
-  db.searches = { search { name = "A" }, search { name = "B" }, search { name = "C" } }
-  local searchList = find(function(f) return rawget(f, "rows") end)
-  local editor = find(function(f) return rawget(f, "inputs") end)
-  local del = find(function(f) return f.__text == "Delete" and f.__parent == editor end)
-  local yes = find(function(f) return f.__text == "Delete" and f.__parent ~= editor end)
-  assert(del and yes, "Delete in the editor and in the confirm box")
-  eq(find(function(f) return f.__text == "Delete" and f.__parent ~= editor and f.__parent ~= yes.__parent end), nil,
-    "no other Delete button (the panel's one is gone)")
-  click(btn("New"))
-  eq(del.__shown, false, "no Delete for a new search")
-  eq(editor.title.__text, "New saved search", "new title")
-  searchList.refresh()
-  click(searchList.rows[2])
-  eq(searchList.rows[2].__locked, true, "the selected search stays highlighted")
-  eq(searchList.rows[1].__locked, false, "others not")
-  eq(btn("Edit").__enabled, true, "Edit with a selection")
-  searchList.rows[1].__scripts.OnEnter(searchList.rows[1])
-  eq(lastCall("GameTooltip:SetText").args[1], "A", "the full search name on hover")
-  click(btn("Edit"))
-  eq(del.__shown, true, "Delete when editing")
-  eq(editor.title.__text, "Edit saved search", "edit title")
-  eq(yes.__parent.__strata, "DIALOG", "confirm above the HIGH editor")
-  eq(editor.__strata, "HIGH", "editor strata")
-  click(del)
-  eq(names(), "A,B,C", "not deleted before confirming")
-  eq(yes.__parent.__shown, true, "confirm shown")
-  eq(yes.__parent.text.__text, 'Delete "B"?', "asks about the edited search")
-  click(find(function(f) return f.__text == "Cancel" and f.__parent == yes.__parent end))
-  eq(names(), "A,B,C", "cancel keeps it")
-  eq(editor.__shown, true, "editor still open")
-  click(searchList.rows[3]) -- picking another row meanwhile does not change what Delete removes
-  click(del); click(yes)
-  eq(names(), "A,C", "the edited search is deleted")
-  eq(editor.__shown, false, "editor closed")
-  eq(yes.__parent.__shown, false, "confirm closed")
-  eq(btn("Edit").__enabled, false, "Edit disabled with nothing selected")
-  assert(editor.__scripts.OnMouseWheel and yes.__parent.__scripts.OnMouseWheel, "the dialogs catch the mouse wheel")
-end)
-
-T("editing saves in place by identity; a new search goes last", function()
-  local searchList = find(function(f) return rawget(f, "rows") end)
-  local editor = find(function(f) return rawget(f, "inputs") end)
-  local save = find(function(f) return f.__text == "Save" and f.__parent == editor end)
-  searchList.refresh()
-  click(searchList.rows[2]); click(btn("Edit"))
-  eq(editor.inputs.name.__text, "C", "editing C")
-  table.insert(db.searches, 1, search { name = "Z" }) -- the list changes while the editor is open
-  editor.inputs.name.__text = "C cheap"
-  click(save)
-  eq(names(), "Z,A,C cheap", "C edited in place")
-  click(btn("New"))
-  editor.inputs.name.__text = "N"
-  click(save)
-  eq(names(), "Z,A,C cheap,N", "new goes last")
-end)
-
--- a row entry as Sniper.lua builds it, judged by the stubbed fair value (MARKET) and the real Core.verdict
 local function entry(id, price, m, x)
   x = x or {}
   local k = key(id, x.lvl, x.sfx)
   local d = { row = { key = Core.itemKeyString(k), itemKey = k, min = price, qty = x.qty or 1, own = x.own }, id = id, key = tostring(id),
     page = x.page or 1, name = x.name or ("Item " .. id), quality = x.q or 2, search = x.search or search { name = "T" }, isNew = x.isNew,
-    uncollected = x.uncollected, slot = x.slot, req = x.req, vendor = x.vendor, left = x.left, sfx = x.sfxName, loading = x.loading }
+    uncollected = x.uncollected, slot = x.slot, req = x.req, ilvl = x.ilvl, vendor = x.vendor, left = x.left, sfx = x.sfxName,
+    loading = x.loading }
   MARKET[tostring(id)] = m
   if price > 0 then
     d.f = QF.fair(d.key, id, QF.ctx(), price)
@@ -1324,196 +1030,891 @@ local function entry(id, price, m, x)
   return d
 end
 local PLATE = search { name = "Plate", maxPct = 0.7, qualities = { 2, 3, 4 }, suffixes = { "of the Defender" } }
-local function snipeTable() return find(function(f) return rawget(f, "rows") and f.rows[1].why end) end
-
-T("rows table: ★/☆ name, badges, meta, Price / Fair value / % of fair / Profit, line 3 with evidence or the reason, tooltip", function()
-  setAH(true)
-  local st, list = QF.snipe, snipeTable()
-  local open = search { name = "Open", maxPct = 0 }
-  local d1 = entry(14928, 26969, { v = 69900, wm = 4, wo = 3 }, { lvl = 55, sfx = 14333, slot = "Legs", req = 50, page = 2, isNew = true,
-    uncollected = true, name = "Lofty Legguards of the Defender", search = PLATE })
-  local d2 = entry(103, 4500, nil, { vendor = 6100, q = 3, name = "Axe" })
-  local d3 = entry(105, 30000, { v = 100000, ev = "Thin", wm = 4 }, { name = "Thin Belt" })
-  local d4 = entry(101, 90000, 100000, { name = "Dear Belt" })
-  local d5 = entry(107, 55000, 60000, { search = open, name = "Small Belt", qty = 3, lvl = 20 })
-  local d6 = entry(108, 59000, 60000, { search = open, name = "Loss Belt" })
-  local d7 = entry(109, 120000, 100000, { name = "High Belt" })
-  local d8 = entry(106, 5000, nil, { name = "Plain Belt" })
-  st.current, st.page, st.full, st.rows, st.left = PLATE, 2, false, { d1, d2, d3, d4, d5, d6, d7, d8 }, {}
-  st.n.deals, st.opened = 2, d1
-  QF.onDeals[1]()
-  local r = list.rows
-  eq(r[1].name.__text, "|A:auctionhouse-icon-favorite:12:12|a |cff1eff00Lofty Legguards of the Defender|r", "★ before the quality name")
-  eq(r[1].icon.__tex, 1000 + 14928, "icon from GetItemIconByID"); eq(r[1].border.__vc[2], 1, "border tinted by quality")
-  eq(r[1].tags.__text, " |cffffd100NEW|r |cffd9a8ffUNCOLLECTED|r |cff808080page 2|r", "NEW, UNCOLLECTED, and the newest page's rows")
-  eq(r[1].meta.__text, "ilvl 55")
-  eq(r[1].cells[2].__text, "26969c"); eq(r[1].cells[3].__text, "69900c"); eq(r[1].cells[4].__text, "39%")
-  eq(r[1].cells[5].__text, "|cff1eff00+" .. (66405 - 100 - 26969) .. "c|r", "profit, signed and green")
-  eq(r[1].why.__text, "Legs · Req. 50 · Some evidence: 4 similar items, 3 listings", "line 3: slot, level, evidence")
-  eq(r[1].__locked, true, "the opened row stays highlighted"); eq(r[2].__locked, false)
-  eq(r[2].name.__text, "|A:auctionhouse-icon-favorite:12:12|a |cff0070ddAxe|r"); eq(r[2].tags.__text, " |cff1eff00VENDOR|r")
-  eq(r[2].cells[3].__text, "|cff808080-|r", "no fair value"); eq(r[2].cells[4].__text, ""); eq(r[2].cells[5].__text, "|cff1eff00+1600c|r")
-  eq(r[2].why.__text, "Vendor flip: sells to a vendor for 6100c")
-  eq(r[3].name.__text, "|A:auctionhouse-icon-favorite-off:12:12|a |cff1eff00Thin Belt|r", "☆")
-  eq(r[3].why.__text, "Thin evidence (4 similar items): |A:auctionhouse-icon-favorite-off:12:12|a only")
-  eq(r[4].name.__text, "|cff1eff00Dear Belt|r", "no star"); eq(r[4].cells[4].__text, "90%")
-  eq(r[4].why.__text, "90% of fair: over your 60% limit"); eq(r[4].cells[5].__text, "|cff1eff00+4900c|r", "a non-deal's profit")
-  eq(r[5].meta.__text, "ilvl 20 ×3", "and the quantity"); eq(r[5].why.__text, "Profit 1900c is under your 10000c minimum")
-  eq(r[6].why.__text, "Profit -2100c is under your 10000c minimum"); eq(r[6].cells[5].__text, "|cffff4a3a-2100c|r", "a loss red")
-  eq(r[7].why.__text, "Above fair value"); eq(r[7].cells[4].__text, "120%")
-  eq(r[8].why.__text, "No price: no similar items, no history", "Data.lua's reason"); eq(r[8].cells[5].__text, "")
-  eq(list.note.__shown, false, "★ deals listed: no message")
-  r[1].__scripts.OnEnter(r[1])
-  eq(table.concat(lastCall("GameTooltip:SetItemKey").args, ","), "14928,55,14333", "the row's ItemKey")
-  eq(st.tip.r, r[1]); eq(st.tip.d, d1, "the tooltip processor reads this row's price and rule")
-  eq(calls[#calls].name, "GameTooltip:Show", "shown")
-  r[1].__scripts.OnLeave(r[1]); eq(calls[#calls].name, "GameTooltip:Hide")
-  -- left out, and a row whose name still loads
-  local function L(id, reason, x) x = x or {}; x.left = reason; return entry(id, x.price or 1000, 100000, x) end
-  st.left = { L(301, "nobuy", { price = 0 }), L(302, "own"), L(303, "suffix", { sfxName = "of the Bear" }), L(304, "suffix"),
-    L(305, "nosuffix"), L(306, "ilvl", { lvl = 40, search = search { name = "I", ilvlMin = 50 } }), L(307, "commodity") }
-  st.rows = { entry(207, 1000, 100000, { loading = true }) }
-  st.n.match = 1
-  QF.onDeals[1]()
-  eq(r[1].why.__text, "Loading name...", "listed, never starred, until its name or suffix id is known")
-  eq(r[1].name.__text, "|cff1eff00Item 207|r")
-  local left = find(function(f) return f.__text == "Show left-out (7)" end)
-  assert(left and left.__shown, "Show left-out (7)")
-  local sent = requests()
-  click(left)
-  eq(st.showLeft, true); eq(left.__text, "Show matches (1)")
-  local why = {}
-  for i = 1, 7 do why[i] = r[i].why.__text end
-  eq(table.concat(why, "|"), "No buyout price|Your own listing|Other suffix: of the Bear|Other suffix|No suffix|"
-    .. "Item level 40 is outside 50-any|Stackable: buy it in Blizzard's Auction House", "every left-out reason")
-  eq(r[2].name.__text, "|cff1eff00Item 302|r", "left-out rows show no star")
-  click(left)
-  eq(st.showLeft, false); eq(r[1].why.__text, "Loading name...", "back to the matches")
-  eq(requests(), sent, "Show left-out / Show matches send nothing")
-  st.rows, st.left = {}, {}
-  QF.onDeals[1]()
-  eq(left.__shown, false, "hidden with nothing left out")
-  st.showLeft = true; QF.onDeals[1]()
-  eq(left.__shown, true, "while showing left-out it stays, even with none left: the matches are one click away")
-  eq(left.__text, "Show matches (1)")
-  st.showLeft = false; QF.onDeals[1]()
-  local many = {}
-  for i = 1, 13 do many[i] = i % 2 == 0 and d2 or d4 end
-  st.rows = many
-  QF.onDeals[1]()
-  list.__scripts.OnMouseWheel(list, -1)
-  eq(r[1].index, 2, "wheel down scrolls one row"); eq(r[1].name.__text, "|A:auctionhouse-icon-favorite:12:12|a |cff0070ddAxe|r")
-  for _ = 1, 9 do list.__scripts.OnMouseWheel(list, -1) end
-  eq(r[1].index, 6, "stops at the last row (8 rows of 38 px)")
-  local before = count("QF.fair")
-  QF.onDeals[1]()
-  eq(count("QF.fair"), before, "drawing judges nothing")
-  st.rows, st.current, st.page, st.full, st.opened, st.tip = {}, nil, 0, nil, nil, nil
-  st.n.deals = 0
-end)
-
-T("TRAP: red in the row badges from the ledger or the sell-through; judging keeps the stats and the itemID's h key", function()
-  setAH(true)
-  db.searches = { search { name = "T" } }
-  MARKET["105"], MARKET["106"] = 100000, 100000
-  S.stats = { ["105"] = { obs = 5, str = 0.19 }, ["106"] = { obs = 4, str = 0.1 } } -- 5 observations: a trap; 4: too few
-  S.keyInfo[105] = { itemName = "Sinker", quality = 2 }
-  S.keyInfo[106] = { itemName = "Floater", quality = 2 }
-  S.browse = { browseRow(105, 20000, { lvl = 20 }), browseRow(106, 30000) }
-  G.QuickFlips_Next()
-  browse()
-  local d1, d2 = QF.snipe.rows[1], QF.snipe.rows[2]
-  eq(d1.name, "Sinker", "best first")
-  eq(d1.st, S.stats["105"], "the stats behind the fair value are kept")
-  eq(d1.key, "105", "the itemID's h key, for the Market tab"); eq(d2.key, "106")
-  local r = snipeTable().rows
-  eq(r[1].tags.__text, " |cffff4a3aTRAP|r |cffffd100NEW|r", "sell-through 19% over 5: TRAP, red, first")
-  eq(r[2].tags.__text, " |cffffd100NEW|r", "4 observations are too few")
-  S.byName = { Floater = { item = { n = 2, medianROI = -0.01 } } }
-  QF.onDeals[1]()
-  eq(r[2].tags.__text, " |cffff4a3aTRAP|r |cffffd100NEW|r", "median ROI below 0 over 2 flips")
-  S.byName = { Floater = { item = { n = 1, medianROI = -0.5 } } }
-  QF.onDeals[1]()
-  eq(r[2].tags.__text, " |cffffd100NEW|r", "one flip is not enough")
-  S.byName, S.stats = nil, nil
-  -- right-click: the Market tab for that row, nothing sent; a left click still opens it
-  eq(table.concat(r[1].__clicks or {}, ","), "LeftButtonUp,RightButtonUp", "rows take right-clicks")
-  local shown
-  QF.showMarket = rec("QF.showMarket", function(x) shown = x end)
-  local before = count("C_AuctionHouse.SendSearchQuery")
-  r[1].__scripts.OnClick(r[1], "RightButton", false)
-  eq(shown, d1, "right-click shows this row on the Market tab")
-  eq(count("C_AuctionHouse.SendSearchQuery"), before, "and sends nothing")
-  click(r[1])
-  eq(count("C_AuctionHouse.SendSearchQuery"), before + 1, "a left click is still one item search")
-  eq(count("QF.showMarket"), 1, "and does not open the Market tab")
-  QF.showMarket = nil
-end)
-
-local function fsAt(y) -- the Snipe page's lines over the table: funnel A (-58), B (-72), the more-pages line (-92)
-  return find(function(f) local p = f.__points and f.__points[1]; return f.__type == "FontString" and p and p[1] == "TOPLEFT" and p[2] == 160 and p[3] == y end)
-end
+-- Snipe v2 (docs/V2_PHASE2B_SPEC.md 7) ---------------------------------------------------------------------------
+local function SB() return QF.ui.pages.snipe.body end
+local function snipeTable() return SB().deals end
 local function counts(t)
   local n = { found = 0, match = 0, priced = 0, deals = 0, thin = 0, left = { suffix = 0, nosuffix = 0, own = 0, ilvl = 0, commodity = 0, nobuy = 0 } }
   for k, v in pairs(t or {}) do if type(v) == "table" then for r, x in pairs(v) do n.left[r] = x end else n[k] = v end end
   return n
 end
-local HOLLOW = "|A:auctionhouse-icon-favorite-off:12:12|a"
+local HOLLOW, STAR = "|A:auctionhouse-icon-favorite-off:12:12|a", "|A:auctionhouse-icon-favorite:12:12|a"
+-- the funnel's shown stages as one line: "500+ found (cheapest first, page 1) > 63 match your filters > ..."
+local function funnelText()
+  local fun, t = SB().fun, {}
+  for i, st in ipairs(fun.stages) do
+    if st.__shown then
+      t[#t + 1] = (i > 1 and (fun.seps[i].__shown and " > " or " ") or "") .. tostring(st.num.__text) .. " " .. tostring(st.label.__text)
+    end
+  end
+  return table.concat(t)
+end
+local function moreText() return SB().more.__text end
+local function noteText() local c = SB().card; return c.__shown and c.text.__text or nil end
+local function tipOf(f) -- f's tooltip text (GameTooltip:SetText), or nil
+  if not (f and f.__scripts.OnEnter) then return nil end
+  local n = #calls
+  f.__scripts.OnEnter(f)
+  for i = #calls, n + 1, -1 do if calls[i].name == "GameTooltip:SetText" then return calls[i].args[1] end end
+end
+local function colorOf(t) -- a texture's last SetColorTexture, as hex
+  for i = #calls, 1, -1 do
+    local c = calls[i]
+    if c.self == t and c.name:find(":SetColorTexture$") then
+      local a = c.args
+      return ("%02x%02x%02x"):format(math.floor(a[1] * 255 + 0.5), math.floor(a[2] * 255 + 0.5), math.floor(a[3] * 255 + 0.5)), a[4]
+    end
+  end
+end
+local function firstTexture(f) return find(function(x) return x.__parent == f and x.__type == "Texture" end) end
+local function pipsOn(p) -- the filled evidence squares (a gold edge): Solid 3, Some 2, Thin 1
+  local n = 0
+  for _, q in ipairs(p.sq) do if colorOf(firstTexture(q)) == "ffd100" then n = n + 1 end end
+  return n
+end
+local function tc(fs) return fs.__tc and ("%02x%02x%02x"):format(math.floor(fs.__tc[1] * 255 + 0.5), math.floor(fs.__tc[2] * 255 + 0.5),
+  math.floor(fs.__tc[3] * 255 + 0.5)) end
+local function editorFrame() return find(function(f) return rawget(f, "inputs") end) end
+local function lastPt(f) local p = f.__points; return p[#p] end
+local function dump(v) -- a table as text, keys sorted
+  if type(v) ~= "table" then return tostring(v) end
+  local keys, t = {}, {}
+  for k in pairs(v) do keys[#keys + 1] = k end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  for _, k in ipairs(keys) do t[#t + 1] = tostring(k) .. "=" .. dump(v[k]) end
+  return "{" .. table.concat(t, ",") .. "}"
+end
+local function names()
+  local t = {}
+  for i, x in ipairs(db.searches) do t[i] = x.name end
+  return table.concat(t, ",")
+end
+local function plate(t) -- the user's Plate search: Plate plus all 13 slots ticked (5 of them no Plate item has)
+  local s = search { name = "Plate", classes = { 4, AR(4) }, qualities = { 2, 3, 4 }, minLevel = 45, maxLevel = 60, maxPct = 0.7,
+    suffixes = { "of the Champion", "of the Defender", "of the Knight", "of the Physician" } }
+  for _, inv in ipairs({ 1, 2, 3, 16, 5, 9, 10, 6, 7, 8, 11, 12, 23 }) do s.classes[#s.classes + 1] = AR(nil, inv) end
+  for k, v in pairs(t or {}) do s[k] = v end
+  return s
+end
+-- Snipe's state for the drawing tests, then the refresh the events would run
+local function draw(t)
+  local st = QF.snipe
+  st.current, st.i, st.page, st.full, st.owned, st.replaced, st.status, st.at = PLATE, 1, 1, false, true, nil, "done", S.time - 12
+  st.showLeft, st.filter, st.rows, st.left, st.n, st.noScan, st.target, st.opened, st.waiting = false, "match", {}, {}, counts(), false, nil, nil, nil
+  for k, v in pairs(t or {}) do if v == false then st[k] = nil else st[k] = v end end
+  QF.onDeals[1]()
+end
 
-T("saved-search meta, the funnel, the more-pages line, Load more, status line, Next label and key hint", function()
-  db.searches = { search { name = "A" }, search { name = "B", rotate = false }, search { name = "C" } }
-  local st, refresh = QF.snipe, QF.onDeals[1]
-  st.current, st.i, st.status, st.page, st.full, st.owned, st.replaced, st.at = db.searches[3], 2, "done", 1, true, true, nil, S.time - 75
-  st.n = counts({ found = 1183, match = 63, priced = 59, deals = 3, thin = 1 })
-  local searchList = find(function(f) return rawget(f, "rows") end)
-  local status = find(function(f) local p = f.__points and f.__points[1]; return f.__type == "FontString" and p and p[1] == "BOTTOMLEFT" and p[3] == 58 end)
-  local nextBtn = find(function(f) return f.__scripts.OnClick == G.QuickFlips_Next end)
-  local load = find(function(f) return f.__text == "Load more" end)
-  local A, B, more = fsAt(-58), fsAt(-72), fsAt(-92)
+T("chips: one per search while they fit, More (N) for the rest; the rotation dot, the deal pill, the current one gold", function()
+  setAH(true)
+  db.searches = {}
+  for i = 1, 10 do db.searches[i] = search { name = "Search " .. i, rotate = i ~= 2 } end
+  local st, B = QF.snipe, SB()
+  st.lastDeals = { ["Search 1"] = 4 }
+  draw({ current = db.searches[1], page = 0 })
+  -- 6 px a character in the mock: a chip is 24 + name + 10 (82), Search 1 adds 6 + its 18 px pill; the room left of
+  -- + New search is 748 - Edit "Search 1" (114) - 8 - + New search (92) - 8 - 12 = 514: four chips and More (6)
+  local shown = {}
+  for _, c in ipairs(B.chips) do if c.__shown then shown[#shown + 1] = c.s.name end end
+  eq(table.concat(shown, ","), "Search 1,Search 2,Search 3,Search 4", "the chips that fit")
+  eq(B.moreChip.__shown, true); eq(B.moreChip.label.__text, "More (6)")
+  eq(B.chips[1].pill.__shown, true); eq(B.chips[1].pill.label.__text, "4", "the deals at its last run")
+  eq(B.chips[2].pill.__shown, false, "no run yet: no pill")
+  eq(colorOf(firstTexture(B.chips[1].dot)), "ffd100", "in the Next rotation: a gold dot")
+  eq(colorOf(firstTexture(B.chips[2].dot)), "6b665f", "out of it: the off-dot look")
+  local bg, a = colorOf(B.chips[1].bg)
+  eq(bg .. ":" .. a, "ffd100:0.08", "the current search: gold at 0.08"); eq(colorOf(B.chips[3].bg), "2c2925", "the others: the chip fill")
+  eq(colorOf(B.chips[1].edge.t), "ffd100", "a gold edge"); eq(colorOf(B.chips[3].edge.t), "4d4842")
+  eq(B.editBtn.__text, 'Edit "Search 1"')
+  eq(tipOf(B.chips[2]), "Search 2 · not in Next rotation. Click to search it now. Sends 1 search.")
+  eq(tipOf(B.chips[1]), "Search 1 · in Next rotation · 4 deals at its last run. Click to search it now. Sends 1 search.")
+  eq(tipOf(B.newChip), "Opens the editor for a new search. Sends nothing.")
+  eq(tipOf(B.editBtn), "Opens the editor for Search 1. Sends nothing.")
+  -- the popover: the rest, a row click runs it
+  local r0 = requests()
+  click(B.moreChip)
+  eq(B.morePop.__shown, true, "More (6) opens the list"); eq(B.morePop.rows[1].item, db.searches[5])
+  eq(B.morePop.__strata, "DIALOG")
+  eq(requests(), r0, "opening it sends nothing")
+  click(B.morePop.rows[2])
+  eq(requests(), r0 + 1, "a row click runs that search"); eq(st.current, db.searches[6])
+  eq(B.morePop.__shown, false, "and closes the list")
+  eq(B.chips[1].edge.t and colorOf(B.chips[1].edge.t), "4d4842", "the current chip follows the search")
+  -- a long name reads Edit search
+  db.searches[6].name = "A very long search name for the edit button"
+  QF.onDeals[1]()
+  eq(B.editBtn.__text, "Edit search", "a quoted label past 160 px")
+  click(B.moreChip); eq(B.morePop.__shown, true)
+  click(B.chips[3])
+  eq(st.current, db.searches[3]); eq(B.morePop.__shown, false, "a chip click closes the list too")
+  db.searches = {}
+  QF.onDeals[1]()
+  eq(B.moreChip.__shown, false); eq(B.editBtn.__text, "Edit search", "no searches")
+  st.lastDeals, st.current = {}, nil
+end)
+
+T("chip click: one SendBrowseQuery for that search, none when closed or busy; the rotation moves to it, so Next runs the one after", function()
+  db.searches = { search { name = "A" }, search { name = "B", rotate = false }, search { name = "C" }, search { name = "D" } }
+  local st, B = QF.snipe, SB()
+  draw({ current = false, i = 0, page = 0 })
+  setAH(false)
+  local b0 = count("C_AuctionHouse.SendBrowseQuery")
+  click(B.chips[3])
+  eq(count("C_AuctionHouse.SendBrowseQuery"), b0, "closed: nothing"); eq(st.status, "closed")
+  setAH(true)
+  S.ready = false
+  click(B.chips[3])
+  eq(count("C_AuctionHouse.SendBrowseQuery"), b0, "busy: nothing"); eq(st.status, "busy")
+  S.ready = true
+  click(B.chips[3])
+  eq(count("C_AuctionHouse.SendBrowseQuery"), b0 + 1, "exactly one"); eq(st.current.name, "C"); eq(st.status, "query")
+  eq(lastCall("C_AuctionHouse.SendBrowseQuery").n, 1, "the query alone")
+  eq(st.i, 2, "C is the 2nd rotating search")
+  G.QuickFlips_Next()
+  eq(st.current.name, "D", "the next press runs the search after it")
+  click(B.chips[2])
+  eq(st.current.name, "B", "a search out of the rotation runs too"); eq(st.i, 3, "and leaves the rotation where it was")
+  local r0 = requests()
+  click(B.newChip)
+  eq(editorFrame().__shown, true, "+ New search opens the editor"); eq(requests(), r0, "and sends nothing")
+  eq(editorFrame().title.__text, "New search")
+  click(find(function(f) return f.__text == "Cancel" and f.__parent == editorFrame() end))
+  click(B.editBtn)
+  eq(editorFrame().__shown, true, "Edit opens it"); eq(editorFrame().inputs.name.__text, "B", "for the current search")
+  eq(requests(), r0, "nothing sent")
+  click(find(function(f) return f.__text == "Cancel" and f.__parent == editorFrame() end))
+  eq(B.__shown, true, "back on Snipe")
+end)
+
+T("summary: the search in one line, its tooltip the editor's read-back; before any search, the one the next press runs", function()
+  local p = plate()
+  db.searches = { p }
+  draw({ current = false, i = 0, page = 0 })
+  eq(SB().summary.__text, "Plate armor, all 8 slots · Req. 45-60 · Uncommon+ · 4 suffixes · Deal: at most 70% of fair, 1g+ profit")
+  eq(SB().summary.tipText, Core.readBack(p))
+  draw({ current = p })
+  eq(SB().summary.__text, Core.searchSummary(p))
+end)
+
+T("funnel: one row of stages; 0 in amber, deals and thin gold; the match and deals filters list rows and send nothing", function()
   S.bindKey = "F5"
-  refresh()
-  eq(searchList.rows[1].meta.__text, "", "nothing for another search"); eq(searchList.rows[2].meta.__text, "off", "off when not in rotation")
-  eq(searchList.rows[3].meta.__text, "3 deals", "the current search's deal count")
-  assert(find(function(f) return f.__text == "Faction AH · 5% cut" end), "house and cut in the header")
-  eq(A.__text, "1,183 found (all pages) > 63 match your filters", "funnel A, one complete page")
-  eq(B.__text, "> 59 have a fair value > 3 deals +1 " .. HOLLOW .. " thin", "funnel B")
-  eq(more.__text, "|cff808080All listings loaded|r"); eq(load.__shown, false, "no Load more when complete")
-  eq(status.__text, "C · all listings loaded · 1 min ago")
-  eq(nextBtn.__text, "Next search · A (F5)", "the next rotating search, and the key")
-  eq(find(function(f) return f.__text == "Set a key in Key Bindings > QuickFlips" end), nil, "no hint with a key")
-  st.page, st.full, st.at = 3, false, S.time - 12
-  refresh()
-  eq(A.__text, "1,183+ found (cheapest first, page 3) > 63 match your filters", "more on the server")
-  eq(more.__text, "|cffe8b45aMore C listings on the server: press F5 for page 4|r"); eq(more.__w, 304, "beside Load more")
-  eq(load.__shown, true); eq(load.__enabled, true)
-  eq(status.__text, "C · page 3 loaded · 12 s ago"); eq(nextBtn.__text, "Next page · C page 4 (F5)")
-  st.waiting, st.status = "more", "more"; refresh()
-  eq(load.__enabled, false, "a page on its way"); eq(status.__text, "loading page 4...")
-  st.status = "wait"; refresh(); eq(status.__text, "loading page 4...")
-  st.waiting, st.status = nil, "query"; refresh(); eq(status.__text, "searching C...")
-  st.status = "busy"; refresh(); eq(status.__text, "busy, press again")
-  st.status, st.owned, st.replaced = "replaced", false, true; refresh()
-  eq(more.__text, "|cffe8b45aResults were replaced by another search: F5 runs C again|r"); eq(more.__w, 390); eq(load.__shown, false)
-  eq(nextBtn.__text, "Search again · C (F5)"); eq(status.__text, "results replaced by another search")
-  st.replaced, st.status = "closed", "done"; refresh()
-  eq(more.__text, "|cffe8b45aThe Auction House was closed: F5 runs C again|r"); eq(nextBtn.__text, "Search again · C (F5)")
-  st.replaced, st.full = nil, true; refresh()
-  eq(A.__text, "1,183 found (all 3 pages) > 63 match your filters"); eq(more.__text, "|cff808080All 3 pages loaded|r")
-  eq(status.__text, "C · all 3 pages loaded · 12 s ago")
-  st.n.thin, st.n.deals = 0, 1; refresh(); eq(B.__text, "> 59 have a fair value > 1 deal", "no thin part at 0")
+  local d1 = entry(14928, 26969, { v = 69900, wm = 4, wo = 3 }, { name = "Lofty", search = PLATE })
+  local d2 = entry(105, 30000, { v = 100000, ev = "Thin", wm = 4 }, { name = "Thin Belt", search = PLATE })
+  local d3 = entry(101, 90000, 100000, { name = "Dear Belt", search = PLATE })
+  draw({ rows = { d1, d2, d3 }, n = counts({ found = 500, match = 63, priced = 59, deals = 4, thin = 1, left = { suffix = 398, nosuffix = 33, own = 6 } }) })
+  local fun = SB().fun
+  eq(funnelText(), "500+ found (cheapest first, page 1) > 63 match your filters > 59 have a fair value > 4 deals +1 " .. HOLLOW .. " thin")
+  eq(tc(fun.stages[4].num), "ffd100", "deals gold"); eq(tc(fun.stages[5].num), "ffd100", "thin gold"); eq(tc(fun.stages[1].num), "ffffff")
+  eq(tipOf(fun.stages[1]), "The 500 cheapest rows so far, one per item, item level and suffix. The server has more: F5 gets page 2.")
+  eq(tipOf(fun.stages[2]), "437 left out: 398 other suffixes, 33 with no suffix, 6 your own listings. Click to list all 63.")
+  eq(tipOf(fun.stages[3]), "4 have no price: too little data so far.")
+  eq(tipOf(fun.stages[4]), "55 priced listings are not deals: over your 70% limit, under 1g profit, or thin evidence. "
+    .. "Click to list only the 4 deals and 1 thin deal.")
+  eq(tipOf(fun.stages[5]), "1 more passes your rule on thin evidence: hollow star, no sound or chat line.")
+  eq(fun.stages[2].line.__shown, true, "match: the default filter, underlined"); eq(fun.stages[4].line.__shown, false)
+  local r0 = requests()
+  click(fun.stages[4])
+  eq(QF.snipe.filter, "deals"); eq(requests(), r0, "a filter sends nothing")
+  eq(fun.stages[4].line.__shown, true); eq(fun.stages[2].line.__shown, false, "the underline moves")
+  local t = snipeTable()
+  eq(t.rows[1].item, d1); eq(t.rows[2].item, d2, "★ and ☆ rows"); eq(t.rows[3].__shown, false, "no rank 3 row")
+  click(fun.stages[2])
+  eq(QF.snipe.filter, "match"); eq(t.rows[3].item, d3, "every listed row again")
+  QF.snipe.showLeft = true; QF.onDeals[1]()
+  eq(fun.stages[2].line.__shown or fun.stages[4].line.__shown, false, "left-out rows shown: no underline")
+  click(fun.stages[4])
+  eq(QF.snipe.showLeft, false, "a filter click leaves the left-out rows"); eq(fun.stages[4].line.__shown, true)
+  eq(t.rows[1].item, d1); eq(t.rows[3].__shown, false, "and lists the deals")
+  draw({ n = counts({ found = 1183, match = 0, priced = 0, deals = 0 }), full = true, page = 3 })
+  eq(funnelText(), "1,183 found (all 3 pages) > 0 match your filters", "state B: complete, the row ends at its 0")
+  eq(tc(fun.stages[2].num), "e8b45a", "a 0 in amber")
+  eq(tipOf(fun.stages[1]), "Every row the server has for this search.")
+  draw({ n = counts({ found = 500, match = 63, priced = 0, thin = 1 }) })
+  eq(funnelText(), "500+ found (cheapest first, page 1) > 63 match your filters > 0 have a fair value", "state C: no deals or thin part")
+  draw({ n = counts({ found = 500, match = 63, priced = 59, thin = 1 }) })
+  eq(funnelText(), "500+ found (cheapest first, page 1) > 63 match your filters > 59 have a fair value > 0 deals +1 " .. HOLLOW .. " thin",
+    "state D: its 0 is the last stage")
+  eq(tc(fun.stages[4].num), "e8b45a")
+  draw({ n = counts({ found = 0 }), full = true })
+  eq(funnelText(), "0 found > - match your filters > - have a fair value > - deals", "state A: the later stages a dim -")
+  eq(tc(fun.stages[1].num), "e8b45a"); eq(tc(fun.stages[2].num), "8a8580"); eq(tc(fun.stages[4].num), "8a8580")
+  eq(tipOf(fun.stages[3]), nil); eq(fun.stages[2].line.__shown, false)
+  local r1 = requests(); click(fun.stages[4]); eq(QF.snipe.filter, "match", "a dim stage is no filter"); eq(requests(), r1)
+  draw({ page = 0 })
+  eq(funnelText(), "", "empty before a search's first page")
   S.bindKey = nil
-  st.owned, st.full = true, false; refresh()
-  eq(nextBtn.__text, "Next page · C page 4", "no key")
-  eq(more.__text, "|cffe8b45aMore C listings on the server: press Next for page 4|r")
-  assert(find(function(f) return f.__text == "Set a key in Key Bindings > QuickFlips" end), "hint without a key")
-  st.page, st.current, st.owned = 0, nil, false; refresh()
-  eq(A.__text, ""); eq(B.__text, "", "both lines empty before a search's first page"); eq(more.__text, "")
-  eq(status.__text, "No search yet"); eq(nextBtn.__text, "Next search · A")
-  local before = count("C_AuctionHouse.SendBrowseQuery")
-  click(nextBtn)
-  eq(count("C_AuctionHouse.SendBrowseQuery"), before + 1, "Next runs one query")
-  eq(searchList.rows[1].__locked, true, "and the search list selects that search")
-  st.n, st.status = counts(), nil
+end)
+
+T("more-pages line: the texts with the key and without; Load more's one request; Show left-out toggles and sends nothing", function()
+  S.bindKey = "F5"
+  local B = SB()
+  draw({ page = 2, n = counts({ found = 1000, match = 3 }), left = { entry(301, 1000, 100000, { left = "own" }) } })
+  eq(moreText(), "More Plate listings on the server: press F5 for page 3 · "); eq(B.loadLink.__shown, true)
+  eq(tc(B.more), "e8b45a", "amber"); eq(tipOf(B.loadLink), "Gets the next page of this search, the same as F5. Sends 1 search.")
+  eq(B.leftLink.__shown, true); eq(B.leftLink.__text, "Show left-out (1)")
+  eq(tipOf(B.leftLink), "Lists the rows your filters left out, with the reason. Sends nothing.")
+  local m0 = count("C_AuctionHouse.RequestMoreBrowseResults")
+  click(B.loadLink)
+  eq(count("C_AuctionHouse.RequestMoreBrowseResults"), m0 + 1, "Load more: one request"); eq(B.loadLink.__enabled, false, "a page on its way")
+  click(B.loadLink)
+  eq(count("C_AuctionHouse.RequestMoreBrowseResults"), m0 + 1, "nothing more while it comes")
+  local r0 = requests()
+  click(B.leftLink)
+  eq(QF.snipe.showLeft, true); eq(B.leftLink.__text, "Show matches (3)"); eq(requests(), r0, "nothing sent")
+  click(B.leftLink)
+  eq(QF.snipe.showLeft, false)
+  draw({ owned = false, replaced = true })
+  eq(moreText(), "Results were replaced by another search: F5 runs Plate again"); eq(B.loadLink.__shown, false)
+  draw({ owned = false, replaced = "closed" })
+  eq(moreText(), "The Auction House was closed: F5 runs Plate again")
+  draw({ full = true, page = 3 })
+  eq(moreText(), "All 3 pages loaded"); eq(tc(B.more), "c2bcb2", "complete: the secondary colour")
+  draw({ full = true, page = 1 })
+  eq(moreText(), "All listings loaded")
+  S.bindKey = nil
+  draw({})
+  eq(moreText(), "More Plate listings on the server: press Next for page 2 · ", "no key bound")
+  assert(not find(function(f) return type(f.__text) == "string" and f.__text:find("Explore") end), "no Explore link")
+end)
+
+T("rows: name, star slot, badges, meta, Price, Fair value with pips, the verdict chip, Profit; ★ tint and edge; left out at 0.6", function()
+  setAH(true)
+  local open = search { name = "Open", maxPct = 0, minEv = "Solid" }
+  local d1 = entry(14928, 26969, { v = 69900, wm = 4, wo = 3 }, { lvl = 55, sfx = 14333, slot = "Legs", req = 50, page = 2, isNew = true,
+    uncollected = true, name = "Lofty Legguards", search = PLATE, ilvl = 55 })
+  local d2 = entry(103, 4500, nil, { vendor = 6100, q = 3, name = "Axe", search = PLATE })
+  local d3 = entry(105, 30000, { v = 100000, ev = "Thin", wm = 4 }, { name = "Thin Belt", search = PLATE })
+  local d4 = entry(101, 90000, 100000, { name = "Dear Belt", search = PLATE })
+  local d5 = entry(107, 55000, 60000, { search = open, name = "Small Belt", qty = 3 })
+  local d6 = entry(109, 120000, { v = 100000, ev = "Solid" }, { name = "High Belt", search = PLATE })
+  draw({ page = 2, rows = { d1, d2, d3, d4, d5, d6 }, opened = d1, n = counts({ found = 1000, match = 6, deals = 2, thin = 1 }) })
+  local r = snipeTable().rows
+  eq(r[1].name.__text, "|cff1eff00Lofty Legguards|r", "the name in its quality colour")
+  eq(r[1].star.__shown, true); eq(r[1].star.__atlas, "auctionhouse-icon-favorite", "★: the full star art")
+  eq(r[3].star.__atlas, "auctionhouse-icon-favorite-off", "☆: the hollow star art")
+  eq(r[1].tint.__shown, true, "★: the deal tint"); eq(r[1].bar.__shown, true, "and the 4 px gold edge")
+  eq(r[3].star.__shown, true, "☆ in the star slot"); eq(r[3].tint.__shown, false, "no tint on ☆"); eq(r[3].bar.__shown, false)
+  eq(r[4].star.__shown, false, "no star"); eq(r[4].tint.__shown, false)
+  eq(tipOf(r[1].starTip), "Passes this search's rule: at most 70% of fair value, at least 1g profit, Some evidence or better.")
+  eq(tipOf(r[3].starTip), "Passes your rule on thin evidence: listed with the deals, no sound or chat line.")
+  eq(r[1].sel.__shown, true, "the opened row: the selected fill"); eq(r[2].sel.__shown, false)
+  eq(r[1].selEdge.t.__shown and r[1].selEdge.l.__shown, true, "and its 1 px edge"); eq(r[2].selEdge.t.__shown, false)
+  eq(r[1].badges.new.__shown and r[1].badges.uncollected.__shown, true, "NEW and Uncollected")
+  eq(tipOf(r[1].badges.new), "First seen this session"); eq(tipOf(r[1].badges.uncollected), "An appearance you haven't collected")
+  eq(r[2].badges.vendor.__shown, true); eq(tipOf(r[2].badges.vendor), "Priced under what a vendor pays")
+  eq(r[1].meta.__text, "Legs · Req. 50 · ilvl 55 · page 2", "slot, level, the ★ reason, the newest page")
+  eq(r[2].meta.__text, "Vendor pays 61s 00c"); eq(r[3].meta.__text, "Thin evidence: " .. HOLLOW .. " only")
+  eq(r[4].meta.__text, "Over your 70% limit"); eq(r[5].meta.__text, "Profit under your 1g · ×3", "and the 3 of them")
+  eq(r[6].meta.__text, "Above fair value")
+  eq(r[1].cells[2].__text, "2g 69s 69c", "price mode: copper when not 0"); eq(r[1].cells[3].__text, "6g 99s", "table mode")
+  eq(r[1].pips.__shown, true); eq(r[2].cells[3].__text, "|cffc2bcb2-|r", "no fair value"); eq(r[2].pips.__shown, false)
+  eq(pipsOn(r[1].pips) .. pipsOn(r[3].pips) .. pipsOn(r[6].pips), "213", "pips filled: Some 2, Thin 1, Solid 3")
+  eq(r[1].vchip.label.__text, "39%"); eq(r[1].vchip.band, "Very low"); eq(r[4].vchip.band, "Fair")
+  eq(r[1].cells[5].__text, "|cff5fe08f" .. Core.moneyText(d1.v.sort, "signed") .. "|r", "rank 1: the sort profit, signed")
+  eq(r[4].cells[5].__text, "|cff5fe08f+49s|r", "rank 3: its profit")
+  eq(r[6].cells[5].__text, "|cffff8a7a" .. Core.moneyText(d6.v.profit, "signed") .. "|r", "a loss in the minus colour")
+  for _, row in ipairs(r) do
+    eq(table.concat(row.__clicks or {}, ","), "LeftButtonUp", "the left button only")
+    eq(row.__scripts.OnMouseUp, nil, "no right-click handler")
+  end
+  -- the long name moves the badges to line 2; the meta text follows them
+  d4.isNew, d4.name = true, "A name long enough to push the badges off the first line"
+  QF.onDeals[1]()
+  eq(lastPt(r[4].badges.new)[2] .. "," .. lastPt(r[4].badges.new)[3], "40,-20", "the badge starts line 2"); eq(r[4].badges.new.__h, 18)
+  eq(lastPt(r[4].meta)[2], 40 + r[4].badges.new.__w + 6, "the meta text follows the line-2 badges")
+  eq(lastPt(r[1].meta)[2], 40, "with the badges on line 1 the meta text starts line 2")
+  eq(r[1].badges.new.__h, 20, "line 1 badges stay 20 tall"); eq(lastPt(r[1].badges.new)[3], -2)
+  eq(r[4].name.__w, 296, "a long name stops at 296 px, so it ends in ..."); eq(r[1].name.__w, #r[1].name.__text * 6, "a short one: its width")
+  d4.isNew, d4.name = nil, "Dear Belt"
+  -- the badge order: NEW, Uncollected, Risky, Vendor flip
+  local all4 = entry(103, 4500, nil, { vendor = 6100, isNew = true, uncollected = true, name = "Axe", search = PLATE })
+  all4.st = { obs = 5, str = 0.19 }
+  draw({ rows = { all4 } })
+  local xs = {}
+  for i, k in ipairs({ "new", "uncollected", "risky", "vendor" }) do
+    eq(r[1].badges[k].__shown, true, k); xs[i] = lastPt(r[1].badges[k])[2]
+  end
+  eq(xs[1] < xs[2] and xs[2] < xs[3] and xs[3] < xs[4], true, "left to right: " .. table.concat(xs, ","))
+  draw({ rows = { entry(110, 30000, { v = 100000, ev = "Some" }, { search = search { name = "S", minEv = "Solid", maxPct = 0.7 } }) } })
+  eq(r[1].meta.__text, "Some evidence: you ask Solid", "the search's own evidence minimum")
+  -- no price, loading, left out
+  local d7 = entry(106, 5000, nil, { name = "Plain Belt", search = PLATE })
+  local d8 = entry(207, 1000, 100000, { loading = true, search = PLATE })
+  draw({ rows = { d7, d8 }, left = { entry(303, 1000, 100000, { left = "suffix", sfxName = "of the Bear", search = PLATE }) } })
+  eq(r[1].meta.__text, "No price: too few prices"); eq(r[1].vchip.label.__text, "No price"); eq(r[1].cells[5].__text, "|cffc2bcb2-|r")
+  eq(tipOf(r[1].vchip), "No price: no similar items, no history", "the No price chip says why")
+  eq(r[2].meta.__text, "Loading name...")
+  click(SB().leftLink)
+  eq(r[1].meta.__text, "Left out: other suffix"); eq(r[1].__alpha, 0.6, "left-out rows drawn at 0.6")
+  eq(r[1].vchip.__shown, false); eq(r[1].cells[4].__text, "|cffc2bcb2-|r", "% of fair: -"); eq(r[1].cells[5].__text, "|cffc2bcb2-|r")
+  eq(r[1].star.__shown, false)
+  click(SB().leftLink)
+  -- the row click and hover
+  draw({ rows = { d1 } })
+  local q0 = count("C_AuctionHouse.SendSearchQuery")
+  click(r[1])
+  eq(count("C_AuctionHouse.SendSearchQuery"), q0 + 1, "a row click: one item search")
+  r[1].__scripts.OnEnter(r[1])
+  eq(table.concat(lastCall("GameTooltip:SetItemKey").args, ","), "14928,55,14333", "the row's ItemKey")
+  eq(QF.snipe.tip.d, d1, "the tooltip block reads this row")
+  r[1].__scripts.OnLeave(r[1])
+  draw({ page = 0 })
+end)
+
+T("rows: every meta reason the table lists; x3 only from 3; Fair value in table money; the star tip's evidence words", function()
+  setAH(true)
+  local r = snipeTable().rows
+  local vary = entry(117, 5000, nil, { search = PLATE })
+  vary.f.why = "vary"
+  local two = entry(116, 55000, 60000, { search = search { name = "Open", maxPct = 0, minEv = "Solid" }, qty = 2 })
+  local cents = entry(115, 30000, { v = 69901 }, { search = PLATE })
+  draw({ rows = { vary, two, cents } })
+  eq(r[1].meta.__text, "No price: prices vary a lot")
+  eq(r[2].meta.__text, "Profit under your 1g", "2 of them: no x2")
+  eq(r[3].cells[3].__text, "6g 99s", "Fair value in table money: no copper (price money reads 6g 99s 01c)")
+  draw({ showLeft = true, n = counts({ found = 10, match = 5 }), left = { entry(304, 1000, 100000, { left = "ilvl", lvl = 62, search = PLATE }),
+    entry(305, 1000, 100000, { left = "nosuffix", search = PLATE }), entry(306, 1000, 100000, { left = "own", search = PLATE }),
+    entry(307, 1000, 100000, { left = "commodity", search = PLATE }), entry(308, 1000, 100000, { left = "nobuy", search = PLATE }) } })
+  eq(r[1].meta.__text, "Left out: item level 62", "the row's own item level")
+  eq(r[2].meta.__text .. "|" .. r[3].meta.__text .. "|" .. r[4].meta.__text .. "|" .. r[5].meta.__text,
+    "Left out: no suffix|Left out: your own listing|Left out: stackable|Left out: no buyout")
+  local thin = search { name = "T", maxPct = 0.7, minEv = "Thin" }
+  local solid = search { name = "S", maxPct = 0.7, minEv = "Solid" }
+  draw({ rows = { entry(118, 30000, { v = 100000, ev = "Thin" }, { search = thin }), entry(119, 30000, { v = 100000, ev = "Solid" }, { search = solid }) } })
+  eq(r[1].star.__atlas, "auctionhouse-icon-favorite", "Thin counts in full for this search")
+  eq(tipOf(r[1].starTip), "Passes this search's rule: at most 70% of fair value, at least 1g profit, Thin evidence or better.")
+  eq(tipOf(r[2].starTip), "Passes this search's rule: at most 70% of fair value, at least 1g profit, Solid evidence.")
+  draw({ page = 0 })
+end)
+
+T("rows: Risky from the ledger or the sell-through; You hold N for the exact name only, with its tooltip", function()
+  local a = entry(105, 20000, 100000, { name = "Sinker", search = PLATE })
+  local b = entry(106, 30000, 100000, { name = "Floater", search = PLATE })
+  a.st = { obs = 5, str = 0.19 }
+  draw({ rows = { a, b } })
+  local r = snipeTable().rows
+  eq(r[1].badges.risky.__shown, true, "sell-through 19% over 5 scans"); eq(r[2].badges.risky.__shown, false)
+  eq(tipOf(r[1].badges.risky), "Risky: only 19% of its listings sold, over 5 scans")
+  eq(r[1].badges.risky.label.__text, "Risky", "the badge's word")
+  S.byName = { Floater = { item = { n = 2, wins = 0, medianROI = -0.01 }, open = {} },
+    Sinker = { open = { { cost = 9288, posted = true, ask = 39900 }, { cost = 100 } } } }
+  QF.onDeals[1]()
+  eq(r[2].badges.risky.__shown, true); eq(tipOf(r[2].badges.risky), "Risky: you lost money on 2 of 2 flips")
+  eq(r[1].yours.__shown, true); eq(r[1].yours.label.__text, "You hold 2")
+  eq(tipOf(r[1].yours), "You bought one at 92s 88c and have it listed at 3g 99s (2 in all). Buy another only if you can sell both.")
+  eq(r[2].yours.__shown, false, "no open lot")
+  S.byName = { ["Sinker of the Bear"] = { open = { { cost = 100 } } } }
+  QF.onDeals[1]()
+  eq(r[1].yours.__shown, false, "another suffix of the item is not this one")
+  a.name = "Sinker of the Defender"
+  QF.onDeals[1]()
+  eq(r[1].yours.__shown, false, "nor for a row with its own suffix")
+  a.name = "Sinker"
+  S.byName = { Sinker = { open = { { cost = 9288 } } } }
+  QF.onDeals[1]()
+  eq(tipOf(r[1].yours), "You bought one at 92s 88c and it is in your bags. Buy another only if you can sell both.")
+  S.byName = nil
+  draw({ page = 0 })
+end)
+
+T("detail strip: the placeholder, the ruler, fair value with pips and sources, each verdict sentence, Market > sends nothing", function()
+  local D = SB().detail
+  draw({})
+  eq(D.hint.__shown, true); eq(D.hint.__text, "Click a row to see where its price sits and get Buy ready."); eq(D.verdict.__shown, false)
+  local lofty = entry(14928, 26969, { v = 69900, wm = 4, wo = 3 }, { name = "Lofty", search = PLATE, slot = "Legs" })
+  lofty.f.vm, lofty.f.vo, lofty.f.range = 74900, 63300, "req. 47-53"
+  lofty.class, lofty.sub, lofty.inv = 4, 4, 7
+  lofty.v.lost = 0
+  draw({ opened = lofty })
+  eq(D.hint.__shown, false); eq(D.ruler.__shown, true)
+  eq(D.fair.__text, "Fair value 6g 99s"); eq(D.ev.__text, "Some evidence"); eq(pipsOn(D.pips), 2, "Some: 2 pips")
+  eq(D.src.__text, "4 similar plate legs (req. 47-53), typical 7g 49s · 3 listings at your last scan, typical 6g 33s · no sales seen yet")
+  eq(D.verdict.__text, STAR .. " Deal: 39% of fair value, about " .. QF.ui.signed(lofty.v.profit) .. " profit after the 5% cut.",
+    "no deposit part with no lost deposit")
+  lofty.v.lost = 2534
+  QF.onDeals[1]()
+  eq(D.verdict.__text, STAR .. " Deal: 39% of fair value, about " .. QF.ui.signed(lofty.v.profit) .. " profit after the 5% cut and a 25s 34c deposit.")
+  local cut = QF.cut
+  QF.cut = function() return 0.15 end -- the Goblin AH
+  QF.onDeals[1]()
+  eq(D.verdict.__text, STAR .. " Deal: 39% of fair value, about " .. QF.ui.signed(lofty.v.profit) .. " profit after the 15% cut and a 25s 34c deposit.",
+    "the house's own cut")
+  QF.cut = cut
+  local function sentence(d) draw({ opened = d }); return D.verdict.__text end
+  eq(sentence(entry(103, 4500, nil, { vendor = 6100, search = PLATE })), STAR .. " Vendor flip: a vendor pays 61s 00c for it, 16s 00c more than this price.")
+  eq(sentence(entry(105, 33600, { v = 67200, ev = "Thin", wm = 4 }, { search = PLATE })),
+    HOLLOW .. " Thin deal at 50% of fair value: only 4 similar items back it, so no sound or chat line.")
+  eq(D.ev.__text, "Thin evidence"); eq(pipsOn(D.pips), 1, "Thin: 1 pip")
+  draw({ opened = entry(114, 30000, { v = 100000, ev = "Solid" }, { search = PLATE }) })
+  eq(D.ev.__text, "Solid evidence"); eq(pipsOn(D.pips), 3, "Solid: 3 pips")
+  eq(sentence(entry(107, 9212, 15000, { search = PLATE })), "Not starred: profit about |cff5fe08f+49s 38c|r, under your 1g minimum; the price is 61% of fair value.")
+  eq(sentence(entry(108, 34500, 39900, { search = PLATE })), "Not a deal: 86% of fair value is over your 70% limit; about |cff5fe08f+33s 05c|r profit.")
+  eq(sentence(entry(109, 46700, 39900, { search = PLATE })), "Not a deal: the price is above fair value (117%).")
+  eq(sentence(entry(110, 30000, { v = 100000, ev = "Some" }, { search = search { name = "S", minEv = "Solid", maxPct = 0.7 } })),
+    "Not starred: Some evidence; this search asks for Solid.")
+  eq(sentence(entry(111, 5000, nil, { search = PLATE })), "No fair value yet: no similar items, no history.")
+  eq(D.fair.__text, "No fair value yet"); eq(D.src.__text, "No similar items, no history"); eq(D.ruler.__shown, false)
+  eq(sentence(entry(112, 5000, 100000, { loading = true, search = PLATE })), "Name still loading: checked again when it arrives.")
+  eq(sentence(entry(113, 5000, 100000, { left = "suffix", sfxName = "of the Wolf", search = PLATE })),
+    "Left out: other suffix (of the Wolf). Show matches to go back.")
+  local shown
+  local real = QF.showMarket
+  QF.showMarket = rec("QF.showMarket", function(x) shown = x end)
+  local r0 = requests()
+  click(D.market)
+  eq(shown, QF.snipe.opened, "Market > opens the row's item"); eq(requests(), r0, "and sends nothing")
+  eq(tipOf(D.market), "Opens this item in the Market tab. Sends nothing.")
+  QF.showMarket = real
+  draw({ page = 0 })
+end)
+
+T("footer: the status words; Next's labels, key cap and primary look before a search; Buy's labels and the name line", function()
+  setAH(true)
+  db.searches = { search { name = "A" }, search { name = "B" } }
+  local B = SB()
+  S.bindKey = "F5"
+  draw({ current = false, i = 0, page = 0, status = false })
+  eq(B.status.__text, "No search yet"); eq(B.next.__text, "Next search · A"); eq(B.next.kind, "primary", "before any search: primary")
+  eq(tipOf(B.next), "Runs A, the next search in rotation. Sends 1 search.")
+  local cap = find(function(f) return f.__parent == B.next and rawget(f, "label") end)
+  eq(cap.__shown, true); eq(cap.label.__text, "F5", "the key cap")
+  local nfs = B.next:GetFontString()
+  eq(lastPt(nfs)[2], math.floor((248 - nfs.__w - (cap.__w + 6)) / 2), "the label and its key cap centred as a pair")
+  draw({ current = db.searches[1], page = 1, status = "done" })
+  eq(B.status.__text, "A · page 1 loaded · 12 s ago"); eq(B.next.__text, "Next page · A page 2"); eq(B.next.kind, "secondary")
+  eq(tipOf(B.next), "Gets page 2 of A. Sends 1 search.")
+  db.searches[1].name = "A search name far too long for the Next button"
+  QF.onDeals[1]()
+  eq(B.next:GetFontString().__w, 248 - 16 - cap:GetWidth() - 6, "a long label ends where the key cap's room starts")
+  db.searches[1].name = "A"
+  for st, text in pairs({ closed = "Open the Auction House", busy = "Busy: press again", none = "No saved searches yet",
+    opening = "Checking...", target = "Ready to buy", nolisting = "Sold out: someone bought it", gone = "Sold out: next one isn't a deal",
+    replaced = "Replaced by another search", query = "Searching A...", more = "Loading page 2..." }) do
+    draw({ current = db.searches[1], page = 1, status = st })
+    eq(B.status.__text, text, st)
+  end
+  draw({ current = db.searches[1], page = 3, full = true, status = "done" })
+  eq(B.status.__text, "A · all 3 pages loaded · 12 s ago"); eq(B.next.__text, "Next search · B")
+  draw({ current = db.searches[1], page = 1, owned = false, replaced = true })
+  eq(B.next.__text, "Search again · A"); eq(tipOf(B.next), "Runs A again. Sends 1 search.")
+  S.bindKey = nil
+  QF.onDeals[1]()
+  eq(cap.__shown, false, "no key: no cap"); eq(tipOf(B.next), "Runs A again. Sends 1 search. Set a key in Key Bindings > QuickFlips.")
+  -- Buy
+  local buy = B.buy
+  draw({ target = false })
+  eq(buy.__text, "Click a deal to check it, then Buy"); eq(buy.__enabled, false); eq(B.nameLine.__text, "")
+  draw({ status = "opening" })
+  eq(buy.__text, "Checking...")
+  draw({ target = { auctionID = 1, buyout = 26969, name = "Lofty Legguards", key = "1:0:0:0", t = S.time } })
+  eq(buy.__text, "Buy · 2g 69s 69c"); eq(buy.__enabled, true); eq(B.nameLine.__text, "Lofty Legguards", "the name over Buy")
+  S.money = 100
+  QF.onDeals[1]()
+  eq(buy.__text, "Not enough gold"); eq(buy.__enabled, false)
+  S.money = 10 ^ 9
+  setAH(false)
+  QF.onDeals[1]()
+  eq(buy.__text, "Open the Auction House")
+  setAH(true)
+  draw({ page = 0 })
+end)
+
+T("state card: before a search, A, B, C and D with their buttons; what each sends; the thin link opens the editor with Thin", function()
+  S.bindKey = "F5"
+  local p = plate({ minLevel = 58, maxLevel = 60, qualities = { 4 } })
+  db.searches = { p }
+  local card = SB().card
+  draw({ current = false, i = 0, page = 0 })
+  eq(noteText(), "Press F5 or click Plate to search."); eq(card.bar.__shown, false, "no stage is 0 yet")
+  S.bindKey = nil
+  QF.onDeals[1]()
+  eq(noteText(), "Click Next or Plate to search. Tip: set a key in Key Bindings > QuickFlips.")
+  db.searches = {}
+  QF.onDeals[1]()
+  eq(noteText(), "Make a saved search with + New search, then click Next.")
+  db.searches = { p }
+  S.bindKey = "F5"
+  draw({ current = p, full = true })
+  eq(noteText(), "The Auction House has no listings for this search right now. It asked for: Plate armor, required level 58-60, Epic. "
+    .. "Try a wider level range or Rare quality.")
+  eq(card.bar.__shown, true, "a 0 stage: the amber bar")
+  eq(card.buttons.edit.__shown, true); eq(card.buttons.load.__shown, false); eq(card.buttons.scan.__shown, false)
+  draw({ current = p, n = counts({ found = 500, left = { suffix = 431, nosuffix = 63, own = 6 } }), left = { entry(301, 1000, 100000, { left = "own" }) } })
+  eq(noteText(), "None of the first 500 cheapest ends in any of your 4 suffixes: 431 have other suffixes, 63 none, 6 are yours. "
+    .. "More are on the server: press F5 for page 2.")
+  eq(card.buttons.load.__shown and card.buttons.left.__shown and card.buttons.edit.__shown, true, "Load more, Show left-out, Edit search")
+  local m0 = count("C_AuctionHouse.RequestMoreBrowseResults")
+  click(card.buttons.load)
+  eq(count("C_AuctionHouse.RequestMoreBrowseResults"), m0 + 1, "Load more: one request")
+  local r0 = requests()
+  click(card.buttons.left)
+  eq(QF.snipe.showLeft, true); eq(card.buttons.left.__text, "Hide left-out", "the card stays with Hide left-out")
+  click(card.buttons.left)
+  eq(requests(), r0, "Show / Hide left-out send nothing")
+  click(card.buttons.edit)
+  eq(editorFrame().__shown, true, "Edit search opens the editor"); eq(requests(), r0, "nothing sent")
+  click(find(function(f) return f.__text == "Cancel" and f.__parent == editorFrame() end))
+  draw({ current = p, full = true, n = counts({ found = 500, left = { suffix = 431, nosuffix = 63, own = 6 } }), left = { entry(301, 1000, 100000, { left = "own" }) } })
+  eq(card.buttons.load.__shown, false, "every page loaded: no Load more"); eq(card.buttons.left.__shown, true)
+  local none = entry(201, 30000, nil, { search = PLATE })
+  draw({ current = p, full = true, rows = { none }, noScan = true, n = counts({ found = 1, match = 1 }) })
+  eq(noteText(), "QuickFlips prices items from a full scan of the Auction House, and you haven't scanned yet. Scan now: about a "
+    .. "minute, and it can run once every 15 minutes.")
+  eq(card.buttons.scan.__shown, true); eq(card.buttons.scan.kind, "primary"); eq(card.buttons.scan.__w, 200); eq(card.buttons.scan.__h, 44)
+  eq(card.__h, 44 + 16, "the card: its tallest button (taller than the text) plus 16")
+  local scans = count("QF.startScan")
+  click(card.buttons.scan)
+  eq(count("QF.startScan"), scans + 1, "Scan now: one scan")
+  S.scan = { running = false, nextIn = 702 }
+  QF.onDeals[1]()
+  eq(card.buttons.scan.__text, "Next scan in 11:42"); eq(card.buttons.scan.__enabled, false, "the cooldown")
+  S.scan = nil
+  local thin = entry(105, 33600, { v = 67200, ev = "Thin", wm = 4 }, { name = "High Chief's Legguards", search = p })
+  local close = entry(108, 34500, 39900, { name = "Templar Crown", search = p })
+  draw({ current = p, rows = { thin, close }, n = counts({ found = 500, match = 2, priced = 2, thin = 1 }) })
+  eq(noteText(), "No " .. STAR .. " deals right now. Closest: Templar Crown at 86% of fair value (your limit is 70%). High Chief's "
+    .. "Legguards is a " .. HOLLOW .. " thin deal at 50%: only 4 similar items back its fair value. This is page 1 of the cheapest: "
+    .. "press F5 for page 2.")
+  eq(card.buttons.thin.__shown, true)
+  local tp, lp = card.text.__points, card.buttons.thin.__points
+  eq(tp[#tp][1] .. "|" .. lp[#lp][1], "TOPLEFT|TOPLEFT", "a lone link sits under the text"); eq(lp[#lp][2], card.text)
+  eq(card.text.__w, 696, "the text takes the card's width")
+  r0 = requests()
+  local saved = p.minEv
+  click(card.buttons.thin)
+  local ed = editorFrame()
+  eq(ed.__shown, true); eq(ed.ev.i, 1, "Evidence at least: Thin"); eq(p.minEv, saved, "not saved until Save"); eq(requests(), r0)
+  click(find(function(f) return f.__text == "Cancel" and f.__parent == ed end))
+  eq(p.minEv, saved, "Cancel keeps the search as it was")
+  draw({ current = p, rows = { thin, close }, n = counts({ found = 500, match = 2, priced = 2, deals = 1 }) })
+  eq(noteText(), nil, "★ deals listed: no card")
+  S.bindKey = nil
+  draw({ page = 0 })
+end)
+
+-- Saved-search editor v2 (8) -------------------------------------------------------------------------------------
+local function openOn(s) -- the editor on saved search s (or a new one)
+  db.searches = { s }
+  draw({ current = s })
+  click(SB().editBtn)
+  return editorFrame()
+end
+local function chipNamed(list, name) for _, c in ipairs(list) do if c.label.__text == name then return c end end end
+local function shownSlots(ed)
+  local t = {}
+  for _, c in ipairs(ed.schips) do if c.__shown then t[#t + 1] = c.label.__text end end
+  return table.concat(t, ",")
+end
+local function save(ed) click(find(function(f) return f.__text == "Save" and f.__parent == ed end)) end
+
+T("editor: type chips to classes and back; all six as the plain 4; an unknown entry kept; an old plain search byte for byte", function()
+  local ed = openOn(search { name = "W", classes = { 2 } })
+  eq(chipNamed(ed.tchips, "Weapons").on, true); eq(chipNamed(ed.tchips, "Plate").on, false); eq(ed.allSlots.__shown, false, "no armor: no slots")
+  save(ed)
+  eq(dump(db.searches[1].classes), dump({ 2 }), "Weapons: the plain class 2, byte for byte")
+  for _, old in ipairs({ { 4 }, { 9 }, { 15 }, { 4, 2 } }) do
+    ed = openOn(search { name = "O", classes = old })
+    save(ed)
+    eq(dump(db.searches[1].classes), dump(old), "an old plain search: " .. dump(old))
+  end
+  ed = openOn(search { name = "A", classes = { 4 } })
+  for _, n in ipairs({ "Cloth", "Leather", "Mail", "Plate", "Shields", "Jewelry & other" }) do eq(chipNamed(ed.tchips, n).on, true, n .. " on") end
+  click(chipNamed(ed.tchips, "Mail")); click(chipNamed(ed.tchips, "Plate")); click(chipNamed(ed.tchips, "Shields"))
+  click(chipNamed(ed.tchips, "Jewelry & other"))
+  save(ed)
+  eq(dump(db.searches[1].classes), dump({ 4, AR(1), AR(2) }), "Cloth + Leather")
+  ed = openOn(search { name = "J", classes = {} })
+  click(chipNamed(ed.tchips, "Jewelry & other"))
+  save(ed)
+  eq(dump(db.searches[1].classes), dump({ 4, AR(0) }), "Jewelry & other is the Generic subclass 0, not Cloth")
+  ed = openOn(search { name = "K", classes = { 4, AR(4), { class = 2, sub = 7 } } })
+  save(ed)
+  eq(dump(db.searches[1].classes), dump({ 4, AR(4), { class = 2, sub = 7 } }), "a weapon subclass entry kept as it is")
+  ed = openOn(search { name = "R", classes = {} })
+  click(chipNamed(ed.tchips, "Recipes")); click(chipNamed(ed.tchips, "Other"))
+  save(ed)
+  eq(dump(db.searches[1].classes), dump({ 9, 15 }))
+end)
+
+T("editor: only the chosen types' slots; All slots saves none; a few save one each; the old slots note, its popover, the second search", function()
+  local p = plate()
+  local ed = openOn(p)
+  eq(shownSlots(ed), "Head,Shoulder,Chest,Wrist,Hands,Waist,Legs,Feet", "Plate: its 8 slots, never Neck or Back")
+  eq(ed.allSlots.on, true, "all 8 picked: All slots")
+  eq(ed.note.__shown, true); eq(ed.note.label.__text, "Save removes 5 slots that never match")
+  eq(tipOf(ed.allSlots), "All 8 plate slots: sends one filter. Pick a few to send one per slot.")
+  click(chipNamed(ed.tchips, "Cloth"))
+  eq(shownSlots(ed), "Head,Shoulder,Back,Chest,Wrist,Hands,Waist,Legs,Feet", "Cloth adds Back")
+  eq(ed.note.label.__text, "Save removes 4 slots that never match", "Back can match now")
+  click(chipNamed(ed.tchips, "Cloth"))
+  local r0 = requests()
+  local before = dump(p)
+  click(ed.note.details)
+  eq(ed.pop.__shown, true, "details: the popover")
+  eq(ed.pop.body.__text, "Your old Plate search also ticked Neck, Back, Finger, Trinket and Off-hand. No Plate item uses those slots, "
+    .. "so they never matched anything. Save removes them.")
+  eq(ed.pop.after.__text, "Cloth cloaks + Jewelry & other, with the same 4 suffixes, levels and deal rule. Sends nothing.")
+  click(find(function(f) return f.__text == "Make a second search for cloaks & jewelry" end))
+  eq(#db.searches, 2, "saved as its own search"); local s2 = db.searches[2]
+  eq(s2.name, "Cloaks & jewelry"); eq(dump(s2.classes), dump({ 4, AR(1), AR(0), AR(nil, 16), AR(nil, 2), AR(nil, 11), AR(nil, 12), AR(nil, 23) }))
+  eq(dump(s2.suffixes), dump(p.suffixes)); eq(s2.minLevel .. "-" .. s2.maxLevel, "45-60"); eq(s2.maxPct, 0.7)
+  eq(ed.pop.__shown, false); eq(ed.status.__text, 'Saved a second search, "Cloaks & jewelry". Sent nothing.')
+  eq(db.searches[1], p, "the edited search itself is not saved"); eq(dump(p), before, "nor changed"); eq(requests(), r0, "nothing sent")
+  click(ed.note.details)
+  click(find(function(f) return f.__text == "Make a second search for cloaks & jewelry" end))
+  eq(db.searches[3].name, "Cloaks & jewelry 2", "a taken name gets a number")
+  save(ed)
+  eq(dump(db.searches[1].classes), dump({ 4, AR(4) }), "Save drops the impossible slots and, all 8 picked, the slot entries")
+  eq(ed.note.label.__text, "|cff5fe08fRemoved Neck, Back, Finger, Trinket and Off-hand.|r")
+  ed = openOn(search { name = "L", classes = { 4, AR(4) } })
+  click(chipNamed(ed.schips, "Legs")); click(chipNamed(ed.schips, "Chest"))
+  eq(ed.allSlots.on, false)
+  save(ed)
+  eq(dump(db.searches[1].classes), dump({ 4, AR(4), AR(nil, 5), AR(nil, 7) }), "two slots: one entry each")
+  ed = openOn(db.searches[1])
+  eq(chipNamed(ed.schips, "Legs").on and chipNamed(ed.schips, "Chest").on, true, "they open picked")
+  click(ed.allSlots)
+  save(ed)
+  eq(dump(db.searches[1].classes), dump({ 4, AR(4) }), "All slots saves no slot entry")
+  ed = openOn(db.searches[1])
+  for _, c in ipairs(ed.schips) do if c.__shown then click(c) end end
+  save(ed)
+  eq(dump(db.searches[1].classes), dump({ 4, AR(4) }), "every shown slot picked one by one: no slot entry either")
+end)
+
+T("editor: Evidence at least and Similar items are saved and used; the read-back follows every change", function()
+  local ed = openOn(search { name = "E", classes = { 4, AR(4) }, suffixes = {} })
+  eq(ed.ev.i, 2, "Some by default"); eq(ed.inputs.sim.__text, "3", "opt.sim for an old search")
+  click(ed.ev.parts[1])
+  eq(ed.ev.i, 1)
+  assert(ed.read.__text:find("Thin evidence or better.", 1, true), ed.read.__text)
+  ed.inputs.sim.__text = "5"
+  save(ed)
+  local s = db.searches[1]
+  eq(s.minEv, "Thin"); eq(s.sim, 5)
+  eq(QF.ruleOf(s).minEv, "Thin", "the rule reads it")
+  -- a Thin row: ★ with Thin, ☆ with Some
+  MARKET["105"] = { v = 100000, ev = "Thin", wm = 4 }
+  S.browse = { browseRow(105, 30000) }
+  setAH(true)
+  QF.runSearch(s)
+  browse()
+  eq(QF.snipe.rows[1].v.star, "full", "Thin counts in full")
+  eq(lastCall("QF.ctx").args[1], 5, "the batch's ctx gets the search's similar window")
+  s.minEv = nil
+  QF.snipe.filter = "deals"
+  QF.runSearch(s)
+  eq(QF.snipe.filter, "match", "a new search lists every row again")
+  browse()
+  eq(QF.snipe.rows[1].v.star, "hollow", "Some again: ☆")
+  MARKET["105"] = nil
+end)
+
+T("editor: Similar items, uncollected and the two chips round-trip on Save; a new search starts at opt.sim; no negatives", function()
+  local ed = openOn(search { name = "R", classes = { 4, AR(4) }, sim = 5, uncollected = true })
+  eq(ed.inputs.sim.__text, "5", "the search's own Similar items, not opt.sim's 3")
+  eq(ed.uncollected.__checked, true, "Only appearances I haven't collected, as saved")
+  eq(ed.rotate.on and ed.sound.on, true, "both chips on")
+  tick(ed.uncollected, false)
+  click(ed.rotate); click(ed.sound)
+  eq(ed.rotate.on or ed.sound.on, false, "a click toggles each chip")
+  save(ed)
+  local x = db.searches[1]
+  eq(x.sim, 5, "Save keeps 5"); eq(x.uncollected, false); eq(x.rotate, false); eq(x.sound, false)
+  ed = openOn(x)
+  eq(ed.inputs.sim.__text, "5"); eq(ed.uncollected.__checked, false); eq(ed.rotate.on, false)
+  tick(ed.uncollected, true); click(ed.rotate)
+  save(ed)
+  eq(db.searches[1].uncollected, true, "ticked and saved"); eq(db.searches[1].rotate, true, "back in the rotation")
+  ed = openOn(db.searches[1])
+  for _, f in ipairs({ { "minLevel", "Req. level" }, { "maxPct", "Price at most" }, { "silver", "Profit at least" }, { "sim", "Similar items" },
+    { "ilvlMax", "Item level" } }) do
+    local was = ed.inputs[f[1]].__text
+    ed.inputs[f[1]].__text = "-5"
+    save(ed)
+    eq(ed.status.__text, "|cffff8a7aNot a valid number: " .. f[2] .. "|r", f[1] .. " below 0")
+    eq(ed.__shown, true, f[1] .. ": not saved")
+    ed.inputs[f[1]].__text = was
+  end
+  ed.inputs.sim.__text = "7"
+  click(ed.addSfx)
+  eq(ed.sec2sum.__text, "At most 60% of fair, 1g+ profit, Some evidence or better, similar within 7 levels, vendor flips on.",
+    "section 2 folded: the summary reads the boxes")
+  click(find(function(f) return f.__text == "Cancel" and f.__parent == ed end))
+  eq(db.searches[1].sim, 5, "Cancel kept it")
+  db.opt.sim = 5
+  click(SB().newChip)
+  eq(editorFrame().inputs.sim.__text, "5", "a new search starts at opt.sim")
+  click(find(function(f) return f.__text == "Cancel" and f.__parent == ed end))
+  db.opt.sim = 3
+end)
+
+T("editor: the left column fits its inset with Type and Slots wrapped to 3 rows and the old slots note; 1 slot in the singular", function()
+  local ed = openOn(search { name = "Body armor", classes = { 4, AR(1), AR(2), AR(3), AR(4), AR(nil, 1), AR(nil, 3), AR(nil, 5), AR(nil, 7),
+    AR(nil, 10), AR(nil, 8), AR(nil, 2) }, minLevel = 45, maxLevel = 60, qualities = { 2, 3, 4 } })
+  eq(ed.note.__shown, true, "Neck can't be Cloth, Leather, Mail or Plate")
+  eq(ed.note.label.__text, "Save removes 1 slot that never matches")
+  click(ed.note.details)
+  eq(ed.pop.body.__text, "Your old Body armor search also ticked Neck. No Cloth, Leather, Mail or Plate item uses that slot, so it never "
+    .. "matched anything. Save removes it.")
+  click(find(function(f) return f.__text == "Close" and f.__parent == ed.pop end))
+  -- the Name has row (28 tall) ends inside the 352 px inner area: at 7 px a byte Type and Slots take 3 rows each, so with
+  -- the note it would end at 366; the chips are then 20 tall, 2 apart
+  local function nameHasBottom() return -lastPt(ed.inputs.text)[5] - 10 + 28 end
+  eq(chipNamed(ed.tchips, "Plate").__h, 24, "with room: 24 px chips"); assert(nameHasBottom() <= 352, "ends at " .. nameHasBottom())
+  local function made()
+    local n = 0
+    for _, c in ipairs(calls) do if c.name == "CreateFrame" or c.name:find(":Create") then n = n + 1 end end
+    return n
+  end
+  local real, before = M.GetStringWidth, made()
+  M.GetStringWidth = function(f) return #(tostring(f.__text or "")) * 7 end
+  click(ed.ev.parts[2]) -- a refresh at those widths
+  eq(chipNamed(ed.tchips, "Plate").__h, 20, "tight: 20 px chips"); eq(chipNamed(ed.schips, "Head").__h, 20)
+  eq(nameHasBottom(), 334, "Name has ends inside the inset")
+  M.GetStringWidth = real
+  click(ed.ev.parts[2])
+  eq(chipNamed(ed.tchips, "Plate").__h, 24, "room again: 24 px")
+  eq(made(), before, "the tight relayout and back create no frames, font strings or textures")
+  click(find(function(f) return f.__text == "Cancel" and f.__parent == ed end))
+  -- reachable while editing: tick Jewelry & other, pick Neck, untick Jewelry & other
+  ed = openOn(search { name = "Legs", classes = { 4, AR(4), AR(nil, 7) } })
+  eq(ed.note.__shown, false)
+  click(chipNamed(ed.tchips, "Jewelry & other")); click(chipNamed(ed.schips, "Neck")); click(chipNamed(ed.tchips, "Jewelry & other"))
+  eq(ed.note.label.__text, "Save removes 1 slot that never matches", "Neck dropped again")
+  click(find(function(f) return f.__text == "Cancel" and f.__parent == ed end))
+end)
+
+T("the scroll thumb only while rows are hidden, at least 16 tall; the warning icon only on an amber more-pages line", function()
+  setAH(true)
+  local track = snipeTable().track
+  local many = {}
+  for i = 1, 100 do many[i] = entry(600 + i, 5000, nil, { search = PLATE }) end
+  draw({ rows = { many[1], many[2], many[3] } })
+  eq(track.thumb.__shown, false, "every row shown: no thumb")
+  draw({ rows = many })
+  eq(track.thumb.__shown, true, "rows hidden: the thumb"); eq(track.thumb.__h, 16, "a few of 100 rows: the 16 px minimum")
+  local icon = find(function(f) return f.__tex == QF.ui.ALERT and f.__parent == SB() end)
+  draw({})
+  eq(icon.__shown, true, "more pages on the server: the icon")
+  draw({ full = true })
+  eq(moreText(), "All listings loaded"); eq(icon.__shown, false, "complete: no icon")
+  draw({ page = 0 })
+end)
+
+T("copy says 1 of a thing in the singular: the deal stage, its tips", function()
+  draw({ n = counts({ found = 10, match = 3, priced = 2, deals = 1 }) })
+  local fun = SB().fun
+  eq(funnelText(), "10+ found (cheapest first, page 1) > 3 match your filters > 2 have a fair value > 1 deal")
+  eq(tipOf(fun.stages[3]), "1 has no price: too little data so far.")
+  eq(tipOf(fun.stages[4]), "1 priced listing is not a deal: over your 70% limit, under 1g profit, or thin evidence. "
+    .. "Click to list only the 1 deal.")
+  draw({ page = 0 })
+end)
+
+T("editor: section 2 and the picker are never both open; tokens in 2 rows with +N more; the picker pages by 10, checked first", function()
+  S.sfx = {}
+  for i = 1, 25 do S.sfx[i] = ("of the Suffix %02d"):format(i) end
+  local p = search { name = "S", classes = { 4 }, suffixes = { "of the Suffix 20", "of the Suffix 03", "of the Suffix 11", "of the Suffix 07",
+    "of the Suffix 15", "of the Suffix 01" } }
+  local ed = openOn(p)
+  eq(ed.picker.__shown, false); eq(ed.sec2sum.__shown, false, "section 2 open")
+  local shown = 0
+  for _, t in ipairs(ed.tokens) do if t.__shown then shown = shown + 1 end end
+  eq(ed.moreSfx.__shown, true, "more tokens than 2 rows: +N more"); eq(ed.addSfx.__shown, true, "+ Add suffix: the title line's link")
+  eq(shown, 4, "two 130 px tokens a row"); eq(ed.moreSfx.label.__text, "+2 more"); eq(ed.anySfx.__shown, false)
+  click(ed.moreSfx)
+  eq(ed.picker.__shown, true, "+N more opens the picker"); eq(ed.sec2sum.__shown, true, "and folds section 2")
+  eq(ed.inputs.maxPct.__shown, false, "folded: its rows hidden")
+  local labels = {}
+  for i, cb in ipairs(ed.boxes) do labels[i] = cb.label.__text end
+  eq(table.concat(labels, "|", 1, 6), "of the Suffix 01|of the Suffix 03|of the Suffix 07|of the Suffix 11|of the Suffix 15|of the Suffix 20",
+    "checked first, A-Z")
+  eq(ed.boxes[1].__checked, true); eq(ed.boxes[7].__checked, false); eq(ed.boxes[7].label.__text, "of the Suffix 02", "then the rest A-Z")
+  eq(ed.page.__text, "15 more"); eq(ed.holder.__text, "Filter 25 known suffixes")
+  click(ed.page)
+  eq(ed.boxes[1].label.__text, "of the Suffix 08", "the next 10"); eq(ed.page.__text, "5 more")
+  ed.boxes[1].__checked = true; click(ed.boxes[1])
+  eq(ed.boxes[1].label.__text, "of the Suffix 08", "the order holds while open")
+  ed.picker.__scripts.OnMouseWheel(ed.picker, -1)
+  eq(ed.page.__text, "Back to the top"); click(ed.page)
+  eq(ed.boxes[1].label.__text, "of the Suffix 01")
+  click(ed.sec2)
+  eq(ed.picker.__shown, false, "opening section 2 closes the picker"); eq(ed.sec2sum.__shown, false)
+  save(ed)
+  eq(#db.searches[1].suffixes, 7, "the checked one added"); eq(db.searches[1].suffixes[1], "of the Suffix 01", "saved A-Z")
+  local function tokens(e) local n = 0; for _, t in ipairs(e.tokens) do if t.__shown then n = n + 1 end end; return n end
+  ed = openOn(search { name = "F", classes = { 4 }, suffixes = { "of the Suffix 01", "of the Suffix 02", "of the Suffix 03", "of the Suffix 04" } })
+  eq(tokens(ed), 4, "four suffixes: every token in 2 rows"); eq(ed.moreSfx.__shown, false); eq(ed.anySfx.__shown, false)
+  ed = openOn(search { name = "E", classes = { 4 } })
+  eq(tokens(ed), 0); eq(ed.anySfx.__shown, true, "none picked: Empty = any suffix"); eq(ed.addSfx.__shown, true)
+  S.sfx = nil
+end)
+
+T("editor: two-step Delete; Save sends nothing, Save and search one; Cancel and < Snipe discard; validation; the Tab order", function()
+  local a, b = search { name = "A" }, search { name = "B" }
+  db.searches = { a, b }
+  draw({ current = a })
+  click(SB().editBtn)
+  local ed = editorFrame()
+  eq(ed.del.__shown, true, "Delete for a saved search")
+  local r0 = requests()
+  click(ed.del)
+  eq(ed.del.__text, "Yes, delete"); eq(ed.status.__text, 'Delete "A" for good? Click Yes, delete. Sends nothing.')
+  eq(#db.searches, 2, "not deleted on one click")
+  click(ed.ev.parts[3])
+  eq(ed.del.__text, "Delete", "any other click puts it back"); eq(ed.status.__text, "")
+  click(ed.del); click(ed.del)
+  eq(names(), "B", "deleted on the second click"); eq(ed.__shown, false, "and the editor closes"); eq(requests(), r0)
+  click(SB().newChip)
+  eq(ed.del.__shown, false, "no Delete for a new search")
+  click(find(function(f) return f.__text == "Save" and f.__parent == ed end))
+  eq(ed.status.__text, "|cffff8a7aName is required.|r")
+  ed.inputs.name.__text = "B"
+  save(ed)
+  eq(ed.status.__text, "|cffff8a7aAnother search already has that name.|r")
+  ed.inputs.name.__text, ed.inputs.maxPct.__text = "C", "x"
+  save(ed)
+  eq(ed.status.__text, "|cffff8a7aNot a valid number: Price at most|r")
+  ed.inputs.maxPct.__text, ed.inputs.gold.__text, ed.inputs.silver.__text = "55", "1", "50"
+  save(ed)
+  eq(names(), "B,C", "a new search goes last"); eq(db.searches[2].maxPct, 0.55, "percent to fraction")
+  eq(db.searches[2].minProfit, 15000, "gold and silver to copper"); eq(db.searches[2].minEv, "Some"); eq(db.searches[2].sim, 3)
+  eq(requests(), r0, "Save sends nothing")
+  click(SB().editBtn)
+  ed.inputs.name.__text = "C2"
+  setAH(true)
+  click(find(function(f) return f.__text == "Save and search" end))
+  eq(requests(), r0 + 1, "Save and search: one SendBrowseQuery"); eq(QF.snipe.current.name, "C2")
+  click(SB().editBtn)
+  ed.inputs.name.__text = "Changed"
+  click(find(function(f) return f.__text == "Cancel" and f.__parent == ed end))
+  eq(names(), "B,C2", "Cancel discards")
+  click(SB().editBtn)
+  ed.inputs.name.__text = "Changed"
+  click(find(function(f) return f.__text == "< Snipe" end))
+  eq(names(), "B,C2", "< Snipe discards"); eq(SB().__shown, true)
+  -- Tab: Name, Req. from, Req. to, Name has, then section 2's boxes; the filter box only with the picker open
+  click(SB().editBtn)
+  local order, at = {}, ed.inputs.name
+  for _ = 1, 11 do
+    order[#order + 1] = at
+    at.__scripts.OnTabPressed(at)
+    at = S.focus
+  end
+  local I = ed.inputs
+  eq(order[2] == I.minLevel and order[3] == I.maxLevel and order[4] == I.text and order[5] == I.maxPct and order[6] == I.gold
+    and order[7] == I.silver and order[8] == I.sim and order[9] == I.ilvlMin and order[10] == I.ilvlMax and order[11] == I.name, true,
+    "Tab order, wrapping without the filter box")
+  S.shift = true
+  I.name.__scripts.OnTabPressed(I.name)
+  eq(S.focus, I.ilvlMax, "Shift-Tab goes back"); S.shift = false
+  click(ed.addSfx)
+  I.text.__scripts.OnTabPressed(I.text)
+  eq(S.focus, I.filter, "the picker open: its filter box, section 2's boxes skipped while it is folded")
+  I.filter.__scripts.OnTabPressed(I.filter)
+  eq(S.focus, I.name, "and round to the name")
+  click(find(function(f) return f.__text == "Cancel" and f.__parent == ed end))
 end)
 
 T("paging: one RequestMoreBrowseResults per press while Snipe owns an incomplete browse; pages merge; then the next search", function()
@@ -1657,27 +2058,26 @@ end)
 T("a new search starts empty: no funnel, more-pages line, message or rows of the last one while its page 1 is on its way or failed", function()
   setAH(true)
   db.searches = { search { name = "N1" }, search { name = "N2" } }
-  local st, note = QF.snipe, snipeTable().note
+  local st, note = QF.snipe, SB().card
   st.i, st.replaced = 0, nil
-  local A, B, more = fsAt(-58), fsAt(-72), fsAt(-92)
   local leftBtn = find(function(f) return f.__type == "Button" and (f.__text or ""):find("^Show left%-out") end)
   MARKET["420"] = 100000
   S.browse = { browseRow(420, 95000), browseRow(421, 0) } -- priced but no deal, and one without a buyout
   G.QuickFlips_Next(); browse()
-  eq(A.__text, "2 found (all pages) > 1 match your filters", "N1's funnel")
-  assert(note.__shown and note.__text:find("^No "), "N1's message D: " .. tostring(note.__text))
+  assert(funnelText():find("^2 found %(all pages%) > 1 match your filters"), "N1's funnel")
+  assert(note.__shown and note.text.__text:find("^No "), "N1's message D: " .. tostring(note.text.__text))
   eq(leftBtn.__shown, true)
   local function empty(label)
-    eq(A.__text .. B.__text .. more.__text, "", label .. ": no funnel or more-pages line")
+    eq(funnelText() .. moreText(), "", label .. ": no funnel or more-pages line")
     eq(note.__shown, false, label .. ": no state message"); eq(rowIDs() .. leftIDs(), "", label .. ": no rows")
     eq(leftBtn.__shown, false, label .. ": no Show left-out"); eq(st.page, 0); eq(st.n.found, 0)
   end
-  local status = find(function(f) local p = f.__points and f.__points[1]; return f.__type == "FontString" and p and p[1] == "BOTTOMLEFT" and p[3] == 58 end)
+  local status = SB().status
   local nextBtn = find(function(f) return f.__scripts.OnClick == G.QuickFlips_Next end)
   G.QuickFlips_Next()
   eq(st.current.name, "N2"); eq(st.waiting, "browse")
   empty("N2 sent")
-  eq(nextBtn.__text, "Next search · N1", "not Snipe's browse yet: no next page"); eq(status.__text, "searching N2...")
+  eq(nextBtn.__text, "Next search · N1", "not Snipe's browse yet: no next page"); eq(status.__text, "Searching N2...")
   fire("AUCTION_HOUSE_BROWSE_FAILURE")
   eq(st.status, "busy"); empty("N2 failed")
   -- the AH closes while N1's page 1 is on its way: the next press runs N1 again, and the status says no results came
@@ -1685,8 +2085,8 @@ T("a new search starts empty: no funnel, more-pages line, message or rows of the
   eq(st.current.name, "N1"); eq(st.waiting, "browse")
   setAH(false); setAH(true)
   QF.onDeals[1]()
-  eq(st.replaced, "closed"); eq(A.__text .. B.__text, "", "no funnel"); eq(note.__shown, false, "no message"); eq(rowIDs() .. leftIDs(), "")
-  eq(more.__text, "|cffe8b45aThe Auction House was closed: Next runs N1 again|r"); eq(nextBtn.__text, "Search again · N1")
+  eq(st.replaced, "closed"); eq(funnelText(), "", "no funnel"); eq(note.__shown, false, "no message"); eq(rowIDs() .. leftIDs(), "")
+  eq(moreText(), "The Auction House was closed: Next runs N1 again"); eq(nextBtn.__text, "Search again · N1")
   eq(status.__text, "N1 · no results yet")
   local q, m = count("C_AuctionHouse.SendBrowseQuery"), count("C_AuctionHouse.RequestMoreBrowseResults")
   G.QuickFlips_Next()
@@ -1702,7 +2102,6 @@ T("ownership: a foreign browse is not judged and hides Load more; the next press
   st.i, st.replaced = 0, nil
   S.items[500] = { class = 2 } -- a weapon, from someone else's browse
   local load = find(function(f) return f.__text == "Load more" end)
-  local more = fsAt(-92)
   local nextBtn = find(function(f) return f.__scripts.OnClick == G.QuickFlips_Next end)
   S.full = false
   S.browse = { browseRow(410, 10000) }
@@ -1713,7 +2112,7 @@ T("ownership: a foreign browse is not judged and hides Load more; the next press
   browse()
   eq(count("QF.fair"), fair, "not judged"); eq(rowIDs(), "410", "the rows stay"); eq(st.n.found, 1, "the counts stay")
   eq(st.owned, false); eq(st.replaced, true); eq(load.__shown, false, "Load more hidden")
-  eq(more.__text, "|cffe8b45aResults were replaced by another search: Next runs Own again|r")
+  eq(moreText(), "Results were replaced by another search: Next runs Own again")
   eq(nextBtn.__text, "Search again · Own")
   local m0 = count("C_AuctionHouse.RequestMoreBrowseResults")
   click(load)
@@ -1734,7 +2133,7 @@ T("ownership: a foreign browse is not judged and hides Load more; the next press
   eq(st.replaced, "closed", "closed mid-paging"); eq(st.owned, false); eq(rowIDs(), "410", "the rows stay")
   setAH(true)
   QF.onDeals[1]()
-  eq(more.__text, "|cffe8b45aThe Auction House was closed: Next runs Own again|r")
+  eq(moreText(), "The Auction House was closed: Next runs Own again")
   G.QuickFlips_Next()
   eq(count("C_AuctionHouse.SendBrowseQuery"), q + 2, "reopened: the search again"); eq(count("C_AuctionHouse.RequestMoreBrowseResults"), m)
   S.browse = { browseRow(500, 1) } -- someone else's browse lands while Snipe's page 1 is on its way (no rows yet)
@@ -1759,15 +2158,15 @@ T("ownership: a foreign browse is not judged and hides Load more; the next press
 end)
 
 T("state messages: before any search, A no listings, B none match, C no scan, D no ★ deals", function()
-  local st, refresh, note = QF.snipe, QF.onDeals[1], snipeTable().note
-  local function text() return note.__shown and note.__text or nil end
+  local st, refresh = QF.snipe, QF.onDeals[1]
+  local function text() return noteText() end
   db.searches = { search { name = "Plate" } }
   st.current, st.page, st.owned, st.replaced, st.rows, st.left, st.n, st.showLeft = nil, 0, false, nil, {}, {}, counts(), false
   S.bindKey = "F"; refresh()
-  eq(text(), "Press F or click Next to search Plate.", "before any search")
-  S.bindKey = nil; refresh(); eq(text(), "Click Next to search Plate.")
+  eq(text(), "Press F or click Plate to search.", "before any search")
+  S.bindKey = nil; refresh(); eq(text(), "Click Next or Plate to search. Tip: set a key in Key Bindings > QuickFlips.")
   db.searches = { search { name = "Off", rotate = false } }; refresh()
-  eq(text(), "Make a saved search with New, then press Next.")
+  eq(text(), "Make a saved search with + New search, then click Next.", "nothing in the rotation")
   local plate = search { name = "Plate", classes = { 4, AR(4) }, minLevel = 58, maxLevel = 60, qualities = { 4 } }
   db.searches = { plate }
   st.current = plate; refresh()
@@ -1802,12 +2201,16 @@ T("state messages: before any search, A no listings, B none match, C no scan, D 
   st.n = counts({ found = 3, left = { suffix = 1, own = 1, ilvl = 1 } }); refresh()
   eq(text(), 'None of the 3 listings (all pages) ends in "of the Bear", "of the Owl" or "of the Wolf": 1 has another suffix, '
     .. "1 is yours, 1 is outside your item levels.", "B, 3 suffixes, singulars")
+  st.n = counts({ found = 1, left = { own = 1 } }); refresh()
+  eq(text(), 'None of the 1 listing (all pages) ends in "of the Bear", "of the Owl" or "of the Wolf": 1 is yours.', "B, 1 listing")
+  st.current.suffixes = {}; refresh()
+  eq(text(), "None of the 1 listing (all pages) match your filters: 1 is yours.", "B, 1 listing, no suffix filter")
   st.current.suffixes, st.full = {}, false
   st.n = counts({ found = 2, left = { commodity = 1, nobuy = 1 } }); refresh()
   eq(text(), "None of the first 2 cheapest match your filters: 1 is stackable, 1 has no buyout.", "B without a suffix filter")
   st.n, st.noScan = counts({ found = 3, match = 3 }), true; refresh()
   eq(text(), "QuickFlips prices items from a full scan of the Auction House, and you haven't scanned yet. Scan now: about a minute, "
-    .. "once every 15 minutes.", "C")
+    .. "and it can run once every 15 minutes.", "C")
   st.noScan = false; refresh()
   eq(text(), "No " .. "|A:auctionhouse-icon-favorite:12:12|a" .. " deals right now: none of these 3 listings has a fair value yet.",
     "D, nothing priced")
@@ -1838,8 +2241,8 @@ T("state messages: before any search, A no listings, B none match, C no scan, D 
   local low = entry(10169, 59000, 60000, { name = "Thin Margin", search = search { name = "Open", maxPct = 0 } })
   st.rows = { low }
   st.n = counts({ found = 1, match = 1, priced = 1 }); refresh()
-  eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. Closest: Thin Margin at 98% of fair value (profit -2100c, "
-    .. "your minimum is 10000c).", "the closest under its minimum profit")
+  eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. Closest: Thin Margin at 98% of fair value (about -21s "
+    .. "profit, your minimum is 1g).", "the closest under its minimum profit")
   st.rows = { entry(10171, 50000, 40000, { name = "Over Helm", search = s70 }) }; refresh()
   eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. Closest: Over Helm at 125% of fair value (above fair value).",
     "the closest above its fair value")
@@ -1863,18 +2266,18 @@ end)
 T("message C comes from the judged batch's ctx: no scan yet, then gone once a batch is judged after a scan", function()
   setAH(true)
   db.searches = { search { name = "NS" } }
-  local st, note = QF.snipe, snipeTable().note
+  local st = QF.snipe
   st.i, st.replaced = 0, nil
   S.noScan, S.browse = true, { browseRow(440, 5000) }
   G.QuickFlips_Next(); browse()
   eq(st.noScan, true, "copied from the batch's ctx")
-  eq(note.__shown and note.__text, "QuickFlips prices items from a full scan of the Auction House, and you haven't scanned yet. "
-    .. "Scan now: about a minute, once every 15 minutes.", "C")
-  eq(snipeTable().rows[1].why.__text, "No price · no scan yet")
+  eq(noteText(), "QuickFlips prices items from a full scan of the Auction House, and you haven't scanned yet. "
+    .. "Scan now: about a minute, and it can run once every 15 minutes.", "C")
+  eq(snipeTable().rows[1].meta.__text, "No price: no scan yet")
   S.noScan = nil
   G.QuickFlips_Next(); browse()
   eq(st.noScan, nil)
-  eq(note.__text, "No |A:auctionhouse-icon-favorite:12:12|a deals right now: none of these 1 listings has a fair value yet.", "D now")
+  eq(noteText(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now: this listing has no fair value yet.", "D now, 1 listing")
 end)
 
 T("suffix by id, and the re-judge when item info arrives: Loading name... moves to its place; no request", function()
@@ -1889,7 +2292,7 @@ T("suffix by id, and the re-judge when item info arrives: Loading name... moves 
   G.QuickFlips_Next(); browse()
   eq(rowIDs(), "521,520"); local d = st.byKey["520:0:14399:0"]
   eq(d.loading, true, "no name and an unknown id: undecided"); eq(d.v.star, nil); eq(d.name, "Item 520")
-  eq(snipeTable().rows[2].why.__text, "Loading name...")
+  eq(snipeTable().rows[2].meta.__text, "Loading name...")
   local sent, fair = requests(), count("QF.fair")
   fire("ITEM_KEY_ITEM_INFO_RECEIVED", 521); judge()
   eq(count("QF.fair"), fair, "a row whose info was there is not judged again")
@@ -1976,36 +2379,6 @@ T("judging reads: the itemID's h key, the row's price and facts; the vendor pric
   S.items[107] = nil
 end)
 
-T("editor greying: Plate greys the slots it can't have, unchecked so Save drops them; Cloth enables Back; Armor off keeps ticks", function()
-  local editor = find(function(f) return rawget(f, "inputs") end)
-  local chk = editor.checks
-  local plate = search { name = "Plate", classes = { 4, AR(4) } }
-  for _, i in ipairs({ 1, 2, 3, 16, 5, 9, 10, 6, 7, 8, 11, 12, 23 }) do plate.classes[#plate.classes + 1] = AR(nil, i) end
-  db.searches = { plate }
-  local sent = requests()
-  editSearch(1)
-  local function state(k) return (chk[k].__checked and "x" or "-") .. (chk[k].__enabled and "" or "g") end
-  local t = {}
-  for _, k in ipairs({ "i1", "i2", "i3", "i16", "i5", "i9", "i10", "i6", "i7", "i8", "i11", "i12", "i23" }) do t[#t + 1] = state(k) end
-  eq(table.concat(t, " "), "x -g x -g x x x x x x -g -g -g", "Neck, Back, Finger, Trinket and Off-hand greyed and unchecked")
-  eq(chk.i2.label.__font, "GameFontDisableSmall", "a grey label")
-  tick(chk.s1, true)
-  eq(state("i16"), "-", "Cloth can have Back: enabled again, still unchecked"); eq(state("i2"), "-g", "neither can have Neck")
-  tick(chk.s1, false)
-  eq(state("i16"), "-g")
-  click(find(function(f) return f.__text == "Save" and f.__parent == editor end))
-  eq(dump(db.searches[1].classes), dump({ 4, AR(4), AR(nil, 1), AR(nil, 3), AR(nil, 5), AR(nil, 9), AR(nil, 10), AR(nil, 6), AR(nil, 7),
-    AR(nil, 8) }), "saved without them")
-  eq(classFilters(db.searches[1].classes), "4:4:nil", "the same one filter as before")
-  editSearch(1)
-  tick(chk.c4, false)
-  eq(state("i7") .. " " .. state("s4") .. " " .. state("i2"), "xg xg -g", "Armor off greys everything and keeps the ticks")
-  editor:Hide()
-  eq(requests(), sent, "editor clicks send nothing")
-  assert(find(function(f) return f.__text == "Max % of fair" end), "the Max % of fair label")
-  db.searches = {}
-end)
-
 T("refreshes create no frames, font strings or textures", function()
   local function created()
     local n = 0
@@ -2019,34 +2392,614 @@ T("refreshes create no frames, font strings or textures", function()
   QF.onTarget[1]()
   S.tickers[#S.tickers].fn()
   eq(created(), n, "nothing created")
-  local editor = find(function(f) return rawget(f, "inputs") end) -- the suffix picker: open, scroll, check, Clear
+  -- chips and the More popover, rows, the detail strip, the funnel filters, the card, the editor and its picker
+  db.searches = {}
+  for i = 1, 10 do db.searches[i] = search { name = "Search " .. i, classes = { 4, AR(4) } } end
+  local st, B = QF.snipe, SB()
+  local d1 = entry(14928, 26969, { v = 69900, wm = 4, wo = 3 }, { name = "Lofty", search = PLATE })
+  local d2 = entry(105, 30000, { v = 100000, ev = "Thin", wm = 4 }, { name = "Thin", search = PLATE })
+  draw({ current = db.searches[1], rows = { d1, d2 }, opened = d1, n = counts({ found = 2, match = 2, priced = 2, deals = 1, thin = 1 }) })
+  n = created()
+  click(B.moreChip); click(B.moreChip)
+  click(B.fun.stages[4]); click(B.fun.stages[2])
+  click(B.leftLink); click(B.leftLink)
+  draw({ current = db.searches[1], rows = {}, n = counts({ found = 3 }) }) -- the card
+  draw({ current = db.searches[1], rows = { d2, d1 }, opened = d2 })
   S.sfx = {}
   for i = 1, 30 do S.sfx[i] = "of X" .. i end
-  local newBtn = find(function(f) return f.__text == "New" and f.__template == "UIPanelButtonTemplate" end)
-  click(newBtn)
-  local grid = editor.boxes[1].__parent
-  grid.__scripts.OnMouseWheel(grid, -1)
+  click(B.editBtn)
+  local editor = editorFrame()
+  click(editor.addSfx); click(editor.page); editor.picker.__scripts.OnMouseWheel(editor.picker, -1)
   tick(editor.boxes[1], true)
-  click(find(function(f) return f.__text == "Clear" end))
-  click(newBtn)
-  editor:Hide()
-  eq(created(), n, "nothing created by the picker")
+  click(chipNamed(editor.tchips, "Cloth")); click(chipNamed(editor.schips, "Back")); click(editor.allSlots)
+  click(editor.sec2); click(editor.del)
+  click(find(function(f) return f.__text == "Cancel" and f.__parent == editor end))
+  click(B.newChip)
+  click(find(function(f) return f.__text == "Cancel" and f.__parent == editor end))
+  S.tickers[#S.tickers].fn()
+  eq(created(), n, "nothing created by chips, rows, the strip, filters, the card, the editor or the picker")
+  S.sfx, db.searches = nil, {}
+  draw({ page = 0 })
 end)
 
-T("logo: 16 px left of the panel title, and left of the toggle button's centred text", function()
-  local ICON = "Interface\\AddOns\\QuickFlips\\Media\\Icon"
-  local title = find(function(f) return f.__type == "FontString" and f.__parent == QF.panel and f.__text == "QuickFlips" end)
-  local logo = find(function(f) return f.__tex == ICON and f.__parent == QF.panel end)
-  assert(logo, "logo on the panel")
+-- the shell (phase 2b 6, 9) --------------------------------------------------------------------------------
+local ICON = "Interface\\AddOns\\QuickFlips\\Media\\Icon"
+local function argsOf(f, method) -- the last call of method on f
+  for i = #calls, 1, -1 do
+    local c = calls[i]
+    if c.self == f and c.name:find(":" .. method .. "$") then return c.args end
+  end
+end
+local function atlasOwner(atlas) -- the frame holding a texture set to atlas
+  for _, c in ipairs(calls) do
+    if c.name:find(":SetAtlas$") and c.args[1] == atlas then return c.self.__parent end
+  end
+end
+local function dockButton()
+  for _, c in ipairs(calls) do if c.name:find(":SetNormalAtlas$") then return c.self end end
+end
+local function tipText(f) -- what f's tooltip says (GameTooltip:SetText's text), or nil
+  local before = #calls
+  if f.__scripts.OnEnter then f.__scripts.OnEnter(f) end
+  for i = #calls, before + 1, -1 do
+    if calls[i].name == "GameTooltip:SetText" then return calls[i].args[1] end
+  end
+end
+local function created()
+  local n = 0
+  for _, c in ipairs(calls) do
+    if c.name == "CreateFrame" or c.name:find(":Create") then n = n + 1 end
+  end
+  return n
+end
+local function sizeSeg() return find(function(f) return rawget(f, "parts") and f.parts[1].__text == "100%" end) end
+local function optionsPage() return find(function(f) return f.__text == "< Back" end).__parent end
+local function gear() return atlasOwner("questlog-icon-setting") end
+local function lastPoint(f) local p = f.__points; return p[#p] end
+
+T("shell: 760 x 620 from the template, the title bar, and five tabs on panel.tabBar in the design's order", function()
+  setAH(true)
+  local panel = QF.panel
+  eq(panel.__template, "BasicFrameTemplateWithInset")
+  local sz = argsOf(panel, "SetSize")
+  eq(sz[1] .. "x" .. sz[2], "760x620")
+  eq(panel.TitleText.__text, "QuickFlips"); eq(argsOf(panel.TitleText, "SetFontObject")[1], "GameFontNormalLarge")
+  local logo = find(function(f) return f.__tex == ICON and f.__parent == panel end)
+  eq(argsOf(logo, "SetSize")[1], 20, "20 px logo")
   local p = logo.__points[1]
-  eq(p[1] .. "," .. tostring(p[2] == title) .. "," .. p[3] .. "," .. p[4], "RIGHT,true,LEFT,-4", "just left of the title text")
-  local toggle = find(function(f) return f.__text == "QuickFlips" and f.__parent == G.UIParent end)
-  local icon = find(function(f) return f.__tex == ICON and f.__parent == toggle end)
-  assert(icon, "logo on the toggle button")
-  eq(icon.__points[1][1] .. "," .. icon.__points[1][2], "LEFT,6", "inside its left edge")
-  local function size(f) local c; for _, x in ipairs(calls) do if x.self == f and x.name:find(":SetSize$") then c = x end end; return c.args end
-  eq(size(logo)[1], 16, "16 px"); eq(size(icon)[1], 16, "16 px")
-  eq(size(toggle)[1], 116, "the button is wide enough that its centred text clears the icon")
+  eq(p[1] .. "," .. p[2] .. "," .. p[3], "TOPLEFT,8,-2")
+  local dock, g = dockButton(), gear()
+  eq(dock.__points[1][2], panel.CloseButton, "Dock / Float left of the close button")
+  eq(g.__points[1][2], dock, "the gear left of Dock / Float")
+  eq(g.__template, "UIPanelButtonTemplate")
+  local bar = panel.tabBar
+  eq(bar.__parent, panel, "panel.tabBar")
+  local bp = bar.__points[1]
+  eq(bp[1] .. "," .. tostring(bp[2] == panel) .. "," .. bp[3] .. "," .. bp[4] .. "," .. bp[5], "TOPLEFT,true,BOTTOMLEFT,0,2")
+  local order, prev = {}, nil
+  for _, k in ipairs({ "snipe", "ideas", "market", "sell", "ledger" }) do
+    local b = bar.tabs[k]
+    eq(b.__parent, bar, k .. " on the tab bar")
+    order[#order + 1] = b.label.__text
+    if prev then eq(b.__points[1][2], prev, k .. " right of the one before"); eq(b.__points[1][4], 2, k .. ": 2 apart") end
+    prev = b
+  end
+  eq(table.concat(order, ","), "Snipe,Ideas,Market,Sell,Ledger")
+  for _, f in ipairs(frames) do
+    local t = tostring(rawget(f, "__text") or "")
+    assert(not t:find("Explore") and not t:find("Price check"), "no tab promises a later phase: " .. t)
+  end
+end)
+
+T("tabs: a click shows only its page and closes Options; sends nothing; Snipe greyed away from the AH", function()
+  setAH(true)
+  local bar, pages, before = QF.panel.tabBar, QF.ui.pages, requests()
+  click(gear())
+  eq(optionsPage().__shown, true, "Options open")
+  for _, k in ipairs({ "ledger", "market", "sell", "ideas", "snipe" }) do
+    click(bar.tabs[k])
+    for name, pg in pairs(pages) do eq(pg.__shown, name == k, k .. ": page " .. name) end
+    eq(optionsPage().__shown, false, "a tab closes Options")
+    eq(argsOf(bar.tabs[k], "SetHeight")[1], 36, "the active tab is 36 tall")
+    eq(argsOf(bar.tabs[k].label, "SetFontObject")[1], "GameFontNormalMed3", "active: 14 px gold")
+  end
+  eq(argsOf(bar.tabs.ledger, "SetHeight")[1], 34, "inactive 34")
+  eq(argsOf(bar.tabs.ledger.label, "SetFontObject")[1], "GameFontHighlightMedium")
+  local w = argsOf(bar.tabs.sell, "SetWidth")[1]
+  eq(w, 110, "max(110, text + 36)")
+  eq(requests(), before, "tabs send nothing")
+  eq(tc(bar.tabs.ledger.label), "e6e0d6", "an inactive tab: body text")
+  click(bar.tabs.ledger)
+  setAH(false)
+  eq(bar.tabs.snipe.__enabled, false, "Snipe greyed with the AH closed")
+  eq(tc(bar.tabs.snipe.label), "8a8580", "in dim text")
+  eq(tipText(bar.tabs.snipe), "Open the Auction House")
+  setAH(true)
+  eq(bar.tabs.snipe.__enabled, true)
+  eq(tipText(bar.tabs.snipe), nil, "no tooltip while enabled")
+end)
+
+T("tabs: the Snipe tab's gold pill counts the current search's deals", function()
+  setAH(true)
+  local st, b = QF.snipe, QF.panel.tabBar.tabs.snipe
+  db.searches = { search { name = "P" } }
+  st.current, st.page, st.n = db.searches[1], 1, { found = 9, match = 9, priced = 9, deals = 4, thin = 0, left = {} }
+  QF.onDeals[1]()
+  eq(b.pill.__shown, true); eq(b.pill.label.__text, "4")
+  eq(tipText(b), "P: 4 deals in its results.", "the pill's number explained")
+  eq(argsOf(b, "SetWidth")[1], math.max(110, 5 * 6 + 6 + (6 + 12) + 36), "the label, 6, the pill (text + 12), padding 36")
+  st.n.deals = 0
+  QF.onDeals[1]()
+  eq(b.pill.__shown, false, "no pill without deals")
+  eq(tipText(b), nil, "and no tooltip")
+  st.current, st.page = nil, 0
+end)
+
+T("Size: only sizes that fit are offered, a greyed one says why; a click scales and saves; a saved size that no longer fits gives way", function()
+  local o = db.opt
+  o.size, o.dock, o.pos = 1, true, nil
+  S.top, S.right = 1096, 1600 -- UI scale 0.64 on 1080p: docked under the AH's top
+  setAH(true)
+  click(gear())
+  local seg = sizeSeg()
+  for i = 1, 3 do eq(seg.parts[i].__enabled, true, "room 1096: part " .. i) end
+  local before = requests()
+  click(seg.parts[2])
+  eq(o.size, 1.15, "saved"); eq(argsOf(QF.panel, "SetScale")[1], 1.15, "SetScale at once")
+  local p = lastPoint(QF.panel)
+  eq(p[1] .. "," .. tostring(p[2] == G.AuctionHouseFrame) .. "," .. p[3] .. "," .. p[4] .. "," .. p[5],
+    "TOPLEFT,true,TOPRIGHT," .. 4 / 1.15 .. ",0", "docked 4 units right of the AH at any size")
+  eq(argsOf(seg.parts[2], "SetNormalFontObject")[1], "GameFontNormalMed3", "the chosen part is secondary")
+  eq(argsOf(seg.parts[1], "SetNormalFontObject")[1], "GameFontHighlightMedium", "the others quiet")
+  S.top = 664 -- UI scale 1.0: 100% only
+  click(seg.parts[1])
+  eq(seg.parts[1].__enabled, true); eq(seg.parts[2].__enabled, false); eq(seg.parts[3].__enabled, false)
+  eq(tipText(seg.parts[3]), "Too tall for your screen at this UI scale.")
+  eq(tipText(seg.parts[1]), nil, "an offered part has no reason")
+  S.top = 800
+  o.size = 1.3 -- saved earlier at a smaller UI scale
+  setAH(false); setAH(true)
+  eq(argsOf(QF.panel, "SetScale")[1], 1.15, "the largest size that fits")
+  eq(o.size, 1.3, "the saved size is kept")
+  click(gear())
+  eq(argsOf(seg.parts[2], "SetNormalFontObject")[1], "GameFontNormalMed3", "115% shown chosen")
+  S.top = 1096
+  setAH(false); setAH(true)
+  eq(argsOf(QF.panel, "SetScale")[1], 1.3, "back when it fits again")
+  S.top, S.right = 653, 1600
+  setAH(false); setAH(true)
+  eq(argsOf(QF.panel, "SetScale")[1], 1, "none fits: 100%")
+  eq(requests(), before, "Size sends nothing")
+  o.size, S.top = 1, 1096
+  setAH(false); setAH(true)
+end)
+
+T("Size: too wide to dock at the saved size but docked at a smaller one: the size is picked again under the AH's top", function()
+  local o = db.opt
+  local realRight, w, h = M.GetRight, S.uiW, S.uiH
+  S.uiW, S.uiH = 1800, 800 -- a wide, short screen with the AH's right edge at 840
+  M.GetRight = function(f)
+    if f == QF.panel then local s = f.__scale or 1; return (844 + 760 * s) / s end
+    return realRight(f)
+  end
+  o.size, o.dock, o.pos = 1.3, true, nil
+  S.top = 696
+  setAH(false); setAH(true)
+  -- 130%: right edge 1832 > 1800, floats; the screen's 800 picks 115%, which docks (1718); under the AH's top 696
+  -- only 100% fits (654), so the size is picked again
+  eq(argsOf(QF.panel, "SetScale")[1], 1, "100% under a top of 696")
+  eq(lastPoint(QF.panel)[3], "TOPRIGHT", "docked")
+  eq(o.size, 1.3, "the saved size is kept")
+  M.GetRight, S.uiW, S.uiH = realRight, w, h
+  o.size, S.top, S.right = 1, 1096, 1584
+  setAH(false); setAH(true)
+end)
+
+T("dock and float: measured on our own panel; too wide floats at opt.pos with one note a session; drag saves UIParent units", function()
+  local o = db.opt
+  o.size, o.dock, o.pos = 1, true, nil
+  S.top, S.right, S.left = 1096, 1584, 824
+  setAH(true)
+  local p = lastPoint(QF.panel)
+  eq(p[1] .. "," .. tostring(p[2] == G.AuctionHouseFrame) .. "," .. p[3] .. "," .. p[4] .. "," .. p[5], "TOPLEFT,true,TOPRIGHT,4,0")
+  local dock = dockButton()
+  eq(argsOf(dock, "SetNormalAtlas")[1], "RedButton-Expand", "docked: click floats it")
+  eq(argsOf(dock, "SetHighlightAtlas")[1], "RedButton-Highlight")
+  eq(tipText(dock), "Docked beside the Auction House. Click to float it where you drag it. Sends nothing.")
+  local notes = #S.printed
+  S.right = 2200 -- past the screen's 2133
+  o.pos = { x = 130, y = 1170 }
+  setAH(false); setAH(true)
+  p = lastPoint(QF.panel)
+  eq(p[1] .. "," .. tostring(p[2] == G.UIParent) .. "," .. p[3] .. "," .. p[4] .. "," .. p[5], "TOPLEFT,true,BOTTOMLEFT,130,1170")
+  eq(#S.printed, notes + 1, "one note: measured with the clamp off, or the clamp would pull it back over the AH")
+  eq(QF.panel.__clamped, true, "and clamped to the screen again")
+  eq(S.printed[#S.printed], "|cffffd100QuickFlips|r Too wide to dock beside the Auction House at this size and UI scale: drag the panel anywhere.")
+  setAH(false); setAH(true)
+  eq(#S.printed, notes + 1, "once per session")
+  eq(argsOf(dock, "SetNormalAtlas")[1], "RedButton-Condense", "floating: click docks it")
+  eq(argsOf(dock, "SetDisabledAtlas")[1], "RedButton-Condense-disabled")
+  click(gear())
+  local cap = find(function(f) return f.__text == "Floating: too wide to dock at this size" end)
+  assert(cap and cap.__parent == optionsPage(), "the Dock caption says why")
+  click(gear())
+  -- a drag while floating saves the top-left corner in UIParent units, whatever the size
+  S.right = 1600
+  o.dock = false
+  QF.panel.__scale = 1.3
+  S.left, S.top = 300, 1000
+  QF.panel.__scripts.OnDragStop(QF.panel)
+  assert(math.abs(o.pos.x - 300) < 1e-9 and math.abs(o.pos.y - 1000) < 1e-9, "pos x scale: " .. o.pos.x .. "," .. o.pos.y)
+  QF.panel.__scripts.OnDragStart(QF.panel)
+  eq(argsOf(QF.panel, "StartMoving") ~= nil, true, "moves while floating")
+  -- the toggle flips opt.dock and places at once
+  o.dock, S.top = true, 1096
+  setAH(false); setAH(true)
+  local starts = count("Frame:StartMoving")
+  QF.panel.__scripts.OnDragStart(QF.panel)
+  eq(count("Frame:StartMoving"), starts, "docked: no drag")
+  local pos = o.pos
+  QF.panel.__scripts.OnDragStop(QF.panel)
+  eq(o.pos, pos, "docked: the drag saves nothing")
+  local before = requests()
+  click(dock)
+  eq(o.dock, false, "floated"); eq(argsOf(dock, "SetNormalAtlas")[1], "RedButton-Condense")
+  eq(tipText(dock), "Floating. Click to dock it beside the Auction House. Sends nothing.")
+  p = lastPoint(QF.panel)
+  eq(p[3], "BOTTOMLEFT", "at opt.pos")
+  click(dock)
+  eq(o.dock, true, "docked again"); eq(lastPoint(QF.panel)[3], "TOPRIGHT")
+  eq(requests(), before, "Dock / Float sends nothing")
+  -- a saved floating position comes back at any size: UIParent units over the scale
+  o.size, o.dock, o.pos = 1.15, false, { x = 230, y = 1150 }
+  setAH(false); setAH(true)
+  p = lastPoint(QF.panel)
+  eq(argsOf(QF.panel, "SetScale")[1], 1.15)
+  assert(p[3] == "BOTTOMLEFT" and math.abs(p[4] - 230 / 1.15) < 1e-9 and math.abs(p[5] - 1150 / 1.15) < 1e-9,
+    "floating at 115%: " .. tostring(p[4]) .. "," .. tostring(p[5]))
+  -- the width fit is at the size: the right edge in screen units (GetRight x scale) against the screen's 2133
+  o.dock, o.pos, S.right = true, nil, 2200
+  setAH(false); setAH(true)
+  eq(argsOf(QF.panel, "SetScale")[1], 1.15); eq(lastPoint(QF.panel)[1], "CENTER", "115%: 2200 is past the screen, it floats")
+  S.right = 2100
+  setAH(false); setAH(true)
+  eq(lastPoint(QF.panel)[3], "TOPRIGHT", "115%: 2100 fits, it docks")
+  S.right = 1600
+  o.size, o.dock = 1, true
+  setAH(false); setAH(true)
+  o.pos = nil
+  setAH(false)
+  eq(QF.panel.__shown, false, "a docked panel hides with the AH")
+  QF.toggleLedger()
+  eq(QF.panel.__shown, true, "/qf ledger away from the AH")
+  eq(lastPoint(QF.panel)[1], "CENTER", "floats centred without a saved position")
+  eq(dock.__enabled, false, "Dock / Float needs the AH"); eq(tipText(dock), "Open the Auction House")
+  setAH(true)
+  eq(lastPoint(QF.panel)[3], "TOPRIGHT", "docks when the AH opens")
+end)
+
+T("header strip: house and cut, the last scan, amber past 3 h, Scan with its cooldown; one scan per click", function()
+  setAH(true)
+  local hd = QF.panel.header
+  local texts = {}
+  for _, f in ipairs(frames) do if f.__parent == hd and f.__type == "FontString" then texts[#texts + 1] = f end end
+  local house, scan = texts[1], texts[2]
+  local scanBtn = find(function(f) return f.__parent == hd and f.__type == "Button" end)
+  local now = 1764000000
+  S.now, db.snap = now, { F = { t = now - 35 * 60, n = 87605 } }
+  S.tickers[#S.tickers].fn()
+  eq(house.__text, "Faction AH · 5% cut")
+  local house0, cut0 = QF.house, QF.cut
+  QF.house, QF.cut = function() return "G" end, function() return 0.15 end
+  S.tickers[#S.tickers].fn()
+  eq(house.__text, "Goblin AH · 15% cut", "the goblin house and its cut")
+  QF.house, QF.cut = house0, cut0
+  S.tickers[#S.tickers].fn()
+  eq(scan.__text, "Last scan " .. os.date("!%H:%M", now - 35 * 60) .. " · 35 min ago · 87,605 listings")
+  db.snap.F.t = now - 47 * 3600 - 1800
+  S.tickers[#S.tickers].fn()
+  eq(scan.__text, "|cffe8b45aPrices are from 47 h ago: Scan|r", "amber past 3 h")
+  db.snap.F.t = now - 3 * 3600
+  S.tickers[#S.tickers].fn()
+  assert(scan.__text:find("^Last scan .* · 3 h ago · "), "3 h exactly: not yet amber")
+  db.snap.F.t = now - 4 * 3600
+  S.tickers[#S.tickers].fn()
+  eq(scan.__text, "|cffe8b45aPrices are from 4 h ago: Scan|r", "4 h: amber")
+  db.snap.F.t = now - 3 * 86400
+  S.tickers[#S.tickers].fn()
+  eq(scan.__text, "|cffe8b45aPrices are from 3 days ago: Scan|r")
+  db.snap = {}
+  S.tickers[#S.tickers].fn()
+  eq(scan.__text, "No scan yet: Scan prices every item (about a minute)")
+  eq(tipText(find(function(f) return f.__parent == hd and f.__type == "Frame" end)),
+    "Fair values come from your last full scan. Scan again for fresher prices.")
+  eq(scanBtn.__text, "Scan"); eq(scanBtn.__enabled, true)
+  eq(argsOf(scanBtn, "SetSize")[1] .. "x" .. argsOf(scanBtn, "SetSize")[2], "164x28")
+  eq(tipText(scanBtn), "Full scan of the Auction House. Sends 1 scan (once every 15 min).")
+  local n = count("QF.startScan")
+  click(scanBtn)
+  eq(count("QF.startScan"), n + 1, "one scan per click")
+  S.scan = { running = false, nextIn = 702 }
+  S.tickers[#S.tickers].fn()
+  eq(scanBtn.__text, "Next scan in 11:42"); eq(scanBtn.__enabled, false)
+  S.scan = { running = true, nextIn = 900 }
+  S.tickers[#S.tickers].fn()
+  eq(scanBtn.__text, "Scanning..."); eq(scanBtn.__enabled, false)
+  S.scan = nil
+  setAH(false)
+  eq(scanBtn.__enabled, false, "closed"); eq(tipText(scanBtn), "Open the Auction House")
+  setAH(true)
+  db.snap, S.now = nil, nil
+end)
+
+T("Options: the gear opens and closes it; every control writes its key and sends nothing; a bad number is put back", function()
+  setAH(true)
+  local o, before = db.opt, requests()
+  click(gear())
+  local page = optionsPage()
+  eq(page.__shown, true)
+  for _, pg in pairs(QF.ui.pages) do eq(pg.__shown, false, "in place of the page") end
+  local function under(pred) return find(function(f) return f.__parent and (f.__parent == page or f.__parent.__parent == page) and pred(f) end) end
+  local function checkOf(label) return under(function(f) return f.__type == "CheckButton" and f.label.__text == label end) end
+  local dur = find(function(f) return rawget(f, "parts") and f.parts[1].__text == "2 h" end)
+  eq(argsOf(dur.parts[2], "SetNormalFontObject")[1], "GameFontNormalMed3", "8 h by default")
+  click(dur.parts[3]); eq(o.sellDur, 3, "24 h")
+  local sound = checkOf("Play a sound for new deals")
+  tick(sound, false); eq(o.sound, false)
+  tick(sound, true); eq(o.sound, true)
+  for _, c in ipairs({ { "New-deal line in chat", "dealChat" }, { "Sale alert on screen", "alert" }, { "Login summary in chat", "loginSummary" } }) do
+    local cb = checkOf(c[1])
+    eq(cb.__checked, true, c[1] .. " shows the saved 1")
+    tick(cb, false); eq(o[c[2]], 0, c[2])
+    tick(cb, true); eq(o[c[2]], 1, c[2])
+  end
+  local boxes = {}
+  for _, f in ipairs(frames) do if f.__parent == page and f.__type == "EditBox" then boxes[f.key] = f end end
+  local function enter(key, text) S.focus = boxes[key]; boxes[key].__text = text; boxes[key].__scripts.OnEnterPressed(boxes[key]) end
+  enter("dailyCap", "300"); eq(o.dailyCap, 300)
+  local capCap = find(function(f) return f.__parent == page and rawget(f, "normal") and f.normal:find("^0 = off") end)
+  enter("dailyCap", "lots"); eq(o.dailyCap, 300, "kept"); eq(boxes.dailyCap.__text, "300", "the last good one back")
+  eq(capCap.__text, "|cffff8a7aNot a number: kept 300g|r")
+  enter("dailyCap", "-5"); eq(o.dailyCap, 300, "below 0 is not a cap")
+  enter("itemCap", "25"); eq(o.itemCap, 25); eq(capCap.__text, capCap.normal, "the caption back after a good change")
+  boxes.tiedCap.__text = "1000"; boxes.tiedCap.__scripts.OnEditFocusLost(boxes.tiedCap); eq(o.tiedCap, 1000, "on losing focus too")
+  local fc = count("QF.fairChanged")
+  enter("sim", "5"); eq(o.sim, 5); eq(count("QF.fairChanged"), fc + 1, "similar items: the fair values change")
+  enter("sim", "5"); eq(count("QF.fairChanged"), fc + 1, "no change, no wipe")
+  enter("sim", "11"); eq(o.sim, 5, "1 to 10 only")
+  local simCap = find(function(f) return f.__parent == page and rawget(f, "normal") and f.normal:find("^For new searches") end)
+  eq(simCap.__text, "|cffff8a7aNot a number: kept 5|r")
+  local dockBox = checkOf("Dock beside the Auction House")
+  tick(dockBox, false); eq(o.dock, false, "Dock acts at once"); eq(lastPoint(QF.panel)[1], "CENTER")
+  tick(dockBox, true); eq(o.dock, true); eq(lastPoint(QF.panel)[3], "TOPRIGHT")
+  eq(find(function(f) return f.__parent == page and f.__text == "Docked" end) ~= nil, true, "its caption")
+  eq(requests(), before, "Options sends nothing")
+  click(gear())
+  eq(page.__shown, false, "the gear closes it"); eq(QF.ui.pages.snipe.__shown, true, "the page back")
+  click(gear())
+  click(find(function(f) return f.__text == "< Back" end))
+  eq(page.__shown, false, "< Back closes it")
+  eq(tipText(gear()), "Options: size, docking, sounds, chat lines and spending caps. Sends nothing.")
+  o.sellDur, o.dailyCap, o.itemCap, o.tiedCap, o.sim = 2, 0, 0, 0, 3
+end)
+
+T("Options: closing it shows the page it opened over, from every tab, by the gear or < Back", function()
+  setAH(true)
+  local bar, pages = QF.panel.tabBar, QF.ui.pages
+  for _, k in ipairs({ "ideas", "market", "sell", "ledger", "snipe" }) do
+    click(bar.tabs[k])
+    for _, how in ipairs({ "gear", "< Back" }) do
+      click(gear())
+      eq(optionsPage().__shown, true, k .. ": Options open")
+      click(how == "gear" and gear() or find(function(f) return f.__text == "< Back" end))
+      eq(optionsPage().__shown, false, k .. ": " .. how .. " closes it")
+      for name, pg in pairs(pages) do eq(pg.__shown, name == k, k .. " after " .. how .. ": page " .. name) end
+    end
+  end
+end)
+
+T("frames once: tabs, Size, Dock / Float, Options and the header create nothing", function()
+  setAH(true)
+  local n = created()
+  local bar = QF.panel.tabBar
+  for _, k in ipairs({ "ledger", "sell", "snipe" }) do click(bar.tabs[k]) end
+  click(gear())
+  click(sizeSeg().parts[2]); click(sizeSeg().parts[1])
+  click(gear())
+  click(dockButton()); click(dockButton())
+  S.tickers[#S.tickers].fn()
+  setAH(false); setAH(true)
+  eq(created(), n, "nothing created")
+end)
+
+T("restricted buttons: Buy's line once in UI.lua; no PreClick, HookScript or OnMouseDown in UI.lua or SellUI.lua; no right-click", function()
+  local function src(f) local h = assert(io.open(ADDON .. f, "rb")); local s = h:read("*a"); h:close(); return s end
+  local ui = src("UI.lua")
+  local line = 'buy:SetScript("OnClick", function() local t = QF.snipe.target; if t then C_AuctionHouse.PlaceBid(t.auctionID, t.buyout) end end)'
+  local n, at = 0, 1
+  while true do
+    local i = ui:find(line, at, true)
+    if not i then break end
+    n, at = n + 1, i + 1
+  end
+  eq(n, 1, "the Buy line exactly once")
+  for _, f in ipairs({ "UI.lua", "SellUI.lua" }) do
+    local s = src(f)
+    for _, bad in ipairs({ "PreClick", "HookScript", "OnMouseDown" }) do assert(not s:find(bad, 1, true), f .. " has " .. bad) end
+  end
+  for _, f in ipairs({ "UI.lua", "LedgerUI.lua" }) do -- the row right-clicks are retired (13)
+    for _, bad in ipairs({ "RightButton", "OnMouseUp" }) do assert(not src(f):find(bad, 1, true), f .. " has a right-click handler: " .. bad) end
+  end
+  local buy = find(function(f) return f.__scripts.PostClick end)
+  eq(buy.__name, nil, "no global name"); eq(buy.__template, "UIPanelButtonTemplate")
+  eq(#buy.__clicks, 1); eq(buy.__clicks[1], "LeftButtonUp")
+end)
+
+-- shared widgets (phase 2b 5) ------------------------------------------------------------------------------
+local function pointOf(f, point) -- the last SetPoint of f at point: its x, y
+  for i = #f.__points, 1, -1 do
+    local p = f.__points[i]
+    if p[1] == point then
+      if type(p[2]) == "number" then return p[2], p[3] end
+      return p[4], p[5]
+    end
+  end
+end
+local function hexOf(t) -- a SetColorTexture's colour as hex
+  local a = argsOf(t, "SetColorTexture")
+  return ("%02x%02x%02x"):format(math.floor(a[1] * 255 + 0.5), math.floor(a[2] * 255 + 0.5), math.floor(a[3] * 255 + 0.5))
+end
+
+T("widgets: the verdict chip per band boundary, its glyph and tooltip; the No price look", function()
+  local ui = QF.ui
+  local v = ui.vchip(G.CreateFrame("Frame"))
+  eq(argsOf(v, "SetSize")[1] .. "x" .. argsOf(v, "SetSize")[2], "64x22")
+  local want = { [50] = { "Very low", "76eecb", "down" }, [51] = { "Low", "43c09f", "down" }, [80] = { "Low", "43c09f", "down" },
+    [81] = { "Fair", "7e7a73" }, [110] = { "Fair", "7e7a73" }, [111] = { "High", "a14400", "up" }, [150] = { "High", "a14400", "up" },
+    [151] = { "Very high", "6f0e0f", "up" } }
+  for pct, w in pairs(want) do
+    local p, band = Core.band(pct * 1000, 100000)
+    eq(band, w[1], pct .. "%")
+    v:set(p, band)
+    eq(hexOf(v.bg), w[2], pct .. "% fill"); eq(v.bg.__shown, true)
+    eq(v.label.__text, pct .. "%")
+    if w[3] then
+      eq(argsOf(v.glyph, "SetAtlas")[1], "auctionhouse-ui-sortarrow")
+      local tc = argsOf(v.glyph, "SetTexCoord")
+      eq(table.concat(tc, ","), w[3] == "up" and "0,1,0,1" or "0,1,1,0", pct .. "% arrow " .. w[3])
+      eq(argsOf(v.glyph, "SetSize")[1], 10)
+    else
+      eq(argsOf(v.glyph, "SetSize")[1], 8, "Fair: an 8 px square")
+    end
+    eq(tipText(v), w[1] .. ": " .. pct .. "% of fair value")
+  end
+  v:set(151, "Very high")
+  eq(v.edge.t.__shown, true, "Very high has its edge")
+  v:set(39, "Very low")
+  eq(v.edge.t.__shown, false, "the others none")
+  local tc = argsOf(v.label, "SetTextColor")
+  eq(tc[1] < 0.1, true, "dark text on the light bands")
+  v:set(nil)
+  eq(v.label.__text, "No price"); eq(v.bg.__shown, false, "no fill"); eq(v.edge.t.__shown, true, "a dim edge")
+  eq(v.glyph.__shown, false, "no glyph")
+  v.tipText = "No price: too few prices"
+  eq(tipText(v), "No price: too few prices", "the caller's reason")
+end)
+
+T("widgets: the price ruler draws the Lofty example and keeps its labels clear of the ends", function()
+  local r = QF.ui.ruler(G.CreateFrame("Frame"), 440)
+  local f = { v = 69900, lo = 50000, hi = 100000, p25 = 62100, p75 = 79900 }
+  r:set(26969, f)
+  eq(r.__shown, true)
+  local z = {}
+  for i = 1, 5 do
+    local zone = r.zones[i]
+    if zone.__shown then z[#z + 1] = pointOf(zone, "TOPLEFT") .. "+" .. argsOf(zone, "SetWidth")[1] .. ":" .. hexOf(zone.bg) end
+  end
+  eq(table.concat(z, " "), "0+64:76eecb 64+115:43c09f 179+114:7e7a73 293+147:a14400", "the zones at full strength")
+  eq(pointOf(r.tick, "TOPLEFT"), 254, "the fair tick, 2 px on 255")
+  eq(pointOf(r.marker, "TOPLEFT"), 15, "the marker on 20")
+  eq(table.concat(argsOf(r.marker, "SetTexCoord"), ","), "0,1,1,0", "pointing down")
+  eq(pointOf(r.line, "TOPLEFT"), 212, "the bracket from 212"); eq(argsOf(r.line, "SetWidth")[1], 98, "to 310")
+  eq(pointOf(r.rend, "TOPLEFT"), 308)
+  eq(r.title.__text, "Where 2g 69s 69c sits"); eq(r.fair.__text, "Fair 6g 99s")
+  eq(r.mark.__text, "2g 69s 69c · 39%")
+  eq(pointOf(r.mark, "TOPLEFT"), 46, "near the left end the label starts 46 px in")
+  eq(r.lo.__text, "2g 33s"); eq(r.hi.__text, "10g 37s"); eq(r.typical.__text, "typical 6g 21s-7g 99s")
+  local tw = #r.typical.__text * 6
+  eq(pointOf(r.typical, "TOPLEFT"), math.floor(261 - tw / 2 + 0.5), "centred on the bracket")
+  eq(tipText(r.zones[1]), "Very low: under 50% of fair value")
+  r:set(99000, f) -- near the right end
+  local mw = #r.mark.__text * 6
+  eq(pointOf(r.mark, "TOPLEFT"), 440 - 46 - mw, "near the right end it ends 46 px in")
+  r:set(300000, f) -- far over fair: fair sits at 52, the bracket at 39-68
+  eq(pointOf(r.fair, "TOPLEFT"), #r.title.__text * 6 + 8, "the fair label starts 8 px after the title")
+  eq(pointOf(r.typical, "TOPLEFT"), 56, "the typical label at least 56 px in")
+  local before = created()
+  r:set(26969, { v = 69900 })
+  eq(r.line.__shown, false, "no p25: no bracket"); eq(r.typical.__shown, false)
+  r:set(26969, { ev = "Thin" })
+  eq(r.__shown, false, "no fair value: hidden")
+  eq(created(), before, "set creates nothing")
+end)
+
+T("widgets: funnel, seg, chip, badge, pips and key cap size themselves to their text; set creates nothing", function()
+  local ui, p = QF.ui, G.CreateFrame("Frame")
+  local fn = ui.funnel(p, 5)
+  local picked
+  local before = created()
+  fn:set({ { n = "500+", label = "found" }, { n = "63", label = "match your filters", on = true, click = function() picked = "match" end },
+    { n = "59", label = "have a fair value" }, { n = "4", label = "deals", color = "gold", tip = "Click to list only the 4 deals." },
+    { n = "+1", label = "thin", color = "gold", joined = true } })
+  eq(pointOf(fn.stages[1], "LEFT"), 0)
+  local w1 = 4 * 6 + 5 + 5 * 6
+  eq(pointOf(fn.seps[2], "LEFT"), w1 + 8, "> 8 px after the stage"); eq(pointOf(fn.stages[2], "LEFT"), w1 + 16 + 6, "and 8 px before the next")
+  eq(fn.seps[5].__shown, false, "thin joins the deals without >"); eq(fn.stages[5].__shown, true)
+  eq(fn.stages[2].line.__shown, true, "the active filter underlined"); eq(fn.stages[1].line.__shown, false)
+  eq(argsOf(fn.stages[4].num, "SetTextColor")[1], 1, "deals gold"); eq(argsOf(fn.stages[4].num, "SetTextColor")[3], 0)
+  local sent = requests()
+  click(fn.stages[2]); eq(picked, "match"); click(fn.stages[1])
+  eq(requests(), sent, "filters send nothing")
+  eq(tipText(fn.stages[4]), "Click to list only the 4 deals.")
+  fn:set({ { n = "0", label = "found", color = "warn" } })
+  eq(fn.stages[2].__shown, false); eq(fn.seps[2].__shown, false)
+  local s = ui.seg(p, { "7 days", "30 days", "All time" }, 30, function(i) picked = i end, { 80, 90, 100 })
+  eq(argsOf(s, "SetSize")[1], 80 + 90 + 100 + 2, "1 px apart")
+  s:set(2); eq(argsOf(s.parts[2], "SetNormalFontObject")[1], "GameFontNormalMed3"); eq(argsOf(s.parts[1], "SetNormalFontObject")[1], "GameFontHighlightMedium")
+  s:enable(3, false, "Not now"); eq(s.parts[3].__enabled, false); eq(tipText(s.parts[3]), "Not now")
+  click(s.parts[1]); eq(picked, 1)
+  local c = ui.chip(p, 24, 12)
+  c:set("Plate", true)
+  eq(argsOf(c, "SetWidth")[1], 14 + 5 * 6 + 20, "padding 10, the check 10 + 4, the text"); eq(c.check.__shown, true)
+  eq(hexOf(c.edge.t), "ffd100", "on: a gold edge")
+  c:set("Plate", false)
+  eq(argsOf(c, "SetWidth")[1], 5 * 6 + 20); eq(c.check.__shown, false); eq(hexOf(c.edge.t), "4d4842")
+  local b = ui.badge(p, "risky")
+  b:set("Risky", "Risky: you lost money on 2 of 2 flips")
+  eq(argsOf(b, "SetWidth")[1], 5 * 6 + 12); eq(argsOf(b, "SetHeight")[1], 20); eq(tipText(b), "Risky: you lost money on 2 of 2 flips")
+  eq(argsOf(ui.badge(p, "yours", 18), "SetHeight")[1], 18, "18 tall in a meta line")
+  local pp = ui.pips(p)
+  pp:set(2)
+  local function texOf(q) local t = {}; for _, x in ipairs(frames) do if x.__parent == q and x.__type == "Texture" then t[#t + 1] = x end end; return t end
+  eq(hexOf(texOf(pp.sq[2])[2]), "ffd100", "Some: two gold pips"); eq(hexOf(texOf(pp.sq[3])[1]), "6b665f", "an off pip: a frame edge")
+  eq(hexOf(texOf(pp.sq[3])[2]), "0d0c0a", "around a dark fill")
+  local k = ui.keycap(p)
+  k:set("F6"); eq(k.__shown, true); eq(argsOf(k, "SetWidth")[1], 2 * 6 + 10)
+  k:set(nil); eq(k.__shown, false, "hidden without a key")
+  local n = created()
+  fn:set({ { n = "1", label = "found" } }); s:set(1); c:set("x", true); b:set("NEW"); pp:set(3); k:set("F6")
+  eq(created(), n, "setters create nothing")
+  eq(created() - before > 0, true)
+end)
+
+T("makeTable knobs: header height, fonts and tooltips, gap 0, make, line height and count, hover highlight", function()
+  local items = { { name = "A" }, { name = "B" } }
+  local made, box = 0, nil
+  box = QF.ui.makeTable(G.CreateFrame("Frame"), { cols = { { "Item" }, { "Paid", 96, "What you paid for it" }, { "Profit", 104 } },
+    rows = 5, h = 32, icon = 24, head = 26, headFont = "GameFontNormal", nameFont = "GameFontHighlightMedium",
+    cellFont = "GameFontHighlightMedium", gap = 0, lines = 4, lineH = 16, lineFont = { "GameFontHighlight", "body" }, hl = "hover",
+    count = function(x) return x.name == "A" and 2 or 9 end, id = function(x) return x.name end,
+    make = function(r) made = made + 1; r.extra = true end, items = function() return items end,
+    fill = function(r, x) r.name:SetText(x.name) end, detail = function(lines, x) for _, l in ipairs(lines) do l:SetText(x.name) end end })
+  eq(made, 5, "make once per pooled row"); eq(box.rows[1].extra, true)
+  eq(argsOf(box, "SetHeight")[1], 26 + 5 * 32 + 3)
+  eq(argsOf(box.rows[1], "SetHighlightTexture")[1].__type, "Texture", "a hover colour texture")
+  eq(argsOf(box.rows[1].name, "SetFontObject")[1], "GameFontHighlightMedium")
+  eq(argsOf(box.rows[1].cells[2], "SetFontObject")[1], "GameFontHighlightMedium")
+  eq(argsOf(box.rows[1].lines[1], "SetFontObject")[1], "GameFontHighlight")
+  local p2 = box.rows[1].lines[2].__points[1]
+  eq(p2[3], -32 - 16, "lines 16 px apart")
+  local tipFrame = find(function(f) return f.__parent == box and f.__type == "Frame" and f.__scripts.OnEnter end)
+  eq(tipText(tipFrame), "What you paid for it", "a header tooltip")
+  local cellX = {}
+  for k = 2, 3 do for _, p in ipairs(box.rows[1].cells[k].__points) do if p[1] == "RIGHT" then cellX[k] = p[4] end end end
+  eq(cellX[3] .. "," .. cellX[2], "-4,-108", "gap 0: the columns at their full width")
+  box.refresh()
+  click(box.rows[1])
+  eq(box.rows[1].lines[2].__shown, true); eq(box.rows[1].lines[3].__shown, false, "count: 2 lines for A")
+  eq(argsOf(box.rows[1], "SetHeight")[1], 32 + 2 * 16 + 4)
+  click(box.rows[2])
+  eq(box.rows[2].lines[4].__shown, true, "at most t.lines"); eq(argsOf(box.rows[2], "SetHeight")[1], 32 + 4 * 16 + 4)
 end)
 
 T("panel follows the AH; ticker runs only while shown", function()
@@ -2080,9 +3033,92 @@ T("nothing touches AuctionHouseFrame; no pcall around PlaceBid; only allowed glo
     BINDING_HEADER_QUICKFLIPS = true, BINDING_NAME_QUICKFLIPS_NEXT = true }
   for _, k in ipairs(writes) do assert(allowed[k], "wrote global " .. k) end
   eq(type(G.QuickFlips_Next), "function", "QuickFlips_Next defined")
+  for _, c in ipairs(calls) do -- a named frame is a new global in game
+    if c.name == "CreateFrame" then eq(c.args[2], nil, "a frame named " .. tostring(c.args[2])) end
+  end
+  local h = assert(io.open(ADDON .. "QuickFlips.toc", "rb"))
+  local toc = h:read("*a")
+  h:close()
+  for f in toc:gmatch("([%w_]+%.lua)") do -- every file the game loads: frames nameless, nothing re-parented
+    h = assert(io.open(ADDON .. f, "rb"))
+    local src = h:read("*a")
+    h:close()
+    for args in src:gmatch("CreateFrame%s*(%b())") do
+      assert(args:match('^%(%s*"%w+"%s*%)$') or args:match('^%(%s*"%w+"%s*,%s*nil%s*[,)]'), f .. ": a named frame " .. args)
+    end
+    assert(not src:find("SetParent", 1, true), f .. " re-parents a frame (the restricted buttons are set once)")
+  end
   for nsName in pairs(API) do -- no wrapper can run code before PlaceBid (or any other C_ call)
     for k, fn in pairs(G[nsName]) do eq(fn, API_FNS[nsName .. "." .. k], nsName .. "." .. k .. " is the original") end
   end
+end)
+
+T("section 16: every control, clicked once, sends what the table says and nothing more", function()
+  setAH(true)
+  S.ready, S.scan = true, nil
+  db.searches = { search { name = "A" }, search { name = "B" } }
+  for i = 3, 10 do db.searches[i] = search { name = "S" .. i } end
+  local B = SB()
+  local function sends(label, f, want, scans)
+    assert(f and f.__scripts.OnClick, label .. ": a control with a click")
+    local r0, s0 = requests(), count("QF.startScan")
+    click(f)
+    eq(requests() - r0, want, label .. ": requests")
+    eq(count("QF.startScan") - s0, scans or 0, label .. ": scans")
+  end
+  local thin = entry(105, 33600, { v = 67200, ev = "Thin", wm = 4 }, { search = db.searches[1] })
+  local function state(t) draw(t or { current = db.searches[1], rows = { thin }, opened = thin, n = counts({ found = 1, match = 1, priced = 1, thin = 1 }) }) end
+  state()
+  sends("Scan (header)", find(function(f) return f.__parent == QF.panel.header and f.__type == "Button" end), 0, 1)
+  sends("+ New search", B.newChip, 0); click(find(function(f) return f.__text == "Cancel" and f.__parent == editorFrame() end))
+  sends("Edit", B.editBtn, 0); click(find(function(f) return f.__text == "Cancel" and f.__parent == editorFrame() end))
+  sends("More (N)", B.moreChip, 0)
+  sends("a More row", B.morePop.rows[1], 1)
+  state(); sends("a search chip", B.chips[2], 1)
+  state(); sends("the match filter", B.fun.stages[2], 0); sends("the deals filter", B.fun.stages[4], 0)
+  state(); sends("Show left-out", B.leftLink, 0)
+  state(); sends("the thin link", SB().card.buttons.thin, 0); click(find(function(f) return f.__text == "Cancel" and f.__parent == editorFrame() end))
+  QF.showMarket = rec("QF.showMarket")
+  state(); sends("Market >", B.detail.market, 0)
+  QF.showMarket = nil
+  state(); sends("a result row", snipeTable().rows[1], 1)
+  state(); sends("Load more", B.loadLink, 1)
+  state(); sends("Next", B.next, 1)
+  state({ current = db.searches[1], rows = {}, n = counts({ found = 2, left = { own = 2 } }), left = { entry(301, 1000, 100000, { left = "own" }) } })
+  sends("Load more (card)", SB().card.buttons.load, 1)
+  sends("Show left-out (card)", SB().card.buttons.left, 0)
+  sends("Edit search (card)", SB().card.buttons.edit, 0)
+  local ed = editorFrame()
+  for _, c in ipairs({ ed.tchips[4], ed.schips[1], ed.allSlots, ed.qchips[1], ed.rotate, ed.sound, ed.uncollected, ed.vendor, ed.sec2, ed.addSfx,
+    ed.page, ed.del, ed.del }) do
+    if c.__type == "CheckButton" then c.__checked = not c.__checked end
+    sends("an editor control", c, 0)
+  end
+  click(SB().editBtn)
+  sends("Cancel", find(function(f) return f.__text == "Cancel" and f.__parent == editorFrame() end), 0)
+  click(SB().editBtn)
+  sends("< Snipe", find(function(f) return f.__text == "< Snipe" end), 0)
+  click(SB().editBtn)
+  sends("Save", find(function(f) return f.__text == "Save" and f.__parent == editorFrame() end), 0)
+  click(SB().editBtn)
+  sends("Save and search", find(function(f) return f.__text == "Save and search" end), 1)
+  state({ current = db.searches[1], rows = { entry(201, 30000, nil, { search = db.searches[1] }) }, noScan = true, full = true,
+    n = counts({ found = 1, match = 1 }) })
+  sends("Scan now", SB().card.buttons.scan, 0, 1)
+  state({ current = db.searches[1], target = { auctionID = 77, buyout = 5000, name = "X", key = "1:0:0:0", t = S.time } })
+  local r0 = requests()
+  click(B.buy)
+  eq(requests() - r0, 1, "Buy: one PlaceBid"); eq(lastCall("C_AuctionHouse.PlaceBid").args[1], 77)
+  for _, t in ipairs({ "Ideas", "Market", "Sell", "Ledger", "Snipe" }) do sends("the " .. t .. " tab", find(function(f) return f.__parent == QF.panel.tabBar and f.label and f.label.__text == t end), 0) end
+  local g = atlasOwner("questlog-icon-setting")
+  sends("the gear", g, 0)
+  local seg = find(function(f) return rawget(f, "parts") and f.parts[1].__text == "100%" end)
+  sends("Size 100%", seg.parts[1], 0)
+  sends("< Back", find(function(f) return f.__text == "< Back" end), 0)
+  sends("Dock / Float", dockButton(), 0); sends("Dock / Float again", dockButton(), 0)
+  QF.panel:Show()
+  draw({ page = 0 })
+  db.searches = {}
 end)
 
 print(("glue_sniper_ui_test: %d passed, %d failed"):format(passed, failed))

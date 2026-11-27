@@ -464,3 +464,31 @@ T("replay: a fee (our Cancel's cost) adds to the oldest posted lot's sunk; poste
   eq(r.flips[1].sunk, 40, "deposits and the fee")
   eq(r.flips[1].profit, 400 - 100 - 40)
 end)
+
+-- phase 2b ------------------------------------------------------------------------------------------------
+T("summary: medianProfit over the counted flips (odd, even, none)", function()
+  local function fl(p, farmed) return { profit = p, sellT = 100, held = 10, farmed = farmed } end
+  eq(L.summary({ fl(5), fl(-1), fl(9), fl(100, true) }, 200).medianProfit, 5, "odd; farmed left out")
+  eq(L.summary({ fl(5), fl(-1), fl(9), fl(1) }, 200).medianProfit, 3, "even: the mean of the middle two")
+  eq(L.summary({}, 200).medianProfit, nil, "none")
+  eq(L.summary({ fl(5) }, 200 + 8 * 86400, 7).medianProfit, nil, "outside the range")
+end)
+
+T("daysHeld: a part day counts whole, a same-day sale as 1", function()
+  eq(L.daysHeld(0), 1); eq(L.daysHeld(86400), 1); eq(L.daysHeld(86401), 2); eq(L.daysHeld(3 * 86400), 3)
+end)
+
+T("byItem with baseOf: suffixes of one base merged, n / profit / days summed, sfx by profit; without baseOf unchanged", function()
+  local function fl(name, p, held, farmed) return { name = name, profit = p, held = held, sellT = 1, farmed = farmed } end
+  local flips = { fl("Lofty Legguards of the Defender", 300, 3600), fl("Lofty Legguards of the Wolf", 900, 86401),
+    fl("Lofty Legguards of the Defender", -100, 90000), fl("Robe", 50, 10), fl("Lofty Legguards of the Wolf", 7, 1, true) }
+  local function base(n) return (n:gsub(" of the %a+$", "")) end
+  local rows = L.byItem(flips, base)
+  eq(#rows, 2); eq(rows[1].name, "Lofty Legguards", "by profit, highest first")
+  eq(rows[1].n, 3); eq(rows[1].profit, 1100); eq(rows[1].days, 1 + 2 + 2, "daysHeld summed")
+  eq(#rows[1].sfx, 2); eq(rows[1].sfx[1].sfx, "of the Wolf", "most profit first, not by name"); eq(rows[1].sfx[1].profit, 900)
+  eq(rows[1].sfx[2].n, 2); eq(rows[1].sfx[2].name, "Lofty Legguards of the Defender"); eq(rows[1].sfx[2].profit, 200)
+  eq(rows[2].name, "Robe"); eq(rows[2].sfx[1].sfx, nil, "a name that is its base has no suffix")
+  local plain = L.byItem(flips)
+  eq(#plain, 3, "without baseOf: one row per name"); eq(plain[1].sfx, nil); eq(plain[1].days, nil)
+end)

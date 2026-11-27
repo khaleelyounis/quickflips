@@ -6,7 +6,7 @@ ns.QF = QF
 local TAG = "|cffffd100QuickFlips|r "
 local GOBLIN_MAPS = { [1446] = true, [1434] = true, [1452] = true } -- classic uiMapIDs: Tanaris, Stranglethorn Vale, Winterspring
 local CACHE_MAX = 5000
-local SIM_X, DEFAULT_DUR = 3, 2 -- similar items within 3 levels (decision D3); deposits at the 8 h default duration
+local DEFAULT_DUR = 2 -- deposits at the 8 h default duration
 local NONE = {} -- an empty list, never written
 local OPTS = { defaultmaxpct = "defaultMaxPct", defaultminprofit = "defaultMinProfit", keepdays = "keepDays",
   dailycap = "dailyCap", itemcap = "itemCap", tiedcap = "tiedCap", alert = "alert", dealchat = "dealChat", loginsummary = "loginSummary" }
@@ -17,7 +17,9 @@ local function defaults()
     opt = { cut = { F = 0.05, G = 0.15 }, k = { 0.05, 0.20, 0.60 }, goblinDepositMult = 5,
             keepDays = 14, defaultMaxPct = 0.6, defaultMinProfit = 10000, sound = true,
             dailyCap = 0, itemCap = 0, tiedCap = 0, -- bankroll caps in gold, 0 = off (UI.lua, IdeasUI.lua)
-            alert = 1, dealChat = 1, loginSummary = 1 }, -- 1 = on: the sale alert, the new-deal line, the login summary
+            alert = 1, dealChat = 1, loginSummary = 1, -- 1 = on: the sale alert, the new-deal line, the login summary
+            size = 1, dock = true, sim = 3, sellDur = 2 }, -- the panel's Size and docking (pos: where it floats, UIParent
+            -- units, nil until dragged), similar items within sim levels (decision D3), the Sell tab's default duration
     h = { F = {}, G = {} }, -- base item (itemID or "p:<species>") -> Core history string
     snap = {}, -- house -> the last scan: { t, n, u, i = { [base item] = Core.snapEncode string } } (Scan.lua apply)
     sales = { F = {}, G = {} }, -- base item -> scan-detected sales, Core.salesPush string (Scan.lua apply)
@@ -54,6 +56,16 @@ QF.onReady, QF.onAH, QF.onLog, QF.onScanDone = QF.hooks(), QF.hooks(), QF.hooks(
 QF.ahOpen, QF.auctionCache = false, {}
 
 function QF.say(msg) print(TAG .. msg) end
+
+-- Money on screen (docs/V2_PHASE2B_SPEC.md 4.4): Core.money's parts, each number followed by its 10 px coin, or by
+-- the letter g, s or c in colour-blind mode (as GetMoneyString does).
+local COIN = { g = "coin-gold", s = "coin-silver", c = "coin-copper" }
+function QF.money(c, mode)
+  local sign, parts = Core.money(c, mode)
+  local letters, t = C_CVar.GetCVarBool("colorblindMode"), {}
+  for i, p in ipairs(parts) do t[i] = p[1] .. (letters and p[2] or CreateAtlasMarkup(COIN[p[2]], 10, 10)) end
+  return sign .. table.concat(t, " ")
+end
 function QF.now() return GetServerTime() end
 function QF.today() return Core.day(GetServerTime()) end
 
@@ -190,7 +202,7 @@ end
 -- Fair value ------------------------------------------------------------------------------------------
 -- facts[itemID]: db.items decoded; groups[Core.simGroup key]: the itemIDs of that similar-items group.
 -- Memos, wiped by QF.fairChanged: usualMemo[house][itemID] = a similar item's usual price, or false;
--- simMemo["house:id:req:ilvl"] = { prices, range }; listedMemo[house][hk] = its snapshot prices. memoDay: the
+-- simMemo["house:id:req:ilvl:x"] = { prices, range }; listedMemo[house][hk] = its snapshot prices. memoDay: the
 -- c.today they were filled on; gen counts the wipes.
 local facts, groups, usualMemo, simMemo, listedMemo, memoDay, gen = {}, {}, {}, {}, {}, nil, 0
 
@@ -402,13 +414,13 @@ function QF.factsFor(id, itemKey, q, stored)
   return f
 end
 
--- Layer 3: the usual price of every other item in the judged item's group within SIM_X levels, each item once.
+-- Layer 3: the usual price of every other item in the judged item's group within c.simX levels, each item once.
 local function similar(id, fx, c)
   local g = Core.simGroup(fx.class, fx.sub, fx.inv, fx.q)
   if not g then return nil end
   QF.needFacts()
   memoFor(c.today)
-  local key = c.house .. ":" .. id .. ":" .. tostring(fx.req) .. ":" .. tostring(fx.ilvl)
+  local x, key = c.simX, c.house .. ":" .. id .. ":" .. tostring(fx.req) .. ":" .. tostring(fx.ilvl) .. ":" .. c.simX
   local m = simMemo[key]
   if m then return m end
   local mode, h, asks = QF.lvlMode(), QF.db.h[c.house], c.asks or NONE
@@ -418,7 +430,7 @@ local function similar(id, fx, c)
   for _, mid in ipairs(groups[g] or NONE) do
     if mid ~= id then -- the judged item's own base item is never one of its similar items
       a.req, a.ilvl = levels(facts[mid], mode)
-      if Core.near(fx, a, SIM_X) then
+      if Core.near(fx, a, x) then
         local u = um[mid]
         if u == nil then
           u = Core.usual(h[tostring(mid)], c.today, asks[mid]) or false
@@ -428,17 +440,18 @@ local function similar(id, fx, c)
       end
     end
   end
-  local x = fx.req or fx.ilvl
-  m = { prices = prices, range = x and ((fx.req and "req. " or "ilvl ") .. (x - SIM_X) .. "-" .. (x + SIM_X)) }
+  local at = fx.req or fx.ilvl
+  m = { prices = prices, range = at and ((fx.req and "req. " or "ilvl ") .. (at - x) .. "-" .. (at + x)) }
   simMemo[key] = m
   return m
 end
 
 -- What fair value reads from the game and the ledger: a scan reads it once at its start, Snipe once per batch.
-function QF.ctx()
+-- simX: the similar-items level window (a search's own; nil: opt.sim).
+function QF.ctx(simX)
   local db, house = QF.db, QF.house()
   local led = QF.ledger and QF.ledger()
-  return { house = house, today = QF.today(), copperOK = C_AuctionHouse.SupportsCopperValues(),
+  return { house = house, today = QF.today(), copperOK = C_AuctionHouse.SupportsCopperValues(), simX = simX or db.opt.sim,
     asks = led and led.asks or NONE, sales = led and led.sales or NONE,
     noScan = next(db.h[house]) == nil or next(db.items) == nil }
 end
@@ -499,18 +512,18 @@ local function terms(c, vendor, f)
   return { cut = QF.db.opt.cut[c.house], deposit = QF.deposit(vendor, DEFAULT_DUR, c), str = f.st and f.st.str }
 end
 
--- Fair value, evidence, weight and the itemID's history string, for every caller outside Snipe: the link key's
--- suffix factor applies, as on the tooltip. c optional.
+-- Fair value, evidence, weight, the itemID's history string and the whole QF.fair table, for every caller outside
+-- Snipe: the link key's suffix factor applies, as on the tooltip. c optional.
 function QF.market(key, itemID, c, price)
   itemID = itemID or (key and Core.itemIDFromKey(key))
   local fx = itemID and QF.factsFor(itemID)
   if fx then fx.sfx = QF.sfxOfKey(key) end
   local f = QF.fair(itemID and tostring(itemID) or key, itemID, c or QF.ctx(), price, fx)
-  return f.v, f.ev, f.w, f.hist
+  return f.v, f.ev, f.w, f.hist, f
 end
 
--- A saved search's deal rule; the default rule (tooltip, scan deals). Evidence Some is fixed in phase 1 (D4).
-function QF.ruleOf(s) return { maxPct = s.maxPct or 0, minProfit = s.minProfit or 0, minEv = "Some", vendor = s.vendor } end
+-- A saved search's deal rule (its Evidence at least: s.minEv, Some without one); the default rule (tooltip, scan deals).
+function QF.ruleOf(s) return { maxPct = s.maxPct or 0, minProfit = s.minProfit or 0, minEv = s.minEv or "Some", vendor = s.vendor } end
 function QF.defaultRule()
   local o = QF.db.opt
   return { maxPct = o.defaultMaxPct, minProfit = o.defaultMinProfit, minEv = "Some", vendor = false }
@@ -557,7 +570,7 @@ function QF.ideas()
     local id = Core.itemIDFromKey(key)
     local x = { market = {}, src = {}, sold = QF.scanSalePrices(c.house, id and tostring(id) or key, c.today) }
     for _, h in ipairs({ "F", "G" }) do -- the other house: its own history and similar items; your asks and sales are this one's
-      local hc = h == c.house and c or { house = h, today = c.today, copperOK = c.copperOK, asks = {}, sales = {} }
+      local hc = h == c.house and c or { house = h, today = c.today, copperOK = c.copperOK, simX = c.simX, asks = {}, sales = {} }
       local v, ev, _, hist = QF.market(key, id, hc)
       x.market[h], x.src[h] = v, ev
       if h == c.house then x.st = Core.stats(hist, c.today) end
@@ -591,11 +604,11 @@ function QF.ideas()
 end
 
 -- Tooltip
-local function money(c) return GetMoneyString(c, true) end
 local function ago(s)
   return s >= 2 * 86400 and math.floor(s / 86400) .. " days" or s >= 3600 and math.floor(s / 3600) .. " h" or math.floor(s / 60) .. " min"
 end
 
+-- The QuickFlips block under Blizzard's lines (docs/V2_PHASE2B_SPEC.md 12.1): label / value lines in plain words.
 TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, data)
   if not QF.db or tt:IsForbidden() or not tt.GetItem then return end
   local name, link = tt:GetItem()
@@ -610,49 +623,44 @@ TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, 
   if tt == GameTooltip and tip and GameTooltip:IsOwned(tip.r) and tip.r.item == tip.d then
     price, rule = tip.d.row.min, QF.ruleOf(tip.d.search)
     fx, sfx = id and QF.factsFor(id, tip.d.row.itemKey, tip.d.quality), tip.d.sfx
+    c = QF.ctx(tip.d.search.sim)
   end
   local ffx = fx or (id and QF.factsFor(id))
   if ffx then ffx.sfx = sfx end
   local f = QF.fair(id and tostring(id) or key, id, c, price, ffx)
-  local st, lines = f.st, {}
+  local lines, m = {}, QF.money
   if f.v then
-    local trend = Core.trendText(st.trend)
-    lines[#lines + 1] = { "Fair value", money(f.v) .. " · " .. f.ev .. (trend and (" " .. trend) or "") }
-    lines[#lines + 1] = { "Based on", QF.fairSources(f, true) }
-    local pct = f.factor and math.floor(f.factor * 100 + 0.5)
-    if pct and pct ~= 100 then
-      local ty = C_Item.GetItemSubClassInfo(ffx.class, ffx.sub)
-      lines[#lines + 1] = { "Suffix", f.sfx .. (ty and (" " .. ty:lower()) or "") .. " usually lists at " .. pct
-        .. "% of the price of other suffixes" }
-    end
+    lines[#lines + 1] = { "Fair value", m(f.v, "table") .. " · " .. f.ev .. " evidence" }
+    if f.p25 and f.p75 then lines[#lines + 1] = { "Typical", m(f.p25, "table") .. " - " .. m(f.p75, "table") } end
   end
-  if st.listings then
-    lines[#lines + 1] = { "Listed · sell-through", st.listings .. " · " .. math.floor(st.str * 100 + 0.5) .. "%" }
+  if Core.snapFresh(QF.db.snap[c.house], c.today) then
+    lines[#lines + 1] = { "At last scan", f.no > 0 and (f.no .. " listed (all suffixes)") or "none listed" }
   end
+  lines[#lines + 1] = { "Sells", f.ns > 0 and (plural(f.ns, "sale") .. " seen (14 days)") or "not seen yet" }
   local good = f.v and Core.goodBuy(f.v, rule or QF.defaultRule(),
     terms(c, fx and fx.vendor or select(11, C_Item.GetItemInfo(link or data.id)), f))
-  if good then lines[#lines + 1] = { "Good buy up to", money(good) } end
+  if good then lines[#lines + 1] = { "Good buy up to", m(good, "table") } end
   -- this name in the ledger: QF.ledger() (Mail.lua) is cached, so a tooltip never replays the log
   local led = QF.ledger and QF.ledger()
   local mine = led and led.byName[nameOf(link) or name]
-  local it, sold, lot = mine and mine.item, mine and mine.flips[#mine.flips], mine and mine.open[1]
-  if it then
-    lines[#lines + 1] = { "Your flips", (it.profit < 0 and "|cffff4a3a" or "|cff1eff00") .. it.n .. " · "
-      .. (it.profit < 0 and "-" or "+") .. money(math.abs(it.profit)) .. "|r" }
+  local it, sold = mine and mine.item, mine and mine.flips[#mine.flips]
+  local you = {}
+  if lastBuy[key] then you[#you + 1] = "bought " .. m(lastBuy[key], "exact") end
+  if sold then you[#you + 1] = "sold " .. m(sold.ask or sold.net, "exact") end
+  if mine and #mine.open > 0 then you[#you + 1] = "holding " .. #mine.open end
+  lines[#lines + 1] = { "You", #you > 0 and table.concat(you, " · ") or "no trades yet" }
+  local pct = f.v and f.factor and math.floor(f.factor * 100 + 0.5)
+  if pct and pct ~= 100 then
+    local ty = C_Item.GetItemSubClassInfo(ffx.class, ffx.sub)
+    lines[#lines + 1] = { "Suffix", f.sfx .. (ty and (" " .. ty:lower()) or "") .. " usually lists at " .. pct
+      .. "% of the price of other suffixes" }
   end
-  if lastBuy[key] or sold then
-    lines[#lines + 1] = { "Last buy / sell", (lastBuy[key] and money(lastBuy[key]) or "-") .. " / " .. (sold and money(sold.net) or "-") }
-  end
-  if lot then
-    lines[#lines + 1] = { "Open lots", #mine.open .. ", bought " .. ago(QF.now() - lot.buyT) .. " ago" }
-  end
-  local trap, why = Core.isTrap(it, st)
-  if trap then lines[#lines + 1] = { "TRAP: " .. why } end
-  if #lines == 0 then return end
+  local trap, why = Core.isTrap(it, f.st)
+  if trap then lines[#lines + 1] = { "Risky: " .. why } end
   tt:AddLine(" ")
   tt:AddLine("QuickFlips", 1, 0.82, 0)
   for _, l in ipairs(lines) do
-    if l[2] then tt:AddDoubleLine(l[1], l[2], 1, 1, 1, 1, 1, 1) else tt:AddLine(l[1], 1, 0.29, 0.23) end
+    if l[2] then tt:AddDoubleLine(l[1], l[2], 1, 1, 1, 1, 1, 1) else tt:AddLine(l[1], 1, 0.54, 0.48) end -- Risky: minus ff8a7a
   end
 end)
 

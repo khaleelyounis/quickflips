@@ -75,6 +75,7 @@ function M.UnlockHighlight(f) f.__locked = false end
 function M.SetTexture(f, t) f.__tex = t end
 function M.SetTextColor(f, ...) f.__tc = { ... } end
 function M.SetWidth(f, w) f.__w = w end
+function M.SetSize(f, w, h) f.__w, f.__h = w, h or w end
 function M.GetStringHeight() return 24 end -- two lines of a small font
 function M.SetColorTexture(f, ...) f.__color = { ... } end
 function M.IsVisible(f)
@@ -189,6 +190,16 @@ G.AUCTION_WON_MAIL_SUBJECT = "Auction won: %s"
 G.AUCTION_REMOVED_MAIL_SUBJECT = "Auction canceled: %s"
 G.ERR_AUCTION_SOLD_S = "A buyer has been found for your auction of %s."
 G.UIParent = newObj("Frame", "UIParent", nil, nil, "UIParent")
+
+-- the v2 shell's reads (phase 2b): the screen, the panel's scale and its edges (none: it docks), text widths, focus
+function M.SetScale(f, s) f.__scale = s end
+function M.GetScale(f) return f.__scale or 1 end
+function M.GetWidth(f) if f == G.UIParent then return 2133 end return f.__w end
+function M.GetHeight(f) if f == G.UIParent then return 1200 end return f.__h end
+function M.GetStringWidth(f) return #(tostring(rawget(f, "__text") or "")) * 6 end
+function M.HasFocus() return false end
+G.C_CVar = { GetCVarBool = function() return true end } -- colour-blind mode: money in letters
+G.CreateAtlasMarkup = function(a, w, h) return "|A:" .. a .. ":" .. h .. ":" .. w .. "|a" end
 G.GameTooltip = newObj("Frame", "GameTooltip", nil, nil, "GameTooltip")
 
 -- bags: W.bags[bag] = { n = slots, [slot] = item }; an item location is the Blizzard mixin's table
@@ -267,7 +278,13 @@ G.ItemLocation = { CreateFromBagAndSlot = rec("ItemLocation:CreateFromBagAndSlot
   return setmetatable({ bagID = bag, slotIndex = slot }, LocMT)
 end) }
 local GLOBAL_FN = {
-  CreateFrame = function(otype, name, parent, tpl) return newObj(otype, name, parent, tpl) end,
+  CreateFrame = function(otype, name, parent, tpl)
+    local o = newObj(otype, name, parent, tpl)
+    if tpl == "BasicFrameTemplateWithInset" then -- the template's parts the addon uses
+      o.TitleText, o.CloseButton = newObj("FontString", nil, o, nil, "TitleText"), newObj("Button", nil, o, nil, "CloseButton")
+    end
+    return o
+  end,
   GetServerTime = function() return W.time end,
   GetGameTime = function() return 13, 5 end,
   GetTime = function() return W.time end,
@@ -357,6 +374,10 @@ ctx = "test"
 local function slash(msg) within("slash", nil, G.SlashCmdList.QUICKFLIPS, msg) end
 
 fire("ADDON_LOADED", "QuickFlips")
+QF.db.opt.sellDur = 3 -- new posts last 24 h here (the Options default, 8 h, is tested in pricing)
+local function ex(c) return QF.money(c, "exact") end -- money as the screen shows it (colour-blind letters here)
+local function tb(c) return QF.money(c, "table") end
+local function sg(c) return QF.ui.signed(c) end
 local now6 = day(today, 40000)
 now6.n = 6 -- 6 listings at the last scan: fair value 40000 (median of the daily medians), Some evidence
 QF.db.h.F["3842"] = Core.encode({ day(today - 2, 40000), day(today - 1, 41000), now6 }) -- 1 sale a day
@@ -374,7 +395,9 @@ local function card(title)
   local box = find(function(f) return f.__text == title and under(f, page) end).__parent
   return find(function(f) return f.__parent == box and f.__type == "FontString" and f.__text ~= title end).__text
 end
-local function tab(label) return find(function(f) return f.__text == label and f.__parent == QF.panel end) end
+local function tab(label) -- a tab of panel.tabBar by its label
+  for _, b in pairs(QF.panel.tabBar.tabs) do if b.label.__text == label then return b end end
+end
 local function rowNames(list)
   local t = {}
   for _, r in ipairs(list.rows) do if r.__shown and r.item then t[#t + 1] = r.item.name or r.name.__text end end
@@ -419,7 +442,7 @@ T("Sell is the fourth tab and works floating: it shows and prices, but sends not
   slash("ledger") -- the AH has never been opened: the panel floats
   local sell = tab("Sell")
   ok(sell, "a Sell tab")
-  eq(sell.__points[1][4], 12 + 3 * 94, "the fourth tab")
+  eq(sell.__points[1][2], tab("Market"), "the fourth tab, after Market")
   click(sell)
   page = find(function(f) return f.__text == "In your bags" end).__parent
   eq(page.__shown, true, "Sell works floating")
@@ -446,10 +469,11 @@ T("Sell is the fourth tab and works floating: it shows and prices, but sends not
   eq(text("Open the auction house to check"), "Open the auction house to check prices and post", "status")
   eq(ownedList.empty.__text, "Open the auction house and press Refresh to list them", "no Refresh to press away from the AH")
   eq(text("|cff1eff00Green"), "|cff1eff00Green Iron Leggings|r", "the header name in its quality colour")
-  eq(text("Bought"), "Bought 15000c · lowest not checked · fair value 40000c (Some)", "the header line")
+  eq(text("use Sell >"), "use Sell > on an Unsold row in Ledger to add one", "the bag note names the new link")
+  eq(text("Bought"), "Bought 1g 50s · lowest not checked · fair value 4g 00s (Some)", "the header line")
   eq(boxes[1].__text .. "|" .. boxes[2].__text .. "|" .. boxes[3].__text, "4|00|00", "suggested: the fair value")
   eq(text("Buyout"), "Buyout (suggested: fair value)")
-  eq(card("Deposit (lost if unsold)"), QF.deposit(500, 3) .. "c", "the estimate: no CalculateItemDeposit away from the AH")
+  eq(card("Deposit (lost if unsold)"), ex(QF.deposit(500, 3)), "the estimate: no CalculateItemDeposit away from the AH")
   eq(count("C_AuctionHouse.CalculateItemDeposit"), 0, "not called floating")
   eq(S.ready, nil, "no armed post"); eq(post.__enabled, false, "Post still disabled")
   eq(#violations, 0, table.concat(violations, "; "))
@@ -461,8 +485,8 @@ T("the bag list: only unposted open lots, by name and link key, one row per lot;
   eq(page.__shown, true, "the floating panel stays on Sell")
   eq(rowNames(bagList), "Green Iron Leggings,Green Iron Leggings,Bright Cloak",
     "two of three leggings (two lots); no listed, soulbound, commodity, other-key, lot-less or missing item")
-  eq(bagRow(1).cells[2].__text, "|cff808080bought|r 15000c", "the oldest lot's cost")
-  eq(bagRow(2).cells[2].__text, "|cff808080bought|r 16000c", "the next lot")
+  eq(bagRow(1).cells[2].__text, "|cff808080bought|r 1g 50s", "the oldest lot's cost")
+  eq(bagRow(2).cells[2].__text, "|cff808080bought|r 1g 60s", "the next lot")
   eq(bagRow(1).__locked, true, "the selection survives the rescan")
   eq(count("C_AuctionHouse.SendSearchQuery") + count("C_AuctionHouse.QueryOwnedAuctions"), sent, "opening the AH sends nothing")
   W.bags[0][2], W.bags[0][3] = W.bags[0][3], W.bags[0][2] -- a bag sort
@@ -489,22 +513,22 @@ T("selecting: one SendSearchQuery per click, none while busy; results give the l
   eq(text("checking"), "checking prices...")
   results(key(3842), { row(1, 30000, { containsOwnerItem = true }), row(2, 31000, { containsAccountItem = true }),
     row(3, 0), row(4, 35000), row(5, 38000) })
-  eq(text("Bought"), "Bought 15000c · lowest listed 35000c (2 listed) · fair value 40000c (Some)", "our own and our alts' left out")
+  eq(text("Bought"), "Bought 1g 50s · lowest listed 3g 50s (2 listed) · fair value 4g 00s (Some)", "our own and our alts' left out")
   eq(boxes[1].__text .. "|" .. boxes[2].__text .. "|" .. boxes[3].__text, "3|50|00", "suggested: match the lowest")
   eq(text("Buyout"), "Buyout (suggested: match lowest)")
   eq(text("Duration"), "Duration (suggested: 24 h)", "one sale a day")
   eq(text("checking"), nil, "status cleared")
   W.calcDeposit = { 25, 100, 300 }
   typePrice("3", "50", "00")
-  eq(card("Deposit (lost if unsold)"), "300c", "CalculateItemDeposit at the AH")
+  eq(card("Deposit (lost if unsold)"), "3s 00c", "CalculateItemDeposit at the AH")
   eq(lastCall("C_AuctionHouse.CalculateItemDeposit").args[2], 3, "for 24 h"); eq(lastCall("C_AuctionHouse.CalculateItemDeposit").args[3], 1, "one")
-  eq(card("You receive if sold"), (35000 - 1750 + 300) .. "c", "buyout - 5% + the deposit back")
-  eq(card("Profit on this lot"), "|cff1eff00+" .. (35000 - 1750 - 15000) .. "c|r", "signed")
+  eq(card("You receive if sold"), ex(35000 - 1750 + 300), "buyout - 5% + the deposit back")
+  eq(card("Profit on this lot"), sg(35000 - 1750 - 15000), "signed")
   QF.db.house = "G" -- a goblin AH: 15%
   typePrice("1", "76", "47") -- 17647: one below ceil(15000 / 0.85)
-  eq(card("You receive if sold"), (17647 - 2647 + 300) .. "c", "the goblin cut")
-  eq(card("Profit on this lot"), "|cff1eff00+" .. (17647 - 2647 - 15000) .. "c|r")
-  eq(text("|cffff4a3aBelow"), "|cffff4a3aBelow break-even (17648c)|r", "break-even at 15%")
+  eq(card("You receive if sold"), ex(17647 - 2647 + 300), "the goblin cut")
+  eq(card("Profit on this lot"), sg(17647 - 2647 - 15000))
+  eq(text("|cffff4a3aBelow"), "|cffff4a3aBelow break-even (1g 76s 48c)|r", "break-even at 15%")
   QF.db.house = "auto"
   typePrice("3", "50", "00")
   eq(#violations, 0, table.concat(violations, "; "))
@@ -512,11 +536,11 @@ end)
 
 T("pricing: vendor floor, the break-even line, duration choice, copper", function()
   typePrice("1", "57", "89") -- 15789: one below ceil(15000 / 0.95)
-  eq(text("|cffff4a3aBelow"), "|cffff4a3aBelow break-even (15790c)|r", "red")
+  eq(text("|cffff4a3aBelow"), "|cffff4a3aBelow break-even (1g 57s 90c)|r", "red")
   typePrice("1", "57", "90")
   eq(text("|cffff4a3aBelow"), nil, "at break-even: no line")
   typePrice("1", "57", "9") -- 15709
-  eq(card("You receive if sold"), (15709 - 785 + 300) .. "c", "the cut rounds down")
+  eq(card("You receive if sold"), ex(15709 - 785 + 300), "the cut rounds down")
   click(find(function(f) return f.__text == "2 h" and f.__parent == page end))
   eq(card("Deposit (lost if unsold)"), "25c", "2 h deposit")
   eq(post.__text, "Post Green Iron Leggings (2 h)", "Post names the duration")
@@ -528,7 +552,11 @@ T("pricing: vendor floor, the break-even line, duration choice, copper", functio
   results(key(9774), { row(11, 3000, { quantity = 2 }), row(12, 99000) }) -- 1500 each
   eq(boxes[1].__text .. "|" .. boxes[2].__text .. "|" .. boxes[3].__text, "0|20|01", "never below vendor + 1c")
   eq(text("Duration"), "Duration (suggested: 2 h)", "sells within 2 h")
-  eq(post.__text, "Post Bright Cloak (2 h)", "the suggestion is the choice")
+  eq(post.__text, "Post Bright Cloak (24 h)", "a new post lasts the Options duration, whatever the suggestion")
+  QF.db.opt.sellDur = 2
+  click(bagRow(1)); click(bagRow(3))
+  eq(post.__text, "Post Bright Cloak (8 h)", "the Options default, 8 h")
+  QF.db.opt.sellDur = 3
   typePrice("12", "", "") -- edited: a later result keeps the typed price
   results(key(9774), { row(11, 1400) })
   eq(boxes[1].__text, "12", "typed price kept")
@@ -750,30 +778,30 @@ T("Your auctions: SOLD, LOWEST, UNDERCUT and unchecked; a search counts for 15 m
   eq(text("Your auctions"), "Your auctions|cff808080 (5)|r")
   local function tag(id) return ownedRow(id).tags.__text end
   local function meta(id) return ownedRow(id).meta.__text end
-  eq(tag(801), "|cff7ab4ffSOLD|r"); eq(meta(801), "Sold for 36000c · gold arrives by mail in ~60 min")
-  eq(tag(802), "|cff1eff00LOWEST|r", "equal to the lowest other listing"); eq(meta(802), "Yours 35000c · lowest 35000c · 19 h left")
-  eq(tag(803), "|cffffb84aUNDERCUT|r", "our own 140000 doesn't count"); eq(meta(803), "Yours 150000c · lowest 141000c · 2 h left")
-  eq(tag(804), "|cff808080unchecked|r", "never searched"); eq(meta(804), "Yours 3000c · 12 h left", "the band's top when no seconds")
+  eq(tag(801), "|cff7ab4ffSOLD|r"); eq(meta(801), "Sold for 3g 60s · gold arrives by mail in ~60 min")
+  eq(tag(802), "|cff1eff00LOWEST|r", "equal to the lowest other listing"); eq(meta(802), "Yours 3g 50s · lowest 3g 50s · 19 h left")
+  eq(tag(803), "|cffffb84aUNDERCUT|r", "our own 140000 doesn't count"); eq(meta(803), "Yours 15g 00s · lowest 14g 10s · 2 h left")
+  eq(tag(804), "|cff808080unchecked|r", "never searched"); eq(meta(804), "Yours 30s 00c · 12 h left", "the band's top when no seconds")
   for _, id in ipairs({ 801, 802, 804 }) do eq(ownedRow(id).cancel.__shown, false, "no Cancel on " .. id) end
   eq(ownedRow(803).cancel.__shown, true, "Cancel on an undercut row"); eq(ownedRow(803).cancel.__text, "Cancel 0c", "its cost")
   ownedList.__scripts.OnMouseWheel(ownedList, -1)
   eq(tag(805), "|cffffb84aUNDERCUT|r")
-  eq(meta(805), "Yours 1300c · lowest 1200c · |cffff8000relisting costs more than it gains|r",
+  eq(meta(805), "Yours 13s 00c · lowest 12s 00c · |cffff8000relisting costs more than it gains|r",
     "100 x 0.95 = 95 is less than the 180 deposit to relist")
   ownedList.__scripts.OnMouseWheel(ownedList, 1)
   W.cancelCost[803] = 8000 -- now the cancel cost tips 9000 x 0.95 = 8550 under 8000 + 1200
   fire("OWNED_AUCTIONS_UPDATED")
-  eq(meta(803), "Yours 150000c · lowest 141000c · |cffff8000relisting costs more than it gains|r")
-  eq(ownedRow(803).cancel.__text, "Cancel 8000c")
+  eq(meta(803), "Yours 15g 00s · lowest 14g 10s · |cffff8000relisting costs more than it gains|r")
+  eq(ownedRow(803).cancel.__text, "Cancel 80s 00c")
   W.cancelCost[803] = 7349 -- 8550 > 7349 + 1200 = 8549
   fire("OWNED_AUCTIONS_UPDATED")
-  eq(meta(803), "Yours 150000c · lowest 141000c · 2 h left", "worth relisting")
+  eq(meta(803), "Yours 15g 00s · lowest 14g 10s · 2 h left", "worth relisting")
   W.cancelCost[803] = 2000
   fire("OWNED_AUCTIONS_UPDATED")
-  eq(meta(803), "Yours 150000c · lowest 141000c · 2 h left", "8550 > 2000 + 1200")
+  eq(meta(803), "Yours 15g 00s · lowest 14g 10s · 2 h left", "8550 > 2000 + 1200")
   QF.db.house = "G" -- 9000 x 0.85 = 7650 < 2000 + 6000 (the goblin deposit)
   fire("OWNED_AUCTIONS_UPDATED")
-  eq(meta(803), "Yours 150000c · lowest 141000c · |cffff8000relisting costs more than it gains|r", "the goblin cut")
+  eq(meta(803), "Yours 15g 00s · lowest 14g 10s · |cffff8000relisting costs more than it gains|r", "the goblin cut")
   QF.db.house = "auto"
   W.cancelCost[803] = nil
   advance(900)
@@ -785,7 +813,7 @@ T("Your auctions: SOLD, LOWEST, UNDERCUT and unchecked; a search counts for 15 m
   eq(tag(801), "|cff7ab4ffSOLD|r", "sold stays sold")
   eq(ownedRow(803).cancel.__shown, false, "no Cancel without a known lower listing")
   advance(3600); fire("BAG_UPDATE_DELAYED") -- no new read
-  eq(meta(802), "Yours 35000c · 18 h left", "time left counts down from the read")
+  eq(meta(802), "Yours 3g 50s · 18 h left", "time left counts down from the read")
 end)
 
 T("Check next: one search per press, never-checked first, then the oldest check; k of N; busy sends nothing", function()
@@ -831,7 +859,7 @@ T("Cancel: OnClick is one CancelAuction call; AUCTION_CANCELED for our ID logs a
   eq(b.__enabled, false, "CanCancelAuction says no"); eq(rawget(b, "auctionID"), nil, "disarmed")
   W.noCancel = nil
   fire("OWNED_AUCTIONS_UPDATED")
-  eq(b.__text, "Cancel 500c"); eq(b.__enabled, true)
+  eq(b.__text, "Cancel 5s 00c"); eq(b.__enabled, true)
   local made, same = bareClick(b)
   eq(#made, 1, "one call: " .. namesSince(#calls - #made))
   eq(made[1].name, "C_AuctionHouse.CancelAuction"); eq(made[1].args[1], 803, "the row's auction"); eq(made[1].n, 1)
@@ -882,31 +910,39 @@ T("Cancel: OnClick is one CancelAuction call; AUCTION_CANCELED for our ID logs a
   eq(#violations, 0, table.concat(violations, "; "))
 end)
 
-T("a Holding row's right-click puts that item on top of In your bags", function()
+T("Sell > on an Unsold row in bags puts that item on top of In your bags; no right-click anywhere", function()
   click(tab("Ledger"))
   local ledgerPage = find(function(f) return f.__text == "Export CSV" end).__parent
-  click(find(function(f) return f.__text == "Holding" and f.__parent == ledgerPage end))
+  click(find(function(f) return f.__text == "Unsold" and f.__type == "Button" end))
   local list = find(function(f) return rawget(f, "rows") and f.__parent == ledgerPage and f.__shown end)
   local function holding(name)
     for _, r in ipairs(list.rows) do if r.__shown and r.item and r.item.name == name then return r end end
   end
+  local function sell(name) -- open the row, then its Sell > link
+    local r = holding(name)
+    if not r.open then click(r) end
+    r = holding(name) -- an opened bottom row scrolls into view: its item may sit in another row now
+    eq(r.sell.__shown, true, name .. ": Sell > on an in-bags lot")
+    click(r.sell)
+  end
+  for _, r in ipairs(list.rows) do eq(table.concat(r.__clicks or {}, ","), "LeftButtonUp", "rows: the left button only") end
   local sent = count("C_AuctionHouse.SendSearchQuery")
-  onClick(holding("Bright Cloak"), "RightButton")
+  sell("Bright Cloak")
   eq(page.__shown, true, "the Sell tab")
   eq(bagRow(1).item.name, "Bright Cloak", "on top")
-  eq(count("C_AuctionHouse.SendSearchQuery"), sent, "a right-click sends nothing")
+  eq(count("C_AuctionHouse.SendSearchQuery"), sent, "Sell > sends nothing")
   click(bagRow(1))
   results(key(9774), { row(2, 141000) })
   typePrice("6", "00", "00") -- 60000
-  eq(card("Profit on this lot"), "|cff1eff00+" .. (60000 - 3000 - 50000 - 500) .. "c|r", "the cost and the 500 fee")
+  eq(card("Profit on this lot"), sg(60000 - 3000 - 50000 - 500), "the cost and the 500 fee")
   typePrice("5", "31", "57") -- ceil(50500 / 0.95) = 53158
-  eq(text("|cffff4a3aBelow"), "|cffff4a3aBelow break-even (53158c)|r", "break-even counts the fee")
+  eq(text("|cffff4a3aBelow"), "|cffff4a3aBelow break-even (5g 31s 58c)|r", "break-even counts the fee")
   click(tab("Ledger"))
-  onClick(holding("Posted Belt"), "RightButton")
-  eq(bagRow(1).item.name, "Posted Belt", "on top though its lot is posted")
-  eq(bagRow(1).cells[2].__text, "|cff808080bought|r 2000c", "with that lot")
-  click(tab("Ledger"))
-  onClick(holding("Gone Hat"), "RightButton")
+  local belt = holding("Posted Belt")
+  click(belt)
+  eq(belt.sell.__shown, false, "a listed lot has no Sell >")
+  click(belt)
+  sell("Gone Hat")
   eq(text("Gone Hat"), "Gone Hat is not in your bags")
 end)
 
@@ -1007,7 +1043,7 @@ local REPEAT = { id = "REPEAT WINNER:Junk Armor", kind = "REPEAT WINNER", title 
   score = 1, action = { text = "Create saved search", search = { name = "Junk Armor", text = "Junk Armor", maxPct = 0.55, suffixes = {} } } }
 local realIdeas = QF.ideas
 
-T("Ideas is the fifth tab: N suggestions, cards from a pool of 6 built once, the mockup's tag colours", function()
+T("Ideas is the second tab: N suggestions, cards from a pool of 6 built once, the mockup's tag colours", function()
   -- a lot held 8 days (STALE LOT, from the real rules), at the front so the log stays in time order
   table.insert(QF.db.log, 1, { t = W.time - 8 * 86400, e = "buy", name = "Junk Armor", link = link(5000, "Junk Armor"), key = "5000",
     house = "F", amt = 3000 })
@@ -1015,7 +1051,7 @@ T("Ideas is the fifth tab: N suggestions, cards from a pool of 6 built once, the
   QF.ideas = function() built = built + 1; local list = realIdeas(); table.insert(list, 1, REPEAT); return list end -- a card with a search
   local before = created()
   local ideas = tab("Ideas")
-  eq(ideas.__points[1][4], 12 + 4 * 94, "the fifth tab")
+  eq(ideas.__points[1][2], tab("Snipe"), "the second tab, after Snipe")
   click(ideas)
   for _, f in ipairs(frames) do
     if rawget(f, "why") and not rawget(f, "cells") then ideaCards[#ideaCards + 1] = f end -- Snipe rows have a why line too
@@ -1062,8 +1098,8 @@ T("cap bars: only when set; spent today and gold tied up of the cap; red at or o
   ok(spent > 10000 and tied > 0 and tied < 10000000, "over the daily cap, under the tied-up cap")
   local d, t = ideaBars[1], ideaBars[2]
   eq(d.__shown, true); eq(t.__shown, true)
-  eq(d.label.__text, "Spent today · " .. spent .. "c of 10000c cap")
-  eq(t.label.__text, "Gold tied up · " .. (tied >= 1000000 and tied - tied % 10000 or tied) .. "c of 10000000c cap")
+  eq(d.label.__text, "Spent today · " .. tb(spent) .. " of 1g 00s cap")
+  eq(t.label.__text, "Gold tied up · " .. tb(tied) .. " of 1,000g cap")
   eq(d.amount.__w, 256, "full"); eq(d.amount.__color[1], 0.9, "red over the cap")
   eq(t.amount.__w, 256 * tied / 10000000, "the share of the cap"); eq(t.amount.__color[3], 0.9, "blue under it")
   eq(count.__points[#count.__points][3], -90, "the count under the bars")
@@ -1155,6 +1191,7 @@ T("dismiss: the X stores today and the title in db.dismissed; the card stays gon
   eq(shownTitles():sub(1, 13), "Card 2|Card 3", "one card down")
   for _ = 1, 10 do list.__scripts.OnMouseWheel(list, -1) end
   eq(shownTitles(), "Card 4|Card 5|Card 6|Card 7|Card 8", "the wheel stops once the last card shows")
+  eq(cardOf("TRAP:x").tag.__text, "|cffff6050RISKY|r", "the TRAP card's tag reads RISKY; its kind stays TRAP")
   eq(count.__text, "8 suggestions · 4-8 shown", "the last card shows")
   local empty = find(function(f) return (f.__text or ""):find("^No suggestions right now") end)
   eq(empty.__shown, false, "no empty label with cards")

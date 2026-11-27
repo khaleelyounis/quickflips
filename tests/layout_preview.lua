@@ -2,7 +2,7 @@
 -- A tool, not a test suite. Loads the addon in QuickFlips.toc order into a generic mock WoW, fills sample data
 -- that mirrors the approved mockups, drives the UI through its states and renders each to <outDir>/<state>.svg,
 -- plus <outDir>/lint.txt. Geometry is resolved from anchors as the client does; text widths are estimates
--- (characters x 0.55 x font size, a coin icon = font size), so treat a few px either way as noise.
+-- (characters x 0.55 x font size, an |A or |T escape as wide as its width field), so treat a few px either way as noise.
 local root = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\][^/\\]+$") or "."
 local ADDON = root .. "/QuickFlips/"
 local OUT = arg and arg[1]
@@ -10,8 +10,11 @@ if not OUT then
   print("usage: lua5.1 tests/layout_preview.lua <outDir>")
   os.exit(1)
 end
-local W, H = 1400, 700 -- viewport = UIParent
-local AH_RECT = { l = 16, t = 100, r = 816, b = 550 } -- Blizzard's AuctionHouseFrame, 800 x 450
+local W, H = 1600, 800 -- viewport = UIParent
+-- the screen's height for the addon's reads (GetTop, UIParent:GetHeight): the user's UI scale 0.64 on 1080p gives
+-- about 1200 units; the viewport shows its top 800 (options_small sets 768)
+local SCREEN_H = 1200
+local AH_RECT = { l = 20, t = 104, r = 820, b = 642 } -- Blizzard's AuctionHouseFrame, 800 x 538 (the forever size)
 
 local notes = {}
 local function note(s)
@@ -116,8 +119,9 @@ function M.GetRegions(o)
   for _, k in ipairs(o.__kids) do if isRegion(k) then t[#t + 1] = k end end
   return unpack(t)
 end
-function M.GetEffectiveScale() return 1 end
-function M.GetScale() return 1 end
+function M.GetEffectiveScale() return 1 end -- the preview renders Size 100% only
+function M.SetScale(o, s) o.__scale = s end
+function M.GetScale(o) return o.__scale or 1 end
 
 -- anchors and size
 function M.SetPoint(o, point, ...)
@@ -191,6 +195,7 @@ function M.GetFontString(o)
 end
 function M.SetFontString(o, fs) o.__fs = fs end
 function M.SetNormalFontObject(o, f) M.GetFontString(o).__font = f end
+function M.SetNormalAtlas(o, a) o.__natlas = a end -- drawn as a labelled box (the Dock / Float button)
 
 -- textures
 function M.CreateTexture(o, name, layer, tpl, sub)
@@ -230,8 +235,8 @@ function M.CreateAnimationGroup() return anim() end
 function M.GetScrollChild(o) return o.__child end
 
 -- text measuring --------------------------------------------------------------------------------
-local COIN = { Gold = "ffd100", Silver = "c7c7cf", Copper = "c87533" }
--- text -> units { ch, color, w (in font-size units) }; escape codes become colours or glyphs
+local COIN = { Gold = "ffd100", Silver = "c7c7cf", Copper = "c87533", gold = "ffd100", silver = "c7c7cf", copper = "c87533" }
+-- text -> units { ch, color, w (in font-size units) or px (an escape's own width) }; escape codes become colours or glyphs
 local function units(text, color)
   local out, stack, i = {}, { color }, 1
   text = text and tostring(text) or ""
@@ -243,8 +248,13 @@ local function units(text, color)
       if #stack > 1 then stack[#stack] = nil end; i = i + 2
     elseif c == "|" and (n == "T" or n == "A") then
       local e = text:find("|" .. n:lower(), i + 2, true) or #text
-      local coin = text:sub(i, e):match("(%u%l+)Icon")
-      out[#out + 1] = { ch = "\226\151\143", color = COIN[coin] or "aaaaaa", w = 1 } -- U+25CF
+      local esc = text:sub(i, e)
+      local coin = esc:match("(%u%l+)Icon") or esc:match("coin%-(%l+)")
+      -- the width field: the third of |A:name:h:w|a, the second of |Tpath:h:w|t; 0 or none: the font size
+      local f = {}
+      for x in (esc:sub(3, -3) .. ":"):gmatch("([^:]*):") do f[#f + 1] = x end
+      local px = tonumber(n == "A" and f[4] or f[3] or "") -- |A: a leading empty field before the name
+      out[#out + 1] = { ch = "\226\151\143", color = COIN[coin] or "aaaaaa", w = 1, px = px and px > 0 and px or nil } -- U+25CF
       i = e + 2
     elseif c == "|" and n == "H" then
       i = (text:find("|h", i + 2, true) or #text) + 2
@@ -267,9 +277,10 @@ local function plain(s)
   for _, u in ipairs(units(s, "ffffff")) do t[#t + 1] = u.ch or " " end
   return table.concat(t)
 end
+local function uw(u, size) return u.px or u.w * size end
 local function lineW(line, size)
   local w = 0
-  for _, u in ipairs(line) do w = w + u.w * size end
+  for _, u in ipairs(line) do w = w + uw(u, size) end
   return w
 end
 -- greedy word wrap within maxW, or "..." truncation when wrap is off; returns lines, truncated
@@ -279,7 +290,7 @@ local function layout(us, size, maxW, wrap)
     if u.nl then
       lines[#lines + 1], line = line, {}
     else
-      if wrap and maxW and #line > 0 and lineW(line, size) + u.w * size > maxW + 0.5 then
+      if wrap and maxW and #line > 0 and lineW(line, size) + uw(u, size) > maxW + 0.5 then
         local sp, rest = nil, {}
         for k = #line, 1, -1 do if line[k].ch == " " then sp = k break end end
         if sp then
@@ -299,7 +310,7 @@ local function layout(us, size, maxW, wrap)
         cut = true
         local keep, ell = {}, 3 * 0.55 * size
         for _, u in ipairs(l) do
-          if lineW(keep, size) + u.w * size + ell > maxW then break end
+          if lineW(keep, size) + uw(u, size) + ell > maxW then break end
           keep[#keep + 1] = u
         end
         keep[#keep + 1] = { ch = "...", color = (l[#keep] or l[1]).color, w = 1.65 }
@@ -313,7 +324,8 @@ local function fontOf(o)
   local f = o.__font or "GameFontNormal"
   if type(f) == "table" then f = rawget(f, "__font") or "GameFontNormal" end
   f = tostring(f)
-  local size = o.__size or (f:find("Tiny") and 9 or f:find("Small") and 10 or f:find("Large") and 16 or f:find("Huge") and 20 or 12)
+  local size = o.__size or (f:find("Tiny") and 9 or f:find("Small") and 10 or f:find("Large") and 16 or f:find("Huge") and 20
+    or (f:find("Med3") or f:find("Medium") or f:find("Med2")) and 14 or 12) -- heights on forever
   local color = "ffffff"
   if f:find("^GameFont") then
     color = f:find("Highlight") and "ffffff" or f:find("Disable") and "808080" or f:find("Red") and "ff2020"
@@ -475,13 +487,17 @@ local function rectOf(o, C)
 end
 local function measure(o) return rectOf(o, { err = {} }) end
 function M.GetWidth(o) local r = measure(o); return r and r.r - r.l or o.__w or 0 end
-function M.GetHeight(o) local r = measure(o); return r and r.b - r.t or o.__h or 0 end
+function M.GetHeight(o)
+  if o == G.UIParent then return SCREEN_H end
+  local r = measure(o)
+  return r and r.b - r.t or o.__h or 0
+end
 function M.GetSize(o) return M.GetWidth(o), M.GetHeight(o) end
 function M.GetLeft(o) local r = measure(o); return r and r.l end
 function M.GetRight(o) local r = measure(o); return r and r.r end
-function M.GetTop(o) local r = measure(o); return r and H - r.t end
-function M.GetBottom(o) local r = measure(o); return r and H - r.b end
-function M.GetCenter(o) local r = measure(o); if r then return (r.l + r.r) / 2, H - (r.t + r.b) / 2 end end
+function M.GetTop(o) local r = measure(o); return r and SCREEN_H - r.t end
+function M.GetBottom(o) local r = measure(o); return r and SCREEN_H - r.b end
+function M.GetCenter(o) local r = measure(o); if r then return (r.l + r.r) / 2, SCREEN_H - (r.t + r.b) / 2 end end
 function M.GetStringWidth(o)
   local size, w = fontOf(o), 0
   for _, l in ipairs((layout(units(o.__text, "ffffff"), size))) do w = math.max(w, lineW(l, size)) end
@@ -508,6 +524,10 @@ local function applyTemplate(o, tpl)
     o.text, o.Text, o.__fs = t, t, t
   elseif tpl:find("ButtonTemplate") then
     o.Text = M.GetFontString(o)
+    if tpl:find("UIPanelButtonTemplate") then -- its Left / Middle / Right art: desaturated and shaded, it draws grey
+      local art = { SetDesaturated = function(_, d) o.__desat = d end, SetVertexColor = function() end }
+      o.Left, o.Middle, o.Right = art, art, art
+    end
   end
 end
 
@@ -526,6 +546,14 @@ local ITEMS = { -- id = { name, quality, item level, vendor price }
   [9109] = { "Thick War Axe of the Knight", 2, 20, 900 },
   [9110] = { "Lofty Legguards of the Defender", 2, 55, 12670 }, -- the phase 1 acceptance row
   [9111] = { "Templar Crown of the Defender", 2, 56, 0 },
+  -- the v2 Snipe board's Plate rows and the Ledger board's unsold lots
+  [9201] = { "Commander's Leggings of the Champion", 2, 62, 15000 }, [9202] = { "Lofty Legguards of the Defender", 2, 55, 12670 },
+  [9203] = { "Revenant Gauntlets of the Champion", 2, 50, 5000 }, [9204] = { "Overlord's Spaulders of the Defender", 2, 50, 6000 },
+  [9205] = { "Revenant Girdle of the Champion", 2, 50, 4000 }, [9206] = { "High Chief's Legguards of the Defender", 2, 54, 9000 },
+  [9207] = { "Templar Crown of the Defender", 2, 56, 8000 }, [9208] = { "Commander's Pauldrons of the Champion", 2, 61, 9000 },
+  [9209] = { "Emerald Pauldrons of the Champion", 2, 61, 9000 }, [9210] = { "Exalted Epaulets of the Defender", 2, 55, 7000 },
+  [9211] = { "Revenant Shoulders of the Defender", 2, 50, 5000 }, [9212] = { "Glorious Shoulder Pads of the Champion", 2, 52, 6000 },
+  [9213] = { "Hyperion Gauntlets of the Champion", 2, 60, 9000 },
 }
 local function link(id)
   local it = ITEMS[id]
@@ -604,12 +632,14 @@ G = {
   GetTime = function() return 5000 end,
   GetServerTime = function() return NOW end,
   GetMoney = function() return 50000000 end,
-  GetBindingKey = function() return "F5" end,
+  GetBindingKey = function() return "F6" end, -- the user's Next key
   IsShiftKeyDown = function() return false end,
   IsControlKeyDown = function() return false end,
   IsAltKeyDown = function() return false end,
   PlaySound = function() end,
   GetMoneyString = money,
+  C_CVar = { GetCVarBool = function() return false end }, -- coins, not colour-blind letters
+  CreateAtlasMarkup = function(a, w, h, x, y) return ("|A:%s:%d:%d:%d:%d|a"):format(a, h or 0, w or 0, x or 0, y or 0) end, -- TextureUtil.lua
   BreakUpLargeNumbers = commas,
   CreateColor = color,
   SlashCmdList = {},
@@ -753,6 +783,19 @@ local LOG = {
   ev(1.5, "buy", 9107, { amt = 12000 }), ev(1.4, "post", 9107, { dep = 100 }), -- held, listed
   ev(0.5, "buy", 9101, { amt = 41000 }), -- held, in bags
   ev(0.3, "buy", 9103, { amt = 215000 }), -- held, in bags
+  -- the Ledger board's unsold lots: listed, posted again and again (stale), and one without a fair value
+  ev(4, "buy", 9201, { amt = 56000 }), ev(3.9, "post", 9201, { dep = 600, amt = 129900 }), ev(2.9, "expired", 9201),
+  ev(2.8, "post", 9201, { dep = 600, amt = 129900 }), ev(1.8, "expired", 9201), ev(1.7, "post", 9201, { dep = 600, amt = 129900 }),
+  ev(0.9, "expired", 9201), ev(0.8, "post", 9201, { dep = 600, amt = 129900 }),
+  ev(6, "buy", 9211, { amt = 11500 }), ev(5.9, "post", 9211, { dep = 100, amt = 49900 }), ev(5, "expired", 9211),
+  ev(4.9, "post", 9211, { dep = 100, amt = 49900 }), ev(4, "expired", 9211), ev(3.9, "post", 9211, { dep = 100, amt = 49900 }),
+  ev(3, "expired", 9211), ev(2.9, "post", 9211, { dep = 100, amt = 49900 }), ev(2, "expired", 9211),
+  ev(1.9, "post", 9211, { dep = 100, amt = 49900 }), ev(1, "expired", 9211), ev(0.9, "post", 9211, { dep = 100, amt = 49900 }),
+  ev(0.5, "expired", 9211), ev(0.4, "post", 9211, { dep = 100, amt = 49900 }),
+  ev(2, "buy", 9212, { amt = 40000 }), ev(1.9, "post", 9212, { dep = 300, amt = 79900 }),
+  ev(1.5, "buy", 9204, { amt = 9288 }), ev(1.4, "post", 9204, { dep = 300, amt = 39900 }),
+  ev(3, "buy", 9213, { amt = 30000 }), ev(2.9, "post", 9213, { dep = 450, amt = 89900 }), ev(1.9, "expired", 9213),
+  ev(1.8, "post", 9213, { dep = 450, amt = 89900 }),
 }
 local SEEN = {} -- about 20 suffixes seen in data, retail-style like the user's
 for _, x in ipairs({ "of the Champion", "of the Defender", "of the Knight", "of the Prophet", "of the Physician", "of the Elder",
@@ -913,11 +956,15 @@ local function render(state)
     elseif tpl:find("Tab") then
       box(r.l, r.t, w, h, (o.__enabled and not o.__locked) and "#2a1d12" or "#4a3420", "#6b5a3a", 'rx="3"')
     elseif tpl:find("ButtonTemplate") then
-      local fill = not o.__enabled and "#3a3836" or o.__locked and "#b2321c" or "#8c1c0e"
-      box(r.l, r.t, w, h, fill, o.__enabled and "#2a0703" or "#222", 'rx="3"')
-      if o.__enabled then add(('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#d0603a" stroke-opacity="0.6"/>'):format(r.l + 3, r.t + 1.5, r.r - 3, r.t + 1.5)) end
+      local quiet = o.__desat and o.__enabled
+      local fill = not o.__enabled and "#3a3836" or quiet and "#2e2a26" or o.__locked and "#b2321c" or "#8c1c0e"
+      box(r.l, r.t, w, h, fill, quiet and "#4d4842" or o.__enabled and "#2a0703" or "#222", 'rx="3"')
+      if o.__enabled and not quiet then add(('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#d0603a" stroke-opacity="0.6"/>'):format(r.l + 3, r.t + 1.5, r.r - 3, r.t + 1.5)) end
     elseif tpl:find("ScrollFrame") then
       box(r.r + 4, r.t, 16, h, "#1b1b1b", "#444")
+    elseif o.__natlas then
+      box(r.l, r.t, w, h, o.__enabled and "#8c1c0e" or "#3a3836", "#2a0703", 'rx="3"')
+      add(('<text x="%.1f" y="%.1f" font-size="7" fill="#f0d0c0">%s</text>'):format(r.l + 2, r.t + 8, esc(o.__natlas:match("%-(%a+)") or "")))
     elseif tpl ~= "" then
       box(r.l, r.t, w, h, "none", "#666", 'stroke-dasharray="2 2"')
       add(('<text x="%.1f" y="%.1f" font-size="8" fill="#888">%s</text>'):format(r.l + 2, r.t + 9, esc(tpl)))
@@ -1029,6 +1076,12 @@ local function render(state)
       if tr and area.r > area.l and (area.l < tr.l - 2 or area.r > tr.r + 2 or area.t < tr.t - 2 or area.b > tr.b + 2) then
         issue("3 outside", o, ("%d,%d-%d,%d outside %s"):format(area.l, area.t, area.r, area.b, path(tl)), area)
       end
+      local ins = o.__parent -- the nearest InsetFrameTemplate frame above it
+      while ins and not (ins.__tpl or ""):find("InsetFrameTemplate") do ins = ins.__parent end
+      local ir = ins and rectOf(ins, C)
+      if ir and area.r > area.l and (area.l < ir.l - 2 or area.r > ir.r + 2 or area.t < ir.t - 2 or area.b > ir.b + 2) then
+        issue("5 outside inset", o, ("%d,%d-%d,%d outside %s"):format(area.l, area.t, area.r, area.b, path(ins)), area)
+      end
       local control = o.__type == "Button" or o.__type == "CheckButton" or o.__type == "EditBox"
       if control and (r.r - r.l < 1 or r.b - r.t < 1) then issue("4 unplaced", o, "zero size") end
       local icon = o.__type == "Texture" and o.__file and not solid(o.__file) and not o.__special
@@ -1108,19 +1161,22 @@ for _, t in ipairs(tops()) do if rawget(t, "CloseButton") then click(t.CloseButt
 M.Show(AH)
 fire("AUCTION_HOUSE_SHOW")
 local st = QF.snipe
--- Snipe row entries as Sniper.lua builds them; f: a fair value (Some unless ev says), wm / wo / ns its layers
+-- Snipe row entries as Sniper.lua builds them; f: a fair value (Some unless ev says) with its layers (wm / wo / ns
+-- and the detail strip's vm / vo / vs / lo / hi / p25 / p75 / range); x: the row's facts
 local function row(id, price, f, x)
   x = x or {}
   local it = ITEMS[id]
   local d = { row = { key = id .. ":" .. it[3] .. ":" .. (x.sfx or 0) .. ":0", min = price, qty = x.qty or 1,
       itemKey = { itemID = id, itemLevel = it[3], itemSuffix = x.sfx or 0, battlePetSpeciesID = 0 } },
     id = id, key = tostring(id), page = x.page or 1, name = x.name or it[1], quality = it[2], search = x.search or PLATE,
-    isNew = x.isNew, uncollected = x.uncollected, slot = x.slot, req = x.req, vendor = x.vendor, left = x.left, sfx = x.sfxName,
-    loading = x.loading }
+    isNew = x.isNew, uncollected = x.uncollected, slot = x.slot, req = x.req, ilvl = x.ilvl, vendor = x.vendor, left = x.left,
+    sfx = x.sfxName, loading = x.loading, class = 4, sub = x.sub or 4, inv = x.inv }
   if price > 0 then
     f = f or {}
     d.f = { v = f.v, ev = f.ev or (f.v and "Some"), wm = f.wm or 0, nm = f.wm or 0, wo = f.wo or 0, no = f.wo or 0,
-      ws = (f.ns or 0) * 3, ns = f.ns or 0, has = f.has ~= false, gear = true, st = { str = 0.5 }, why = f.why }
+      ws = (f.ns or 0) * 3, ns = f.ns or 0, has = f.has ~= false, gear = true, st = { str = 0.5 }, why = f.why,
+      vm = f.vm or (f.wm and f.wm >= 3 and f.v), vo = f.vo or (f.wo and f.wo >= 3 and f.v), vs = f.vs, lo = f.lo, hi = f.hi,
+      p25 = f.p25, p75 = f.p75, range = f.range or (x.req and ("req. " .. (x.req - 3) .. "-" .. (x.req + 3))) }
     d.v = ns.Core.verdict(price, d.f, QF.ruleOf(d.search), { cut = 0.05, deposit = x.deposit or 100, str = 0.5, vendor = x.vendor })
     d.st = d.f.st
     if d.left then d.v.star = nil end
@@ -1132,88 +1188,179 @@ local function counts(t)
   for k, v in pairs(t or {}) do if type(v) == "table" then for r, x in pairs(v) do n.left[r] = x end else n[k] = v end end
   return n
 end
-local ROWS = { -- the Plate search, page 2 of the cheapest: three deals, a thin one, non-deals and one without a price
-  row(9110, 26969, { v = 69900, wm = 4, wo = 3 }, { sfx = 14333, slot = "Legs", req = 50, deposit = 2534, uncollected = true }),
-  row(9101, 42000, { v = 98000, wm = 6, wo = 4 }, { slot = "Chest", req = 46, isNew = true }),
-  row(9105, 4500, nil, { vendor = 6100, name = "Heavy Copper Broadaxe", page = 2 }),
-  row(9106, 120000, { v = 300000, ev = "Thin", wm = 4 }, { slot = "Chest", req = 33 }),
-  row(9111, 34400, { v = 40000, wm = 5, wo = 7 }, { slot = "Head", req = 51, sfx = 14333 }),
-  row(9102, 59000, { v = 60000, wm = 3, wo = 3 }, { slot = "Hands", req = 27, search = search("Open", { maxPct = 0 }) }),
-  row(9104, 1600000, { v = 1500000, wm = 6 }),
-  row(9109, 9000, {}, { slot = "Two-Hand", req = 15 }), -- the longest no-price line 3: "no similar items, no listings"
+-- the Snipe board's rows: the Plate search, page 1 of the cheapest
+local LOFTY = row(9202, 26969, { v = 69900, wm = 4, wo = 3, vm = 74900, vo = 63300, lo = 50000, hi = 100000, p25 = 62100, p75 = 79900,
+  range = "req. 47-53" }, { slot = "Legs", req = 50, ilvl = 55, inv = 7, isNew = true, sfx = 14333, deposit = 2534 })
+local ROWS = {
+  row(9201, 56000, { v = 117900, wm = 4, wo = 4, ns = 2, vs = 129900 }, { slot = "Legs", req = 57, ilvl = 62, inv = 7 }),
+  LOFTY,
+  row(9203, 9000, { v = 50000, wm = 5, wo = 3 }, { slot = "Hands", req = 45, ilvl = 50, inv = 10 }),
+  row(9204, 9500, { v = 48100, wm = 6, wo = 3 }, { slot = "Shoulder", req = 45, ilvl = 50, inv = 3 }),
+  row(9205, 9212, { v = 21700, wm = 5, wo = 3 }, { slot = "Waist", req = 45, inv = 6, deposit = 2003 }), -- 94s: under the 1g minimum
+  row(9206, 33300, { v = 67200, ev = "Thin", wm = 4 }, { slot = "Legs", req = 49, inv = 7 }),
+  row(9207, 34500, { v = 39900, wm = 5, wo = 4 }, { slot = "Head", req = 51, inv = 1 }),
+  row(9208, 55200, { v = 47100, wm = 5, wo = 3 }, { slot = "Shoulder", req = 56, inv = 3 }),
+  row(9209, 78900, { v = 26700, wm = 4, wo = 3 }, { slot = "Shoulder", req = 56, inv = 3 }),
+  row(9210, 45000, { wm = 2 }, { slot = "Shoulder", req = 50, inv = 3 }),
 }
 table.sort(ROWS, ns.Core.rowOrder)
 local LEFT = {
   row(9107, 0, nil, { left = "nobuy" }), row(9103, 250000, { v = 340000 }, { left = "own" }),
-  row(9101, 30000, { v = 98000 }, { left = "suffix", sfxName = "of the Wolf", sfx = 14410 }), row(9102, 31000, nil, { left = "nosuffix" }),
+  row(9203, 30000, { v = 98000 }, { left = "suffix", sfxName = "of the Wolf", sfx = 14410, slot = "Hands", req = 46,
+    name = "Revenant Gauntlets of the Wolf" }),
+  row(9102, 31000, nil, { left = "nosuffix" }),
   row(9104, 900000, nil, { left = "ilvl", search = search("Ilvl", { ilvlMin = 60 }) }), row(9108, 25, nil, { left = "commodity" }),
 }
-local PAGE2 = counts({ found = 1000, match = 63, priced = 59, deals = 3, thin = 1, left = { suffix = 431, nosuffix = 500, own = 6 } })
--- Snipe's state, then the refreshes that draw it
-local function snipe(t)
-  st.current, st.i, st.page, st.full, st.owned, st.replaced, st.status, st.at, st.showLeft = PLATE, 1, 2, false, true, nil, "done", 5000 - 42, false
-  st.rows, st.left, st.n, st.noScan, st.target = ROWS, LEFT, PAGE2, false, nil
-  for k, v in pairs(t or {}) do st[k] = v end
+local PAGE1 = counts({ found = 500, match = 63, priced = 59, deals = 4, thin = 1, left = { suffix = 398, nosuffix = 33, own = 6 } })
+local ARMED = { auctionID = 101, buyout = 26969, link = link(9202), name = ITEMS[9202][1], key = "9202:55:14333:0", t = 5000, uncollected = false }
+local function redraw()
   for _, fn in ipairs(QF.onDeals or {}) do fn() end
   for _, fn in ipairs(QF.onTarget or {}) do fn() end
 end
-if st then
-  snipe({ status = "target", target = { auctionID = 101, buyout = 26969, link = link(9110), name = ITEMS[9110][1], key = "9110:55:14333:0",
-    t = 5000, uncollected = false } })
+-- Snipe's state, then the refreshes that draw it
+local function snipe(t)
+  st.current, st.i, st.page, st.full, st.owned, st.replaced, st.status, st.at, st.showLeft = PLATE, 1, 1, false, true, nil, "target", 5000 - 42, false
+  st.rows, st.left, st.n, st.noScan, st.target, st.opened, st.filter = ROWS, LEFT, PAGE1, false, ARMED, LOFTY, "match"
+  st.lastDeals = { Plate = 4, ["Mail legs < 60%"] = 1 }
+  for k, v in pairs(t or {}) do if v == false then st[k] = nil else st[k] = v end end -- false: none
+  redraw()
 end
-state("snipe", function() -- deals, a vendor flip, a thin one, non-deals, no price; more pages, Load more, Show left-out
+local function stateFrom(t) return function() snipe(t) end end
+local function rowOf(id) for _, d in ipairs(ROWS) do if d.id == id then return d end end end
+QF.db.snap = { F = { t = NOW - 35 * 60, n = 87605, u = "", i = {} } } -- the board's "Last scan 21:59 · 35 min ago"
+state("snipe", function() -- the board: deals, a thin one, non-deals, no price; Lofty selected and Buy armed
   if not QF.panel or not QF.panel.__shown then return "no panel shown after AUCTION_HOUSE_SHOW" end
   if not st then return "QF.snipe missing" end
-  press("Plate")
+  snipe()
 end)
+state("snipe_deals", stateFrom({ filter = "deals" }))
 state("snipe_left", function()
-  if not press("Show left-out (6)") then return "no Show left-out button" end
+  snipe({ opened = LEFT[3] })
+  if not press("Show left-out (6)") then return "no Show left-out link" end
 end)
-state("snipe_before", function() -- no search yet this session
-  snipe({ i = 0, page = 0, rows = {}, left = {}, n = counts(), owned = false })
-  st.current = nil
-  for _, fn in ipairs(QF.onDeals or {}) do fn() end
+state("snipe_before", stateFrom({ current = false, i = 0, page = 0, rows = {}, left = {}, n = counts(), owned = false, status = false, lastDeals = {},
+  target = false, opened = false }))
+local EPICS = search("Plate", { classes = { 4, { class = 4, sub = 4 } }, minLevel = 58, maxLevel = 60, qualities = { 4 } })
+state("snipe_stateA", function() -- a saved search of its own (the board's Plate 58-60 epics)
+  QF.db.searches[1] = EPICS
+  snipe({ current = EPICS, full = true, rows = {}, left = {}, n = counts(), target = false, opened = false, status = "done" })
 end)
-state("snipe_stateA", function()
-  snipe({ current = search("Plate", { classes = { 4, { class = 4, sub = 4 } }, minLevel = 58, maxLevel = 60, qualities = { 4 } }),
-    page = 1, full = true, rows = {}, left = {}, n = counts() })
-end)
-state("snipe_stateB", function()
-  snipe({ page = 1, rows = {}, n = counts({ found = 500, left = { suffix = 431, nosuffix = 63, own = 6 } }) })
-end)
-state("snipe_stateC", function()
+QF.db.searches[1] = PLATE
+state("snipe_stateB", stateFrom({ rows = {}, n = counts({ found = 500, left = { suffix = 431, nosuffix = 63, own = 6 } }), target = false,
+  opened = false, status = "done" }))
+local LASTSCAN = QF.db.lastScan
+state("snipe_stateC", function() -- never scanned: no snapshot, Scan ready
+  QF.db.snap, QF.db.lastScan = nil, 0
   local none = {}
-  for _, id in ipairs({ 9110, 9101, 9111 }) do none[#none + 1] = row(id, 30000, { why = "noscan" }, { slot = "Legs", req = 50 }) end
-  snipe({ page = 1, full = true, rows = none, left = {}, noScan = true, n = counts({ found = 3, match = 3 }) })
+  for _, id in ipairs({ 9202, 9201, 9207 }) do none[#none + 1] = row(id, 30000, { why = "noscan" }, { slot = "Legs", req = 50 }) end
+  snipe({ full = true, rows = none, left = {}, noScan = true, n = counts({ found = 3, match = 3 }), target = false, opened = none[2],
+    status = "done" })
 end)
+QF.db.snap, QF.db.lastScan = { F = { t = NOW - 35 * 60, n = 87605, u = "", i = {} } }, LASTSCAN
 state("snipe_stateD", function()
-  local s70 = PLATE
-  local thin = row(9101, 49000, { v = 98000, ev = "Thin", wm = 4 }, { slot = "Chest", req = 46, search = s70 })
-  local close = row(9111, 34400, { v = 40000, wm = 5, wo = 7 }, { slot = "Head", req = 51, search = s70 })
-  snipe({ page = 1, rows = { thin, close }, left = {}, n = counts({ found = 500, match = 2, priced = 2, thin = 1 }) })
+  local thin = row(9206, 33600, { v = 67200, ev = "Thin", wm = 4 }, { slot = "Legs", req = 49, inv = 7 })
+  local close = row(9207, 34500, { v = 39900, wm = 5, wo = 4 }, { slot = "Head", req = 51, inv = 1 })
+  snipe({ rows = { thin, close }, left = {}, n = counts({ found = 500, match = 2, priced = 2, thin = 1 }), target = false, opened = thin,
+    status = "done" })
 end)
-state("snipe_replaced", function() snipe({ owned = false, replaced = true, status = "replaced" }) end)
-snipe({ status = "target", target = { auctionID = 101, buyout = 26969, link = link(9110), name = ITEMS[9110][1], key = "9110:55:14333:0",
-  t = 5000, uncollected = false } })
-state("editor", function() -- the user's Plate search: the 5 slots Plate can't have are greyed and unchecked
-  if not press("Plate") then return "no saved-search row to select" end
-  if not press("Edit") then return "no Edit button" end
+state("snipe_replaced", function() snipe({ owned = false, replaced = true, status = "replaced", target = false, opened = rowOf(9207) }) end)
+state("snipe_allpages", function()
+  snipe({ page = 3, full = true, status = "done", opened = rowOf(9205), target = false,
+    n = counts({ found = 1183, match = 63, priced = 59, deals = 4, thin = 1, left = { suffix = 1100, nosuffix = 14, own = 6 } }) })
+end)
+state("snipe_more", function()
+  snipe()
+  local b
+  for _, o in ipairs(objects) do
+    if o.__type == "Button" and visible(o) then
+      for _, k in ipairs(o.__kids) do if k.__type == "FontString" and plain(k.__text):find("^More %(") then b = o end end
+    end
+  end
+  if not b then return "no More (N) chip" end
+  click(b)
+end)
+snipe()
+-- the editor: the user's Plate search (its old impossible slots), the picker, the details, all armor, a new search
+state("editor", function()
+  if not press('Edit "Plate"') then return 'no Edit "Plate" button' end
+end)
+state("editor_picker", function()
+  if not (press("+ Add suffix") or press("+1 more")) then return "no + Add suffix chip" end
+end)
+state("editor_details", function()
+  if not press("+ 2 · What counts as a deal") then return "no section 2 title" end
+  if not press("details") then return "no details link" end
+end)
+press("Close")
+press("Cancel")
+state("editor_all", function()
+  snipe({ current = SEARCHES[3] })
+  if not press('Edit "Cheap BoE belts"') and not press("Edit search") then return "no Edit button" end
 end)
 press("Cancel")
-state("ledger_flips", function()
-  local before = #tops()
-  if not press("Ledger") then return "no Ledger button or tab on the panel" end
-  if #tops() > before then note("Ledger opens a separate window, not a tab of the panel: the ledger states show that window") end
-  press("Flips")
+state("editor_new", function()
+  snipe()
+  if not press("+ New search") then return "no + New search chip" end
+end)
+press("Cancel")
+-- the left column's tallest states (8.2): Type and Slots on 3 rows each (a chip that is on is 14 px wider) with an old
+-- Neck slot's note, and 12 of 13 slots picked (Slots on 4 rows); then the note reached while editing
+local function armor(name, subs, invs)
+  local s = search(name, { classes = { 4 }, qualities = { 2, 3, 4 }, minLevel = 45, maxLevel = 60 })
+  for _, x in ipairs(subs) do s.classes[#s.classes + 1] = { class = 4, sub = x } end
+  for _, x in ipairs(invs) do s.classes[#s.classes + 1] = { class = 4, inv = x } end
+  return s
+end
+local function editOn(s)
+  local list = QF.db.searches
+  list[#list + 1] = s
+  snipe({ current = s })
+  local ok = press('Edit "' .. s.name .. '"') or press("Edit search")
+  list[#list] = nil
+  if not ok then return "no Edit button" end
+end
+state("editor_tall", function() -- and 5 suffixes: the read-back counts them
+  local s = armor("Body armor", { 1, 2, 3, 4 }, { 1, 3, 5, 7, 10, 8, 2 })
+  s.suffixes = { "of the Bear", "of the Champion", "of the Defender", "of the Knight", "of the Physician" }
+  return editOn(s)
+end)
+press("Cancel")
+state("editor_slots4", function()
+  return editOn(armor("Most slots", { 1, 2, 3, 4, 0 }, { 1, 2, 3, 16, 5, 9, 10, 6, 7, 8, 11, 12 }))
+end)
+press("Cancel")
+state("editor_untick", function() -- tick Jewelry & other, pick Neck, untick Jewelry & other
+  local skip = editOn(SEARCHES[4])
+  if skip then return skip end
+  for _, b in ipairs({ "Jewelry & other", "Neck", "Jewelry & other" }) do
+    if not press(b) then return "no " .. b .. " chip" end
+  end
+end)
+press("Cancel")
+snipe()
+-- the Ledger: Sold flips, Unsold (the stale row open), Totals by item (a row open)
+local LEDGER_FAIR = { [ITEMS[9201][1]] = 129900, [ITEMS[9211][1]] = 26200, [ITEMS[9212][1]] = 9500, [ITEMS[9204][1]] = 48100,
+  [ITEMS[9104][1]] = 16400000 }
+local realMarket = QF.market
+QF.market = function(key, id, c, price)
+  local itemID = id or tonumber(tostring(key or ""):match("^(%d+)"))
+  local name = itemID and ITEMS[itemID] and ITEMS[itemID][1]
+  local v = name and LEDGER_FAIR[name]
+  if not v then return realMarket(key, id, c, price) end
+  local f = { v = v, ev = "Some", wm = 5, nm = 5, wo = 3, no = 3, ws = 0, ns = 0, range = "req. 47-53" }
+  return v, "Some", 8, nil, f
+end
+state("ledger_sold", function()
+  if not press("Ledger") then return "no Ledger tab" end
   if not press(ITEMS[9101][1]) then return "no Bloodforged Chestpiece row to open" end -- the user's example flip
 end)
-state("ledger_holding", function()
-  if not press("Holding") then return "no Holding view button" end
-  if not press("Nightblade") then return "no Nightblade lot to open" end -- held, listed, with a market value
+state("ledger_unsold", function()
+  if not press("Unsold") then return "no Unsold view" end
+  if not press(ITEMS[9211][1]) then return "no Revenant Shoulders lot to open" end -- held, stale
 end)
-state("ledger_items", function()
-  if not press("Items") then return "no Items view button" end
-  if not press("Nightblade") then return "no Nightblade item to open" end
+state("ledger_totals", function()
+  if not press("Totals by item") then return "no Totals by item view" end
+  if not press("Bloodforged Chestpiece") then return "no Bloodforged Chestpiece item to open" end
 end)
 local function marketBox()
   for _, o in ipairs(objects) do
@@ -1254,7 +1401,7 @@ state("sell_item", function()
   return sellPicked(9103)
 end)
 state("sell_confirm", function()
-  if not press("Post " .. ITEMS[9103][1] .. " (24 h)") then return "no armed Post button" end
+  if not press("Post " .. ITEMS[9103][1] .. " (8 h)") then return "no armed Post button" end -- the Options default
   fire("AUCTION_HOUSE_POST_WARNING")
 end)
 state("sell_below", function() -- the war axe: matching the lowest listing is below what it cost
@@ -1303,13 +1450,34 @@ state("ideas_caps", function() -- spent under its cap (gold), tied up over its c
   QF.db.opt.dailyCap, QF.db.opt.tiedCap = 300, 1000
   QF.fire(QF.onLog, {})
 end)
-state("snipe_caps", function() -- an item cap under the target's buyout; gold tied up over its cap
-  QF.db.opt.itemCap = 4
-  st.current, st.i, st.status = PLATE, 1, "target"
-  st.target = { auctionID = 101, buyout = 42000, link = link(9101), name = ITEMS[9101][1], key = "9101", t = 5000, uncollected = false }
+state("snipe_caps", function() -- an item cap under the armed buyout; unsold stock over its cap
+  QF.db.opt.itemCap = 2
   if not press("Snipe") then return "no Snipe tab" end
-  for _, fn in ipairs(QF.onTarget or {}) do fn() end
+  snipe({ opened = rowOf(9209) })
 end)
+-- the shell: the stale header line; Options at the user's screen and at UI scale 1.0 (room 664: 100% only)
+QF.db.opt.itemCap, QF.db.opt.tiedCap, QF.db.opt.dailyCap = 0, 0, 0
+state("header_stale", function()
+  QF.db.snap, QF.db.lastScan = { F = { t = NOW - 5 * 3600, n = 87605, u = "", i = {} } }, NOW - 5 * 3600
+  snipe({ opened = rowOf(9210) })
+end)
+QF.db.snap, QF.db.lastScan = { F = { t = NOW - 35 * 60, n = 87605, u = "", i = {} } }, LASTSCAN
+snipe()
+local function gear()
+  for _, o in ipairs(objects) do if o.__file == "atlas:questlog-icon-setting" then return o.__parent end end
+end
+state("options", function()
+  if not gear() then return "no Options gear" end
+  click(gear())
+end)
+state("options_small", function()
+  SCREEN_H = 768
+  if not press("100%") then return "no Size control" end -- places the panel again: the room is now 664
+end)
+SCREEN_H = 1200
+press("100%")
+press("< Back")
+
 state("sale_alert", function() -- a posted lot sells: the centre-screen alert and the chat line
   QF.logEvent({ e = "post", name = ITEMS[9101][1], link = link(9101), key = "9101", amt = 98000, dep = 1397 })
   fire("CHAT_MSG_SYSTEM", "A buyer has been found for your auction of " .. ITEMS[9101][1] .. ".")
@@ -1317,7 +1485,11 @@ end)
 
 local f = assert(io.open(OUT .. "/lint.txt", "wb"))
 f:write("QuickFlips layout preview lint (mock render; text widths are estimates: chars x 0.55 x font size)\n")
-f:write("Kinds: 1 overlap (visible siblings/text >4 px both axes), 2 truncated, 3 outside top-level frame, 4 unplaced.\n\n")
+f:write("Kinds: 1 overlap (visible siblings/text >4 px both axes), 2 truncated, 3 outside top-level frame, 4 unplaced,\n"
+  .. "5 outside inset (passes its InsetFrameTemplate frame by >2 px).\n"
+  .. "Accepted: kind-3 lines whose path starts with panel>tabBar (the tab bar hangs under the panel by design), and the\n"
+  .. "kind-2 line of the Sell tab's Cancel button text (\"Cancel 6g 20s 00c\" in its 110 px button: its size is set in\n"
+  .. "SellUI's restricted block, which phase 2b does not edit; the phase 3 Sell rebuild resizes it).\n\n")
 f:write("Mock notes:\n")
 for _, s in ipairs(notes) do f:write("  - " .. s .. "\n") end
 f:write("\n" .. table.concat(report, "\n") .. "\n")

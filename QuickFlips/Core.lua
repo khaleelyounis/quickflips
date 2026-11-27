@@ -532,6 +532,11 @@ function C.fair(L)
   if wo > 0 then
     if own.list then for _, p in ipairs(own.list) do T[#T + 1] = p end else T[#T + 1] = own.med end
   end
+  -- the layers' own values, for the detail strip: the similar median, the own value, the sales' median, T's ends
+  f.vm, f.vo, f.vs = wm > 0 and vm or nil, own.v, ns > 0 and C.median(sales) or nil
+  if #T > 0 then
+    f.lo, f.hi = math.min(unpack(T)), math.max(unpack(T))
+  end
   if #T >= 3 then
     f.p25, f.p75 = C.quantile(T, 0.25), C.quantile(T, 0.75)
     if f.p75 > 3 * f.p25 then f.vary, r = true, r - 1 end
@@ -582,7 +587,7 @@ end
 -- rule = { maxPct, minProfit, minEv, vendor }; o = { cut, deposit, str, vendor }.
 -- rank 1 star, 2 hollow star (Thin), 3 priced non-deal, 4 no price.
 function C.verdict(price, f, rule, o)
-  local v = { flip = o.vendor ~= nil and o.vendor > price }
+  local v = { flip = o.vendor ~= nil and o.vendor > price, lost = lostDeposit(o) }
   if v.flip then v.flipProfit = o.vendor - price end
   if f.v then
     v.pct, v.band = C.band(price, f.v)
@@ -830,10 +835,10 @@ end
 -- item: the L.byItem row for the name (or nil); st: C.stats. Returns true and the reason, or false.
 function C.isTrap(item, st)
   if item and item.n >= 2 and item.medianROI and item.medianROI < 0 then
-    return true, ("median ROI %d%% over %d flips"):format(math.floor(item.medianROI * 100 + 0.5), item.n)
+    return true, ("you lost money on %d of %d flips"):format(item.n - (item.wins or 0), item.n)
   end
   if st and st.obs and st.obs >= 5 and st.str < 0.2 then
-    return true, ("sell-through %d%% over %d observations"):format(math.floor(st.str * 100 + 0.5), st.obs)
+    return true, ("only %d%% of its listings sold, over %d scans"):format(math.floor(st.str * 100 + 0.5), st.obs)
   end
   return false
 end
@@ -849,4 +854,214 @@ function C.trendText(t)
   local p = math.floor(math.abs(t) * 100 + 0.5)
   if p == 0 then return "0%" end
   return (t > 0 and "|cff1eff00+" or "|cffff4a3a-") .. p .. "%|r"
+end
+
+-- The v2 look (docs/V2_PHASE2B_SPEC.md 4.4, 5.3, 6.2, 7.9) -----------------------------------------------
+
+local function commas(n) return (tostring(n):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")) end
+
+-- Money as a sign and { n, unit } parts (n is text: "1,502", "05"); mode "table", "price", "exact" or "signed".
+-- The first part is plain, gold with thousands commas; silver and copper after a higher unit are two digits.
+function C.money(c, mode)
+  local sign = c < 0 and "-" or mode == "signed" and "+" or ""
+  c = math.floor(math.abs(c))
+  local g, s, k = math.floor(c / 10000), math.floor(c / 100) % 100, c % 100
+  local units -- which of g, s, c to show
+  if mode == "exact" then
+    units = g > 0 and "gsc" or s > 0 and "sc" or "c"
+  elseif mode == "signed" then
+    units = g > 0 and "gs" or s > 0 and (k > 0 and "sc" or "s") or k > 0 and "c" or "s"
+  else -- table and price
+    units = g >= 100 and "g" or g > 0 and ((mode == "price" and k > 0) and "gsc" or "gs") or s > 0 and "sc" or "c"
+  end
+  local parts, val = {}, { g = g, s = s, c = k }
+  for u in units:gmatch(".") do
+    local n = val[u]
+    parts[#parts + 1] = { #parts > 0 and ("%02d"):format(n) or u == "g" and commas(n) or tostring(n), u }
+  end
+  return sign, parts
+end
+
+function C.moneyText(c, mode)
+  local sign, parts = C.money(c, mode)
+  local t = {}
+  for i, p in ipairs(parts) do t[i] = p[1] .. p[2] end
+  return sign .. table.concat(t, " ")
+end
+
+-- Size: for each of C.SIZES, whether the panel and its tab bar (620 + 34) fit in room (UIParent units).
+C.SIZES = { 1, 1.15, 1.3 }
+function C.sizes(room)
+  local t = {}
+  for i, s in ipairs(C.SIZES) do t[i] = 654 * s <= room end
+  return t
+end
+
+-- Flow layout: per width its { row, x }, wrapping when the next item would pass maxW; gap only between items.
+function C.flow(widths, maxW, gap)
+  local out, row, x = {}, 1, 0
+  for i, w in ipairs(widths) do
+    if x > 0 and x + w > maxW then row, x = row + 1, 0 end
+    out[i] = { row = row, x = x }
+    x = x + w + gap
+  end
+  return out
+end
+
+-- The price ruler over W px: nil without a fair value, else its money ends, the five verdict zones (1 Very low ..
+-- 5 Very high, clipped to the ends, empty ones left out) and the x of fair, the price and the typical bracket.
+local SPLITS = { 0.5, 0.8, 1.1, 1.5 }
+function C.ruler(price, f, W)
+  local v = f and f.v
+  if not v then return nil end
+  local lo0, hi0 = math.min(price, f.lo or v / 2), math.max(price, v, f.hi or v * 1.5)
+  local pad = (hi0 - lo0) * 0.05
+  local lo, hi = math.max(0, math.floor((lo0 - pad) / 100) * 100), math.ceil((hi0 + pad) / 100) * 100
+  if hi <= lo then hi = lo + 100 end
+  local function X(x) return math.floor((x - lo) / (hi - lo) * W + 0.5) end
+  local zones = {}
+  for b = 1, 5 do
+    local x0 = X(b == 1 and lo or math.max(lo, SPLITS[b - 1] * v))
+    local x1 = X(b == 5 and hi or math.min(hi, SPLITS[b] * v))
+    if x1 > x0 then zones[#zones + 1] = { x0, x1, b } end
+  end
+  local r = { lo = lo, hi = hi, zones = zones, fair = X(v), price = X(price) }
+  if f.p25 and f.p75 then r.t1, r.t2 = X(f.p25), X(f.p75) end
+  return r
+end
+
+-- Saved searches in words (docs/V2_PHASE2B_SPEC.md 7.3, 8.2, 8.6) -------------------------------------
+C.SLOT_ORDER = { 1, 2, 3, 16, 5, 9, 10, 6, 7, 8, 11, 12, 23 } -- InventoryType, in the editor's order
+C.SLOT_NAMES = { [1] = "Head", [2] = "Neck", [3] = "Shoulder", [16] = "Back", [5] = "Chest", [9] = "Wrist", [10] = "Hands",
+  [6] = "Waist", [7] = "Legs", [8] = "Feet", [11] = "Finger", [12] = "Trinket", [23] = "Off-hand" }
+C.TYPE_ORDER = { 1, 2, 3, 4, 6, 0 } -- armor subclasses: Cloth, Leather, Mail, Plate, Shields, Jewelry & other (Generic)
+C.TYPE_NAMES = { [1] = "Cloth", [2] = "Leather", [3] = "Mail", [4] = "Plate", [6] = "Shields", [0] = "Jewelry & other" }
+C.CLASS_NAMES = { [2] = "Weapons", [9] = "Recipes", [15] = "Other items" } -- the plain classes with an editor chip
+local QNAMES = { [0] = "Poor", "Common", "Uncommon", "Rare", "Epic" }
+
+-- The slots the chosen armor types can have: the union of ARMOR_SLOTS, in SLOT_ORDER.
+function C.editorSlots(types)
+  local out = {}
+  for _, i in ipairs(C.SLOT_ORDER) do
+    for _, t in ipairs(types) do
+      if contains(C.ARMOR_SLOTS[t] or {}, i) then out[#out + 1] = i break end
+    end
+  end
+  return out
+end
+
+-- A search's classes as the editor's chips read them: armor (the plain 4 is there), its types (none: all six),
+-- the slots it picked, the other plain classes, and every other entry (kept as it is: s.extra).
+-- Type and slot entries count only beside the plain 4, as QF.searchQuery sends them.
+function C.searchParts(s)
+  local p, sub, inv, armor = { types = {}, slots = {}, classes = {}, extra = {} }, {}, {}, false
+  for _, c in ipairs(s.classes or {}) do if c == 4 then armor = true end end
+  for _, c in ipairs(s.classes or {}) do
+    if c == 4 then
+      p.armor = true
+    elseif type(c) == "number" and C.CLASS_NAMES[c] then
+      p.classes[#p.classes + 1] = c
+    elseif armor and type(c) == "table" and c.class == 4 and c.sub and not c.inv and C.TYPE_NAMES[c.sub] then
+      sub[c.sub] = true
+    elseif armor and type(c) == "table" and c.class == 4 and c.inv and not c.sub and C.SLOT_NAMES[c.inv] then
+      inv[c.inv] = true
+    else
+      p.extra[#p.extra + 1] = c
+    end
+  end
+  for _, t in ipairs(C.TYPE_ORDER) do if sub[t] then p.types[#p.types + 1] = t end end
+  if p.armor and #p.types == 0 then p.types = { unpack(C.TYPE_ORDER) } end -- the plain 4 alone: all armor
+  p.valid = C.editorSlots(p.types)
+  for _, i in ipairs(p.valid) do if inv[i] then p.slots[#p.slots + 1] = i end end
+  p.dropped = {} -- slots none of the types can have (an old search's; Save removes them)
+  for _, i in ipairs(C.SLOT_ORDER) do if inv[i] and not contains(p.valid, i) then p.dropped[#p.dropped + 1] = i end end
+  return p
+end
+
+local function andList(list, word)
+  if #list <= 1 then return list[1] or "" end
+  return table.concat(list, ", ", 1, #list - 1) .. " " .. (word or "and") .. " " .. list[#list]
+end
+C.andList = andList
+
+local function names(list, map)
+  local t = {}
+  for i, x in ipairs(list) do t[i] = map[x] end
+  return t
+end
+
+-- What a search asks for: "Plate armor" plus its slots (", all 8 slots" / ": Legs, Chest" / ", 3 slots"; long:
+-- " (all 8 slots)" / " (Legs and Chest)"), then the other classes; "Any item" without classes. s.noSlot (the
+-- editor's working copy only): All slots is off and none is picked yet.
+local function whatOf(s, long)
+  local p, parts = C.searchParts(s), {}
+  if p.armor then
+    local t = #p.types == 6 and (long and "all armor" or "All armor") or (andList(names(p.types, C.TYPE_NAMES)) .. " armor")
+    local n = #p.valid
+    if n > 0 then
+      local picked = (#p.slots == 0 or #p.slots == n) and not s.noSlot
+      if s.noSlot then
+        t = t .. (long and " (no slot picked yet)" or ", no slot picked yet")
+      elseif picked then
+        t = t .. (long and (" (all " .. n .. " slots)") or (", all " .. n .. " slots"))
+      elseif long then
+        t = t .. " (" .. (#p.slots <= 3 and andList(names(p.slots, C.SLOT_NAMES)) or (#p.slots .. " slots")) .. ")"
+      else
+        t = t .. (#p.slots <= 2 and (": " .. table.concat(names(p.slots, C.SLOT_NAMES), ", ")) or (", " .. #p.slots .. " slots"))
+      end
+    end
+    parts[1] = t
+  end
+  for _, c in ipairs(p.classes) do parts[#parts + 1] = long and C.CLASS_NAMES[c]:lower() or C.CLASS_NAMES[c] end
+  local t = #parts == 0 and #p.extra == 0 and (long and "any item" or "Any item") or andList(parts)
+  if #p.extra > 0 then t = (t ~= "" and (t .. " and ") or "") .. #p.extra .. " more filter" .. (#p.extra == 1 and "" or "s") end
+  return t
+end
+
+local function qualityRun(s) -- sorted qualities, and whether they are a run of 2+ that ends at Epic
+  local q = {}
+  for i, x in ipairs(s.qualities or {}) do q[i] = x end
+  table.sort(q)
+  local run = #q >= 2 and q[#q] == 4
+  for i = 2, #q do run = run and q[i] == q[i - 1] + 1 end
+  return q, run
+end
+
+-- A rule's money in short words: whole gold as "1g", else the table text ("1g 50s").
+local function goldText(c) return c % 10000 == 0 and (commas(c / 10000) .. "g") or C.moneyText(c, "table") end
+C.goldText = goldText
+local function pctText(x) return math.floor(x * 100 + 0.5) .. "%" end
+
+-- Snipe's one-line summary (7.3).
+function C.searchSummary(s)
+  local p = { whatOf(s) }
+  local lo, hi = s.minLevel or 0, s.maxLevel or 0
+  if lo > 0 or hi > 0 then p[#p + 1] = "Req. " .. (hi > 0 and ((lo > 0 and lo or 1) .. "-" .. hi) or (lo .. "+")) end
+  local q, run = qualityRun(s)
+  if #q > 0 then p[#p + 1] = run and (QNAMES[q[1]] .. "+") or table.concat(names(q, QNAMES), ", ") end
+  local n = #(s.suffixes or {})
+  if n > 0 then p[#p + 1] = n == 1 and s.suffixes[1] or (n .. " suffixes") end
+  local ev = s.minEv or "Some"
+  p[#p + 1] = "Deal: " .. ((s.maxPct or 0) > 0 and ("at most " .. pctText(s.maxPct) .. " of fair") or "under fair value") .. ", "
+    .. ((s.minProfit or 0) > 0 and (goldText(s.minProfit) .. "+ profit") or "any profit")
+    .. (ev == "Thin" and ", Thin counts" or ev == "Solid" and ", Solid only" or "")
+  return table.concat(p, " · ")
+end
+
+local EV_WORDS = { Thin = "Thin evidence or better", Some = "Some evidence or better", Solid = "Solid evidence" }
+
+-- The editor's read-back sentence (8.6).
+function C.readBack(s)
+  local lo, hi = s.minLevel or 0, s.maxLevel or 0
+  local q, run = qualityRun(s)
+  local qt = #q == 0 and "any quality" or run and (QNAMES[q[1]] .. " or better") or andList(names(q, QNAMES), "or")
+  local sfx = s.suffixes or {}
+  return "This search asks the Auction House for " .. whatOf(s, true) .. ", required level " .. (lo > 0 and lo or 1) .. "-"
+    .. (hi > 0 and hi or 60) .. ", " .. qt .. ((s.text or "") ~= "" and (', with "' .. s.text .. '" in the name') or "")
+    .. (s.uncollected and ", appearances you haven't collected only" or "") .. ". QuickFlips then keeps "
+    .. (#sfx == 0 and "every suffix" or #sfx > 4 and ("items ending in any of your " .. #sfx .. " suffixes")
+      or ("items ending in " .. andList(sfx, "or"))) .. ", and stars those priced "
+    .. ((s.maxPct or 0) > 0 and ("at most " .. pctText(s.maxPct) .. " of fair value") or "under fair value") .. " with "
+    .. ((s.minProfit or 0) > 0 and ("at least " .. goldText(s.minProfit) .. " profit") or "any profit") .. " and "
+    .. EV_WORDS[s.minEv or "Some"] .. "."
 end

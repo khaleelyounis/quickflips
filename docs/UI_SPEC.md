@@ -13,6 +13,8 @@ Translate the mockups into Blizzard widgets. The mockup fonts map to the game's 
 
 Do NOT build features the mockups show that don't exist yet. The Market, Sell and Ideas tabs, the TRAP badge, the Category dropdown, "Usable only", "Min sell-through", the price-cap radio, "Recipe not known", "Pet or mount not collected" and "Hide TRAP" are all later phases. If a control isn't backed by existing data, leave it out.
 
+> **Superseded in part by v2 phase 2b** (docs/V2_PHASE2B_SPEC.md): the panel is 760 x 620 with a Size setting and docks or floats; Snipe uses search chips, a one-row funnel, 38 px rows with % of fair chips and a detail strip; the search editor and the Ledger are rebuilt; Options sits behind the gear; there are no right-clicks. The sections below describe the phase 2-3 layout that phase 2b replaced, kept for the history of the rules they set.
+
 ## One panel with tabs
 - **Keep the panel.** It stays a single frame (`BasicFrameTemplateWithInset`, no global name, about 560 x 520, clamped) docked `TOPLEFT` to `AuctionHouseFrame`'s `TOPRIGHT`, exactly as today. The toggle button above the AH stays.
 - **Tabs.** Two tabs sit under the panel's bottom edge: **Snipe** and **Ledger**.

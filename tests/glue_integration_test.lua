@@ -77,6 +77,7 @@ function M.UnlockHighlight(f) f.__locked = false end
 function M.SetColorTexture(f, ...) f.__color = { ... } end
 function M.SetTextColor(f, ...) f.__tc = { ... } end
 function M.SetWidth(f, w) f.__w = w end
+function M.SetSize(f, w, h) f.__w, f.__h = w, h or w end
 function M.GetStringHeight(f) return f.__text and f.__text ~= "" and 24 or 0 end
 function M.IsOwned(f, owner) return W.tipOwner == owner end
 function M.SetOwner(f, owner) W.tipOwner = owner end
@@ -206,6 +207,16 @@ G.AUCTION_WON_MAIL_SUBJECT = "Auction won: %s"
 G.AUCTION_REMOVED_MAIL_SUBJECT = "Auction canceled: %s"
 G.ERR_AUCTION_SOLD_S = "A buyer has been found for your auction of %s."
 G.UIParent = newObj("Frame", "UIParent", nil, nil, "UIParent")
+
+-- the v2 shell's reads (phase 2b): the screen, the panel's scale and its edges (none: it docks), text widths, focus
+function M.SetScale(f, s) f.__scale = s end
+function M.GetScale(f) return f.__scale or 1 end
+function M.GetWidth(f) if f == G.UIParent then return 2133 end return f.__w end
+function M.GetHeight(f) if f == G.UIParent then return 1200 end return f.__h end
+function M.GetStringWidth(f) return #(tostring(rawget(f, "__text") or "")) * 6 end
+function M.HasFocus() return false end
+G.C_CVar = { GetCVarBool = function() return true end } -- colour-blind mode: money in letters
+G.CreateAtlasMarkup = function(a, w, h) return "|A:" .. a .. ":" .. h .. ":" .. w .. "|a" end
 G.GameTooltip = newObj("Frame", "GameTooltip", nil, nil, "GameTooltip")
 -- G.AuctionHouseFrame stays nil until the first AH open: Blizzard_AuctionHouseUI loads on demand
 
@@ -287,7 +298,13 @@ end
 local API_FNS = {} -- every C_* function as the mock built it, before any addon file loads
 for nsName in pairs(API) do for k, fn in pairs(G[nsName]) do API_FNS[nsName .. "." .. k] = fn end end
 local GLOBAL_FN = {
-  CreateFrame = function(otype, name, parent, tpl) return newObj(otype, name, parent, tpl) end,
+  CreateFrame = function(otype, name, parent, tpl)
+    local o = newObj(otype, name, parent, tpl)
+    if tpl == "BasicFrameTemplateWithInset" then -- the template's parts the addon uses
+      o.TitleText, o.CloseButton = newObj("FontString", nil, o, nil, "TitleText"), newObj("Button", nil, o, nil, "CloseButton")
+    end
+    return o
+  end,
   GetServerTime = function() return W.time end,
   GetGameTime = function() return 13, 5 end,
   GetTime = function() return W.time end,
@@ -409,7 +426,7 @@ T("ADDON_LOADED applies defaults over the saved table", function()
   eq(QF.house(), "F", "faction AH at Thunder Bluff")
 end)
 
-T("first AH open: panel created and docked once AuctionHouseFrame exists", function()
+T("first AH open: panel created; it docks on an AH show once AuctionHouseFrame exists, never from a timer", function()
   fire("AUCTION_HOUSE_SHOW")
   eq(QF.ahOpen, true, "ahOpen")
   panel = QF.panel
@@ -419,8 +436,13 @@ T("first AH open: panel created and docked once AuctionHouseFrame exists", funct
   eq(panel.__template, "BasicFrameTemplateWithInset", "template")
   local ticker = W.tickers[#W.tickers]
   ok(ticker and not ticker.cancelled, "ticker running while shown")
+  eq(panel.__points[1][1], "CENTER", "no AuctionHouseFrame yet: it floats")
   G.AuctionHouseFrame = newObj("Frame", "AuctionHouseFrame", nil, nil, "AuctionHouseFrame") -- Blizzard UI now loaded
   runTickers()
+  eq(panel.__points[1][1], "CENTER", "the 1 s ticker never places the panel")
+  fire("AUCTION_HOUSE_CLOSED")
+  eq(panel.__shown, true, "a floating panel stays when the AH closes")
+  fire("AUCTION_HOUSE_SHOW")
   local p = panel.__points[1]
   ok(p, "panel anchored")
   eq(p[1], "TOPLEFT"); eq(p[2], G.AuctionHouseFrame, "anchored to AuctionHouseFrame"); eq(p[3], "TOPRIGHT")
@@ -448,7 +470,7 @@ end
 
 T("scan from the panel button: one ReplicateItems, time-sliced, retry pass, commit", function()
   W.rows = scanRows()
-  local scanBtn = find(function(f) return f.__text == "Scan" and f.__parent == panel end)
+  local scanBtn = find(function(f) return f.__text == "Scan" and f.__parent == panel.header end)
   eq(scanBtn.__enabled, true, "Scan enabled before the first scan")
   local done = 0
   QF.onScanDone(function() done = done + 1 end)
@@ -484,21 +506,19 @@ end)
 T("tooltip on a scanned item", function()
   local s = tooltip(GIL)
   ok(s:find("QuickFlips", 1, true), "header: " .. s)
-  ok(s:find("Fair value=42000c · Some 0%", 1, true), "fair value: the median of the daily medians, 6 listings: " .. s)
-  ok(s:find("Based on=6 listings at your last scan", 1, true), "based on: " .. s)
-  ok(s:find("Listed · sell-through=6 · 50%", 1, true), "listed: " .. s)
-  ok(s:find("Good buy up to=25200c", 1, true), "good buy up to: 60% of fair (the default rule): " .. s)
-  eq(s:find("Last buy", 1, true), nil, "no buy yet")
+  eq(s, " \nQuickFlips\nFair value=4g 20s · Some evidence\nTypical=4g 10s - 4g 40s\nAt last scan=6 listed (all suffixes)\n"
+    .. "Sells=not seen yet\nGood buy up to=2g 52s\nYou=no trades yet",
+    "the median of the daily medians (6 listings), the middle half, the fresh scan, 60% of fair (the default rule), no buy yet")
 end)
 
 T("create a saved search in the editor", function()
-  local newBtn = find(function(f) return f.__text == "New" and f.__parent.__parent == panel end) -- on the Snipe tab
-  click(newBtn)
+  local newChip = find(function(f) return rawget(f, "label") and f.label.__text == "+ New search" and f.__parent == QF.ui.pages.snipe.body end)
+  click(newChip) -- on the Snipe tab
   local editor = find(function(f) return rawget(f, "inputs") end)
   eq(editor.__shown, true, "editor open")
   editor.inputs.name.__text = "Green legs"
-  editor.inputs.minProfit.__text = "1"
-  editor.checks["c4"].__checked = true
+  editor.inputs.gold.__text, editor.inputs.silver.__text = "1", "00"
+  for i = 1, 6 do click(editor.tchips[i]) end -- all six armor types: the plain Armor class
   click(find(function(f) return f.__text == "Save" and f.__parent == editor end))
   eq(#QF.db.searches, 1, "saved")
   local s = QF.db.searches[1]
@@ -534,24 +554,27 @@ T("key binding sends one browse query; every row is listed with a value or a rea
   eq(rows[1].v.profit, 39900 - 100 - 15000, "profit: one lost 8 h deposit"); eq(rows[1].isNew, true, "NEW")
   eq(rows[2].row.itemKey.itemID, 5000); eq(rows[2].v.flip, true, "vendor flip"); eq(rows[2].v.star, "full")
   eq(rows[3].row.itemKey.itemID, 2001); eq(rows[3].v.why, "noprice"); eq(rows[4].row.itemKey.itemID, 7414)
-  eq(count("PlaySound"), 1, "one sound"); ok(said("2 new deal(s) in Green legs"), "chat line")
+  eq(count("PlaySound"), 1, "one sound"); ok(said("2 new deals in Green legs"), "chat line")
   local list = find(function(f) return rawget(f, "rows") and f.rows[1].item == rows[1] end)
   ok(list, "the table shows the rows")
   local r1, r2 = list.rows[1], list.rows[2]
-  eq(r1.name.__text, "|A:auctionhouse-icon-favorite:12:12|a |cff1eff00Green Iron Leggings|r", "★, then the name in its quality colour")
-  ok(r1.tags.__text:find("NEW", 1, true), "row 1 NEW")
-  eq(r1.meta.__text, "ilvl 31", "item level")
-  eq(r1.cells[2].__text, "15000c", "price"); eq(r1.cells[3].__text, "42000c", "fair value"); eq(r1.cells[4].__text, "36%", "% of fair")
-  eq(r1.cells[5].__text, "|cff1eff00+24800c|r", "profit, signed and green")
-  eq(r1.why.__text, "Req. 25 · Some evidence: 6 listings", "line 3")
-  ok(r2.tags.__text:find("VENDOR", 1, true), "row 2 badge")
-  eq(r2.cells[5].__text, "|cff1eff00+200c|r", "vendor profit shown"); eq(r2.why.__text, "Req. 25 · Vendor flip: sells to a vendor for 300c")
-  eq(list.rows[3].why.__text, "No price: no history", "a reason for every row")
+  eq(r1.name.__text, "|cff1eff00Green Iron Leggings|r", "the name in its quality colour")
+  eq(r1.star.__shown, true, "★ in the star slot")
+  ok(r1.starTip.tipText:find("^Passes this search's rule"), "its tooltip says why")
+  eq(r1.badges.new.__shown, true, "row 1 NEW")
+  eq(r1.meta.__text, "Req. 25 · ilvl 31", "the required level and the item level")
+  eq(r1.cells[2].__text, "1g 50s", "price"); eq(r1.cells[3].__text, "4g 20s", "fair value"); eq(r1.vchip.label.__text, "36%", "% of fair")
+  eq(r1.cells[5].__text, "|cff5fe08f+2g 48s|r", "profit, signed and green")
+  eq(r2.badges.vendor.__shown, true, "row 2 badge")
+  eq(r2.cells[5].__text, "|cff5fe08f+2s|r", "vendor profit shown"); eq(r2.meta.__text, "Req. 25 · Vendor pays 3s 00c")
+  ok(list.rows[3].meta.__text:find("No price: too few prices · ×5", 1, true), "a reason for every row, and the 5 of them: "
+    .. tostring(list.rows[3].meta.__text))
   eq(QF.db.suffixSeen["of the Eagle"], QF.today(), "the itemSuffix > 0 row taught its suffix")
   eq(QF.db.sfxId[12], "of the Eagle", "and its id")
   eq(table.concat(QF.suffixes(), "|"), "of the Eagle", "and only that one")
-  click(find(function(f) return f.__text == "New" and f.__parent.__parent == panel end))
+  click(QF.ui.pages.snipe.body.newChip)
   local editor = find(function(f) return rawget(f, "inputs") end)
+  click(editor.addSfx) -- the suffix picker
   eq(editor.boxes[1].label.__text, "of the Eagle", "the editor offers it as a checkbox")
   eq(editor.boxes[1].__checked, false, "unchecked for a new search")
   click(find(function(f) return f.__text == "Cancel" and f.__parent == editor end))
@@ -581,7 +604,8 @@ T("Buy: OnClick makes exactly one API call, PlaceBid; the purchase is logged", f
   eq(buy.__name, nil, "no global name"); eq(buy.__template, "UIPanelButtonTemplate")
   eq(buy.__clicks and buy.__clicks[1], "LeftButtonUp")
   eq(buy.__enabled, true, "enabled for a fresh target")
-  eq(buy.__text, "Buy Green Iron Leggings for 15000c", "text")
+  eq(buy.__text, "Buy · 1g 50s 00c", "text: exact money")
+  eq(QF.ui.pages.snipe.body.nameLine.__text, "Green Iron Leggings", "the name over Buy")
   local before = #calls
   onClick(buy)
   eq(#calls - before, 1, "OnClick made exactly one call")
@@ -596,11 +620,15 @@ T("Buy: OnClick makes exactly one API call, PlaceBid; the purchase is logged", f
   local e = QF.db.log[#QF.db.log]
   eq(e.e, "buy"); eq(e.id, 503); eq(e.amt, 15000); eq(e.name, "Green Iron Leggings"); eq(e.key, "3842")
   eq(e.link, GIL); eq(e.house, "F"); eq(e.t, W.time)
-  ok(said("Bought " .. GIL .. " for 15000c"), "chat")
+  ok(said("Bought " .. GIL .. " for 1g 50s 00c"), "chat")
   eq(QF.snipe.byKey["3842:31:0:0"], nil, "the bought row leaves the list"); eq(#QF.snipe.rows, 3)
-  eq(buy.__text, "Buy", "no target")
-  ok(tooltip(GIL):find("Last buy / sell=15000c / -", 1, true), "tooltip shows the buy")
+  eq(buy.__text, "Click a deal to check it, then Buy", "no target")
+  ok(tooltip(GIL):find("You=bought 1g 50s 00c", 1, true), "tooltip shows the buy")
 end)
+
+local function tabOf(text) -- a tab of panel.tabBar by its label
+  for _, b in pairs(QF.panel.tabBar.tabs) do if b.label.__text == text then return b end end
+end
 
 T("ledger: /qf ledger opens the Ledger tab; buy, post and sold mail make one flip and the tab lists it", function()
   slash("ledger")
@@ -609,11 +637,12 @@ T("ledger: /qf ledger opens the Ledger tab; buy, post and sold mail make one fli
   eq(panel.__shown, true, "panel shown"); eq(panel.__points[1][2], G.AuctionHouseFrame, "docked at the AH")
   local list = find(function(f) return rawget(f, "rows") and f.__parent == page and f.__shown end)
   local function line(prefix) return find(function(f) return f.__parent == page and (f.__text or ""):find(prefix, 1, true) == 1 end) end
-  local function card(title)
-    local box = find(function(f) return f.__text == title end).__parent
-    return find(function(f) return f.__parent == box and f.__type == "FontString" and f.__text ~= title end).__text
+  local function card(title) -- a Ledger card's value and caption
+    local box = find(function(f) return f.__text == title and rawget(f.__parent, "value") end).__parent
+    return box.value.__text, box.sub.__text
   end
-  eq(line("Gold tied up:").__text, "Gold tied up: 15000c in 1 open lot", "the buy is held")
+  local v, sub = card("In unsold stock")
+  eq(v .. " / " .. sub, "1g 50s / 1 item · 0 stale", "the buy is held")
   eq(line("Mail not read yet").__text, "Mail not read yet", "no inbox pass yet")
   -- post from Blizzard's UI: the link and deposit arrive with the owned-auctions list
   fire("AUCTION_HOUSE_AUCTION_CREATED", 601)
@@ -638,12 +667,13 @@ T("ledger: /qf ledger opens the Ledger tab; buy, post and sold mail make one fli
   eq(#led.flips, 1, "one flip"); eq(led.flips[1].profit, profit, "profit = money - cost - dep, the toast agrees")
   eq(#led.open, 0, "nothing held")
   eq(list.rows[1].name.__text, "|cff1eff00Green Iron Leggings|r", "refreshed on the sale, coloured by the log's link")
-  eq(list.rows[1].cells[4].__text, "|cff1eff00+" .. profit .. "c|r", "flip profit")
-  eq(card("Realized profit"), "|cff1eff00+" .. profit .. "c|r", "7-day card")
-  eq(line("Gold tied up:").__text, "Gold tied up: 0c in 0 open lots")
+  eq(list.rows[1].cells[4].__text, QF.ui.signed(profit), "flip profit"); eq(QF.ui.signed(profit), "|cff5fe08f+2g 30s|r")
+  eq((card("Profit")), QF.ui.signed(profit), "7-day card")
+  v, sub = card("In unsold stock")
+  eq(v .. " / " .. sub, "0c / 0 items · 0 stale")
   eq(QF.db.mailReadAt, W.time, "readInbox stamps the pass")
   eq(line("Last mail read").__text, "Last mail read 0 min ago", "last mail read")
-  click(find(function(f) return f.__text == "Snipe" and f.__parent == panel end))
+  click(tabOf("Snipe"))
   eq(page.__shown, false, "the Snipe tab hides the Ledger tab")
 end)
 
@@ -661,12 +691,12 @@ local function mcard(title)
   return find(function(f) return f.__parent == box and f.__type == "FontString" and f.__text ~= title end).__text
 end
 local function mlist() return find(function(f) return rawget(f, "rows") and f.__parent == mpage() and f.__shown end) end
-local function mtab(text) return find(function(f) return f.__text == text and f.__parent == panel end) end
+local function mtab(text) return tabOf(text) end
 local function typeName(s) mbox.__text = s; mbox.__scripts.OnEnterPressed(mbox) end
 local function rightClick(f) within("click", f, f.__scripts.OnClick, f, "RightButton", false) end
 local function framesOf(field) -- the bars or hour cells, in creation order
   local t = {}
-  for _, f in ipairs(frames) do if rawget(f, field) then t[#t + 1] = f end end
+  for _, f in ipairs(frames) do if rawget(f, field) and under(f, mpage()) then t[#t + 1] = f end end
   return t
 end
 local function created()
@@ -684,21 +714,25 @@ local function richHistory() -- 14 days but one, lows rising 40100..41400, 2 ear
 end
 
 T("market: the third tab; a right-click in Snipe or Ledger shows the item; cards, bars and hours", function()
-  mbox = find(function(f) return f.__type == "EditBox" and f.__scripts.OnEnterPressed end)
+  mbox = find(function(f) return f.__type == "EditBox" and f.__scripts.OnEnterPressed and under(f, QF.ui.pages.market) end)
   ok(mbox, "an Item box")
-  eq(mtab("Market").__points[1][4], 12 + 2 * 94, "Market is the third tab")
+  eq(mtab("Market").__points[1][2], mtab("Ideas"), "Market is the third tab, after Ideas")
   click(mtab("Market"))
   eq(mpage().__shown, true, "Market page shown")
-  eq(mtext("Right-click"), "Right-click an item in Snipe or Ledger, or type a name", "no item yet")
+  eq(mtext("Use Market"), "Use Market > in Snipe or Ledger, or type a name", "no item yet")
   eq(mtext("Based on"), "Based on 0 observed hours over 0 days", "nothing observed yet")
   click(mtab("Snipe"))
   local deals = find(function(f) return rawget(f, "rows") and f.rows[1].item == QF.snipe.rows[1] end)
   local sent = count("C_AuctionHouse.SendSearchQuery")
-  rightClick(deals.rows[1]) -- the Junk Armor vendor flip
-  eq(mpage().__shown, true, "a right-click on a deal opens the Market tab")
+  eq(table.concat(deals.rows[1].__clicks, ","), "LeftButtonUp", "rows answer the left button only: no right-click")
+  QF.snipe.opened = deals.rows[1].item -- the row last clicked: the detail strip shows it (the click itself is one item search)
+  QF.fire(QF.onTarget)
+  click(QF.ui.pages.snipe.body.detail.market) -- the Junk Armor vendor flip's "Market >"
+  eq(mpage().__shown, true, "Market > in the detail strip opens the Market tab")
   eq(mbox.__text, "Junk Armor", "with its name")
   eq(mtext("No scan data"), "No scan data for this item yet", "and no history")
-  eq(count("C_AuctionHouse.SendSearchQuery"), sent, "a right-click sends nothing")
+  eq(count("C_AuctionHouse.SendSearchQuery"), sent, "Market > sends nothing")
+  QF.snipe.opened = nil
 
   local saved, snap = QF.db.h.F["3842"], QF.db.snap
   QF.db.h.F["3842"], QF.db.snap = richHistory(), {} -- history only (phase 1's layer 2 rule): the numbers below
@@ -711,12 +745,13 @@ T("market: the third tab; a right-click in Snipe or Ledger shows the item; cards
   click(mtab("Ledger"))
   local ledgerRows = find(function(f) return rawget(f, "rows") and f.__parent ~= mpage() and f.__shown and f.rows[1].item
     and f.rows[1].item.name == "Green Iron Leggings" end)
-  rightClick(ledgerRows.rows[1])
-  eq(mpage().__shown, true, "a right-click on a ledger row opens the Market tab")
+  click(ledgerRows.rows[1]) -- the accordion row opens, with "Market >"
+  click(ledgerRows.rows[1].market)
+  eq(mpage().__shown, true, "Market > on a ledger row opens the Market tab")
   eq(mbox.__text, "Green Iron Leggings", "name")
   eq(mbox.__tc[1], 0.1, "in its quality colour (from the log's link)")
   eq(mtext("Fair value"), "Fair value |cff808080(Some)|r", "its evidence")
-  eq(find(function(f) return f.__text == "42800c" and under(f, mpage()) end) ~= nil, true, "fair value: (3 x your 40000c sale + 4 x 45000c) / 7")
+  eq(find(function(f) return f.__text == "4g 28s 00c" and under(f, mpage()) end) ~= nil, true, "fair value: (3 x your 40000c sale + 4 x 45000c) / 7")
   eq(mtext("Based on"), "Based on 2 observed hours over 1 day", "observed")
   eq(mcard("Sell-through"), "66%", "27/41")
   eq(mcard("Sales / day"), "2.0", "26 early over 13 days")
@@ -725,7 +760,7 @@ T("market: the third tab; a right-click in Snipe or Ledger shows the item; cards
   eq(mcard("Listed now"), 4, "listings")
   eq(mcard("Evidence"), "7 (Some)", "weight and evidence")
   eq(mcard("Volatility"), "Low", "volatility")
-  eq(mcard("Your flips"), "1 · |cff1eff00+23000c|r", "the ledger's flip")
+  eq(mcard("Your flips"), "1 · |cff5fe08f+2g 30s|r", "the ledger's flip")
   local bars = framesOf("bar")
   eq(#bars, 14, "14 bars")
   eq(bars[9].bar.__shown, false, "no data that day: a gap")
@@ -733,7 +768,7 @@ T("market: the third tab; a right-click in Snipe or Ledger shows the item; cards
   eq(bars[8].bar.__h, 12 + 7 / 13 * 26, "linear between the window's lowest and highest")
   eq(bars[14].bar.__h, 38, "today's is the highest here")
   eq(bars[14].bar.__color[1], 1, "today gold"); eq(bars[13].bar.__color[1], 0.42, "the rest grey")
-  ok(bars[14].tip:find(" · 41400c$"), "hover: date and price: " .. bars[14].tip)
+  ok(bars[14].tip:find(" · 4g 14s 00c$"), "hover: date and price: " .. bars[14].tip)
   ok(bars[9].tip:find(" · no data$"), "a gap says so")
   local cells = framesOf("fill")
   eq(#cells, 48, "2 x 24 hour cells")
@@ -801,11 +836,11 @@ T("market: typed names, the scan lists and their rows; Ctrl-click is one item se
   ok(not find(function(f) return type(f.__text) == "string" and f.__text:find("matches") and under(f, mpage()) end), "one match: no count")
   typeName("zzz")
   ok(find(function(f) return f.__text == "|cff808080No item matches that name|r" end), "no match")
-  eq(mtext("Right-click"), "Right-click an item in Snipe or Ledger, or type a name", "and no item")
+  eq(mtext("Use Market"), "Use Market > in Snipe or Ledger, or type a name", "and no item")
   typeName("leggings")
   typeName("   ")
   ok(find(function(f) return f.__text == "|cff808080No item matches that name|r" end), "blank text matches nothing")
-  eq(mtext("Right-click"), "Right-click an item in Snipe or Ledger, or type a name", "and clears the item")
+  eq(mtext("Use Market"), "Use Market > in Snipe or Ledger, or type a name", "and clears the item")
   QF.fire(QF.onScanDone) -- the scan's lists arrive while the tab is shown
   eq(find(function(f) return f.__text == "Scan deals (2)" end).__locked, true, "Scan deals (2), selected")
   ok(find(function(f) return f.__text == "Flooded markets (1)" end), "Flooded markets (1)")
@@ -813,8 +848,8 @@ T("market: typed names, the scan lists and their rows; Ctrl-click is one item se
   local list = mlist()
   local r1, r2 = list.rows[1], list.rows[2]
   eq(r1.name.__text, "|cff1eff00Green Iron Leggings|r", "item")
-  eq(r1.cells[2].__text, "30000c", "price"); eq(r1.cells[3].__text, "|cff1eff00+5000c|r", "profit signed")
-  eq(r2.cells[3].__text, "|cffff4a3a-200c|r", "a loss red")
+  eq(r1.cells[2].__text, "3g 00s", "price"); eq(r1.cells[3].__text, "|cff5fe08f+50s|r", "profit signed")
+  eq(r2.cells[3].__text, "|cffff8a7a-2s|r", "a loss red")
   r1.__scripts.OnEnter(r1)
   eq(lastCall("GameTooltip:SetHyperlink").args[1], GIL, "row tooltip: the item")
   eq(lastCall("GameTooltip:AddLine").args[1], "Ctrl-click: search it, ready to Buy", "and the Ctrl-click hint")
@@ -834,12 +869,12 @@ T("market: typed names, the scan lists and their rows; Ctrl-click is one item se
   local k = lastCall("C_AuctionHouse.SendSearchQuery").args[1]
   eq(Core.itemKeyString(k), "3842:31:0:0", "the item key an earlier search taught (keymap)")
   eq(mpage().__shown, false, "the Snipe tab")
-  eq(find(function(f) return f.__text == "New" and f.__parent.__parent == panel end).__parent.__shown, true, "is shown")
+  eq(QF.ui.pages.snipe.__shown, true, "is shown")
   W.search = { { auctionID = 701, buyoutAmount = 30000, quantity = 1, itemLink = GIL, itemKey = k, containsOwnerItem = false, containsAccountItem = false } }
   fire("ITEM_SEARCH_RESULTS_UPDATED", k)
   runTickers()
   eq(QF.snipe.target and QF.snipe.target.auctionID, 701, "the listing is ready")
-  eq(buy.__enabled, true, "Buy enabled"); eq(buy.__text, "Buy Green Iron Leggings for 30000c", "Buy text")
+  eq(buy.__enabled, true, "Buy enabled"); eq(buy.__text, "Buy · 3g 00s 00c", "Buy text")
   click(mtab("Market"))
   click(mlist().rows[2])
   eq(count("C_AuctionHouse.SendSearchQuery"), sent + 2, "a never-searched deal: one search too")
@@ -917,7 +952,7 @@ T("market lists: only the scan of the current house; a pet row promises a Ctrl-c
   eq(#violations, 0, table.concat(violations, "; "))
 end)
 
-T("tooltip lines: trend, Your flips, Last buy / sell, Open lots, TRAP; the ledger is built once, not per tooltip", function()
+T("tooltip block (12.1): fair value, typical, sells, good buy, You and Risky in plain words; the ledger is built once, not per tooltip", function()
   local L, replays = ns.Ledger, 0
   local replay = L.replay
   L.replay = function(...) replays = replays + 1; return replay(...) end
@@ -927,39 +962,35 @@ T("tooltip lines: trend, Your flips, Last buy / sell, Open lots, TRAP; the ledge
   local net = QF.ledger().flips[1].net
   replays = 0
   local s = tooltip(GIL)
-  ok(s:find("Fair value=42800c · Some |cff1eff00+1%|r", 1, true), "trend after the fair value: " .. s)
-  ok(s:find("Based on=4 listings at your last scan, 1 sale", 1, true), "your sale at its asked price is a sale sample: " .. s)
-  ok(s:find("Your flips=|cff1eff001 · +23000c|r", 1, true), "your flips: " .. s)
-  ok(s:find("Last buy / sell=15000c / " .. net .. "c", 1, true), "last buy / sell: " .. s)
-  eq(s:find("Open lots", 1, true), nil, "nothing held")
-  eq(s:find("TRAP", 1, true), nil, "no trap")
-  local order = {}
-  for _, l in ipairs({ "Fair value", "Based on", "Listed", "Your flips", "Last buy" }) do order[#order + 1] = s:find(l, 1, true) end
-  for i = 2, #order do ok(order[i] > order[i - 1], "lines in the mockup's order") end
+  eq(s, " \nQuickFlips\nFair value=4g 28s · Some evidence\nSells=1 sale seen (14 days)\nGood buy up to=2g 56s\n"
+    .. "You=bought 1g 50s 00c · sold " .. QF.money(QF.ledger().flips[1].ask or net, "exact"),
+    "no trend, no Based on, no listings line without a fresh scan; your sale at its asked price is a sale sample")
+  for _, old in ipairs({ "Based on", "Listed", "sell-through", "Your flips", "Last buy", "Open lots", "TRAP" }) do
+    eq(s:find(old, 1, true), nil, old .. " is retired")
+  end
   tooltip(GIL); tooltip(GIL)
   eq(replays, 0, "three tooltips, no replay (the ledger is cached)")
   QF.logEvent({ e = "buy", name = "Green Iron Leggings", link = GIL, key = "3842", amt = 12000 })
-  ok(tooltip(GIL):find("Open lots=1, bought 0 min ago", 1, true), "the new log entry shows at once")
-  advance(3 * 86400)
-  s = tooltip(GIL)
-  ok(s:find("Open lots=1, bought 3 days ago", 1, true), "open lots: " .. s)
-  ok(s:find("Last buy / sell=12000c / " .. net .. "c", 1, true), "the newest buy")
-  QF.logEvent({ e = "post", name = "Green Iron Leggings", dep = 0 })
+  ok(tooltip(GIL):find("You=bought 1g 20s 00c · sold ", 1, true), "the new log entry shows at once: the newest buy")
+  ok(tooltip(GIL):find(" · holding 1$"), "and the open lot")
+  QF.logEvent({ e = "post", name = "Green Iron Leggings", dep = 0, amt = 50000 })
   local built = replays
-  QF.logEvent({ e = "sold", name = "Green Iron Leggings", amt = 50000 })
+  QF.logEvent({ e = "sold", name = "Green Iron Leggings", amt = 47500 })
   s = tooltip(GIL)
-  ok(s:find("Last buy / sell=12000c / 50000c", 1, true), "the newest sale: " .. s)
-  ok(s:find("Your flips=|cff1eff002 · +" .. (23000 + 38000) .. "c|r", 1, true), "two flips: " .. s)
+  ok(s:find("You=bought 1g 20s 00c · sold 5g 00s 00c", 1, true), "the newest sale at its ask, nothing held: " .. s)
   tooltip(GIL); tooltip(GIL)
   eq(replays, built + 1, "one rebuild for the new log entry (Market refresh or tooltip), none per tooltip")
   local pts = Core.decode(QF.db.h.F["3842"]) -- 6 vanished near expiry, none early: sell-through 13%
   for _, p in ipairs(pts) do p.early, p.late = 0, 0 end
   pts[#pts].late = 6
   QF.db.h.F["3842"] = Core.encode(pts)
-  s = tooltip(GIL)
-  ok(s:find("TRAP: sell-through 13% over 6 observations", 1, true), "TRAP line: " .. s)
+  local colors
+  s, colors = tooltip(GIL)
+  ok(s:find("Risky: only 13% of its listings sold, over 6 scans", 1, true), "the Risky line: " .. s)
+  local c = colors["Risky: only 13% of its listings sold, over 6 scans"]
+  eq(c[1] .. "," .. c[2] .. "," .. c[3], "1,0.54,0.48", "in the minus colour")
   QF.showMarket(QF.ui.ledgerItem("Green Iron Leggings"))
-  ok(find(function(f) return f.__text == "|cffff4a3aTRAP|r  " end), "TRAP in the Market header")
+  ok(find(function(f) return f.__text == "|cffff4a3aRisky|r  " end), "Risky in the Market header")
   QF.db.h.F["3842"], L.replay, QF.db.snap = saved, replay, snap
   QF.fairChanged()
 end)
@@ -973,16 +1004,16 @@ T("tooltip and Market: a losing item is a TRAP by median ROI; Your flips red; Op
     QF.logEvent({ e = "sold", name = "Losing Blade", amt = 10000 })
   end
   local s, colors = tooltip(LB)
-  ok(s:find("Your flips=|cffff4a3a2 · -20000c|r", 1, true), "a loss: red and signed: " .. s)
-  ok(s:find("TRAP: median ROI -50% over 2 flips", 1, true), "TRAP by the ledger, with no history: " .. s)
-  local c = colors["TRAP: median ROI -50% over 2 flips"]
-  eq(c[1] .. "," .. c[2] .. "," .. c[3], "1,0.29,0.23", "the TRAP line is red")
-  eq(s:find("Open lots", 1, true), nil, "nothing held")
+  ok(s:find("You=bought 2g 00s 00c · sold 1g 00s 00c", 1, true), "your last buy and sale: " .. s)
+  ok(s:find("Risky: you lost money on 2 of 2 flips", 1, true), "Risky by the ledger, with no history: " .. s)
+  local c = colors["Risky: you lost money on 2 of 2 flips"]
+  eq(c[1] .. "," .. c[2] .. "," .. c[3], "1,0.54,0.48", "the Risky line in the minus colour")
+  eq(s:find("holding", 1, true), nil, "nothing held")
   QF.showMarket(QF.ui.ledgerItem("Losing Blade"))
-  ok(find(function(f) return f.__text == "|cffff4a3aTRAP|r  " end), "TRAP in the Market header")
+  ok(find(function(f) return f.__text == "|cffff4a3aRisky|r  " end), "Risky in the Market header")
   local tipF = find(function(f) return f.__scripts and f.__scripts.OnEnter and rawget(f, "tip") and under(f, mpage())
-    and f.tip:find("^TRAP") end)
-  eq(tipF.tip, "TRAP: median ROI -50% over 2 flips", "its reason on hover")
+    and f.tip:find("^Risky") end)
+  eq(tipF.tip, "Risky: you lost money on 2 of 2 flips", "its reason on hover")
   tipF.__scripts.OnEnter(tipF)
   eq(lastCall("GameTooltip:SetText").args[1], tipF.tip, "hover shows it")
   local src = find(function(f) return rawget(f, "tip") and f.tip:find("^Solid: ") end)
@@ -995,12 +1026,11 @@ T("tooltip and Market: a losing item is a TRAP by median ROI; Your flips red; Op
   eq(count("GameTooltip:Show"), shown, "and hovering shows nothing")
   QF.logEvent({ e = "buy", name = "Losing Blade", link = LB, key = "6100", amt = 20000 })
   advance(1800)
-  ok(tooltip(LB):find("Open lots=1, bought 30 min ago", 1, true), "under an hour in minutes")
+  ok(tooltip(LB):find("You=bought 2g 00s 00c · sold 1g 00s 00c · holding 1", 1, true), "holding 1")
   QF.logEvent({ e = "buy", name = "Losing Blade", link = LB, key = "6100", amt = 21000 })
   advance(4.5 * 3600)
   s = tooltip(LB)
-  ok(s:find("Open lots=2, bought 5 h ago", 1, true), "two lots, the oldest one's age in hours: " .. s)
-  ok(s:find("Last buy / sell=21000c / 10000c", 1, true), "the newest buy and sale: " .. s)
+  ok(s:find("You=bought 2g 10s 00c · sold 1g 00s 00c · holding 2", 1, true), "the newest buy and sale, two lots: " .. s)
 end)
 
 T("events, timers, tickers and OnUpdate never send a query (rule 2)", function()
@@ -1168,10 +1198,21 @@ local function restoreWorld()
 end
 
 local function drain() for _ = 1, 10000 do if tick() == 0 then return end end error("judging never finished") end
-local function snipeTable() return find(function(f) return rawget(f, "rows") and f.rows[1].why end) end
-local function snipeLine(y) return find(function(f) local p = f.__points[1]; return f.__type == "FontString" and p and p[1] == "TOPLEFT" and p[2] == 160 and p[3] == y end) end
+local function SB() return QF.ui.pages.snipe.body end
+local function snipeTable() return SB().deals end
+-- the funnel's shown stages as one line, "500+ found (cheapest first, page 1) > 63 match your filters > ..."
+local function funnelText()
+  local fun, t = SB().fun, {}
+  for i, st in ipairs(fun.stages) do
+    if st.__shown then
+      t[#t + 1] = (i > 1 and (fun.seps[i].__shown and " > " or " ") or "") .. tostring(st.num.__text) .. " " .. tostring(st.label.__text)
+    end
+  end
+  return table.concat(t)
+end
+local function moreLine() return SB().more.__text end
 local function nextButton() return find(function(f) return f.__scripts.OnClick == G.QuickFlips_Next end) end
-local function loadMore() return find(function(f) return f.__text == "Load more" end) end
+local function loadMore() return SB().loadLink end
 local function stars()
   local t = {}
   for i, d in ipairs(QF.snipe.rows) do if d.v.star then t[d.row.key] = { star = d.v.star, pos = i, d = d } end end
@@ -1212,7 +1253,6 @@ local function replay(P, label, atLast, rows)
   for i, r in ipairs(rows) do rowOf[Core.itemKeyString(r.itemKey)] = i end
   fire("AUCTION_HOUSE_CLOSED"); fire("AUCTION_HOUSE_SHOW")
   local st, k, press, first, final, done = QF.snipe, 0, 0, {}, nil, false
-  local A, more = snipeLine(-58), snipeLine(-92)
   repeat
     local b0, m0 = count("C_AuctionHouse.SendBrowseQuery"), count("C_AuctionHouse.RequestMoreBrowseResults")
     pressBinding(bindingBody)
@@ -1227,7 +1267,7 @@ local function replay(P, label, atLast, rows)
       eq(b .. m, "01", label .. " press " .. press .. ": exactly one RequestMoreBrowseResults")
     else
       eq(b .. m, "10", label .. " the press after the last page: one SendBrowseQuery"); eq(st.current.name, "Mail legs")
-      eq(A.__text .. snipeLine(-72).__text .. more.__text, "", label .. " Mail legs on its way: nothing of Plate's pages")
+      eq(funnelText() .. moreLine(), "", label .. " Mail legs on its way: nothing of Plate's pages")
     end
     if b == 1 and st.current.name == "Plate" then
       k = 1
@@ -1252,12 +1292,13 @@ local function replay(P, label, atLast, rows)
       end
       if k < #pages then
         local n = ("%d"):format(k * P):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
-        ok(A.__text:find("^" .. n .. "%+ found %(cheapest first, page " .. k .. "%) > "), label .. " line A: " .. A.__text)
-        eq(more.__text, "|cffe8b45aMore Plate listings on the server: press Next for page " .. (k + 1) .. "|r")
+        ok(funnelText():find("^" .. n .. "%+ found %(cheapest first, page " .. k .. "%) > "), label .. " funnel: " .. funnelText())
+        eq(moreLine(), "More Plate listings on the server: press Next for page " .. (k + 1) .. " · ")
         eq(loadMore().__shown, true, "Load more shown")
       else
-        eq(A.__text, #rows .. " found (all " .. (k > 1 and (k .. " ") or "") .. "pages) > " .. st.n.match .. " match your filters")
-        eq(more.__text, "|cff808080" .. (k > 1 and ("All " .. k .. " pages loaded") or "All listings loaded") .. "|r")
+        ok(funnelText():find(#rows .. " found (all " .. (k > 1 and (k .. " ") or "") .. "pages) > " .. st.n.match .. " match your filters", 1, true),
+          label .. " funnel: " .. funnelText())
+        eq(moreLine(), k > 1 and ("All " .. k .. " pages loaded") or "All listings loaded")
         eq(loadMore().__shown, false, "Load more hidden"); eq(nextButton().__text, "Next search · Mail legs")
         final = { stars = stars(), match = st.n.match, priced = st.n.priced }
         if atLast then atLast() end -- the last Plate page, before the press that moves on
@@ -1288,7 +1329,7 @@ local function report(label, r)
 end
 
 -- The Lofty acceptance numbers (12.5) on the row as judged, drawn and hovered.
-local STALE_GOOD = "41900c" -- Lofty under the default 60% rule, with no row price
+local STALE_GOOD = "4g 19s" -- Lofty under the default 60% rule, with no row price
 local function assertLofty(label, reqKnown)
   local d = QF.snipe.byKey[LOFTY_KEY]
   ok(d and not d.left, label .. ": Lofty listed")
@@ -1298,13 +1339,13 @@ local function assertLofty(label, reqKnown)
   eq(v.rank, 1)
   local r = lineOf(d)
   eq(r.item, d)
-  eq(r.cells[2].__text .. " " .. r.cells[3].__text .. " " .. r.cells[4].__text .. " " .. r.cells[5].__text,
-    "26969c 69900c 39% |cff1eff00+36902c|r", label .. " cells")
-  eq(r.why.__text, "Legs · " .. (reqKnown and "Req. 50 · " or "") .. "Some evidence: 4 similar items, 3 listings", label .. " line 3")
+  eq(r.cells[2].__text .. " " .. r.cells[3].__text .. " " .. r.vchip.label.__text .. " " .. r.cells[5].__text,
+    "2g 69s 69c 6g 99s 39% |cff5fe08f+3g 69s|r", label .. " cells")
+  eq(r.meta.__text, "Legs · " .. (reqKnown and "Req. 50 · " or "") .. "ilvl 55", label .. " meta line")
   local tip = rowTooltip(r)
-  eq(tip["Fair value"], "69900c · Some", label .. " tooltip: the row's fair value")
-  eq(tip["Based on"], "4 similar items (" .. (reqKnown and "req. 47-53" or "ilvl 52-58") .. "), 3 listings at your last scan")
-  eq(tip["Good buy up to"], "48900c", label .. " under Plate's rule at the row's price")
+  eq(tip["Fair value"], "6g 99s · Some evidence", label .. " tooltip: the row's fair value")
+  eq(tip["Based on"], nil, "retired: the detail strip names the sources")
+  eq(tip["Good buy up to"], "4g 89s", label .. " under Plate's rule at the row's price")
   -- a later tooltip of the same item from anything else (Blizzard's Browse row), or from this row frame once it
   -- shows another entry, takes no Snipe row's price or rule
   local owner, keep = W.tipOwner, r.item
@@ -1324,16 +1365,16 @@ T("Plate replay at P = 500 / 250 / 100, warm cache: one request per press, every
   local ref = replay(100000, "reference", function()
     for _, d in ipairs(QF.snipe.rows) do if d.name == "Exalted Girdle of the Champion" then girdle = d end end
     eq(girdle and girdle.v.why, "noprice", "the one unpriced match")
-    eq(lineOf(girdle).why.__text, "Waist · Req. 55 · No price: 1 similar item, 1 listing", "its own count is 2 - 1")
+    eq(lineOf(girdle).meta.__text, "Waist · Req. 55 · No price: too few prices", "its own count is 2 - 1")
     assertLofty("warm", true)
-    -- every row's line 3 fits its 356 px at the layout preview's estimate (chars x 0.55 x 10 px; a 12 px atlas icon)
+    -- every row's meta line fits x 40-344 at the layout preview's estimate (chars x 0.55 x 12 px; a 12 px atlas icon)
     for _, which in ipairs({ "rows", "left" }) do
       for _, d in ipairs(QF.snipe[which]) do
-        local t, icons = lineOf(d).why.__text:gsub("|A:[^|]*|a", "")
+        local t, icons = lineOf(d).meta.__text:gsub("|A:[^|]*|a", "")
         t = t:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
         local n = 0
         for _ in t:gmatch("[%z\1-\127\194-\244][\128-\191]*") do n = n + 1 end
-        ok(n * 5.5 + icons * 12 <= 356, "line 3 fits: " .. t)
+        ok(n * 6.6 + icons * 12 <= 304, "the meta line fits: " .. t)
       end
     end
     QF.snipe.showLeft = false
@@ -1341,7 +1382,7 @@ T("Plate replay at P = 500 / 250 / 100, warm cache: one request per press, every
     local magic = QF.snipe.byKey["14928:55:" .. SFX_ID["of Magic"] .. ":0"]
     eq(magic.left, "suffix"); eq(magic.f.v, 74900, "similar items only"); eq(magic.f.ev, "Thin")
     local tip = rowTooltip(lineOf(magic))
-    eq(tip["Fair value"], "74900c · Thin", "the tooltip judges the row's own price, as the row does")
+    eq(tip["Fair value"], "7g 49s · Thin evidence", "the tooltip judges the row's own price, as the row does")
     QF.snipe.showLeft = false
   end)
   local want = keys(ref.final.stars)
@@ -1371,7 +1412,8 @@ T("Plate replay at P = 500 / 250 / 100, warm cache: one request per press, every
   replay(100000, "chat")
   local line
   for i = from + 1, #W.printed do if W.printed[i]:find("[Lofty Legguards of the Defender]", 1, true) then line = W.printed[i] end end
-  ok(line and line:find("for 26969c (39% of fair value, about |cff1eff00+36902c|r)", 1, true), "the chat line: " .. tostring(line))
+  eq(line, "|cffffd100QuickFlips|r New deal: |cff1eff00[Lofty Legguards of the Defender]|r 2g 69s 69c (39% of fair value, about "
+    .. "|cff5fe08f+3g 69s|r). Press Next at the auction house.", "the chat line: exact price, signed profit, the key (none bound)")
   eq(#violations, 0, table.concat(violations, "; "))
   restoreWorld()
 end)
@@ -1388,7 +1430,12 @@ local function filled(d, mode)
   eq(d.v.profit, 36902); eq(d.v.star, "full")
   eq(sent(), before, "and no request is sent")
   -- its similar items follow the required level it now has (the similar-items memo is keyed by req and ilvl)
-  eq(rowTooltip(lineOf(d))["Based on"], "4 similar items (req. 47-53), 3 listings at your last scan", mode .. ": similar items by req")
+  eq(d.f.range, "req. 47-53", mode .. ": similar items by req")
+  QF.snipe.opened = d -- the detail strip names them
+  QF.fire(QF.onTarget)
+  ok(SB().detail.src.__text:find("^4 similar [%a ]*%(req%. 47%-53%), typical 7g 49s · 3 listings at your last scan, typical "),
+    mode .. ": the detail strip's sources: " .. tostring(SB().detail.src.__text))
+  QF.snipe.opened = nil
   QF.snipe.showLeft, snipeTable().offset = false, 0
 end
 
@@ -1416,7 +1463,7 @@ T("Plate replay, cold cache (req and ilvl modes): suffixes by id, Lofty ★ by t
     fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
     drain()
     local x = QF.snipe.byKey["10133:52:14599:0"]
-    eq(x.loading, true); eq(lineOf(x).why.__text, "Legs · " .. (mode == "req" and "Req. 47 · " or "") .. "Loading name...")
+    eq(x.loading, true); eq(lineOf(x).meta.__text, "Legs · " .. (mode == "req" and "Req. 47 · " or "") .. "Loading name...")
     sent = count("C_AuctionHouse.SendBrowseQuery") + count("C_AuctionHouse.SendSearchQuery")
     SFX_NAME[14599], W.loadedInfo[10133] = "of the Bear", true
     fire("ITEM_KEY_ITEM_INFO_RECEIVED", 10133)
@@ -1454,7 +1501,7 @@ T("ownership: a foreign browse mid-paging, an ADDED while not owned, an unreques
   drain()
   eq(#st.rows, listed, "rows unchanged"); eq(st.n.found, found, "counts unchanged"); eq(st.byKey["14258:51:0:0"], nil, "not judged")
   eq(loadMore().__shown, false, "Load more hidden")
-  eq(snipeLine(-92).__text, "|cffe8b45aResults were replaced by another search: Next runs Plate again|r")
+  eq(moreLine(), "Results were replaced by another search: Next runs Plate again")
   eq(nextButton().__text, "Search again · Plate")
   local more = {}
   for i = 101, 200 do more[#more + 1] = rows[i] end
@@ -1477,7 +1524,7 @@ T("ownership: a foreign browse mid-paging, an ADDED while not owned, an unreques
   eq(st.replaced, "closed"); eq(st.owned, false)
   fire("AUCTION_HOUSE_SHOW")
   QF.onDeals[1]()
-  eq(snipeLine(-92).__text, "|cffe8b45aThe Auction House was closed: Next runs Plate again|r")
+  eq(moreLine(), "The Auction House was closed: Next runs Plate again")
   b, m = count("C_AuctionHouse.SendBrowseQuery"), count("C_AuctionHouse.RequestMoreBrowseResults")
   pressBinding(bindingBody)
   eq(count("C_AuctionHouse.SendBrowseQuery") - b, 1, "after reopening, the next press re-runs Plate")
@@ -1505,24 +1552,24 @@ end
 T("AH closed while a page is judged: judging finishes, no row is lost, the screen stays honest; a cut-off browse runs again", function()
   replayWorld("req", false)
   local rows, st = replayRows(), QF.snipe
-  local A, B, more, note = snipeLine(-58), snipeLine(-72), snipeLine(-92), snipeTable().note
+  local note = SB().card
   plateFirst(rows, #rows, true, 3) -- one complete page of 299 rows, closed after 3 judge slices
   ok(#st.rows + #st.left < 20, "mid-judge: " .. (#st.rows + #st.left) .. " judged")
   fire("AUCTION_HOUSE_CLOSED")
   drain() -- frames go on rendering with the AH closed
   fire("AUCTION_HOUSE_SHOW")
   eq(#st.all, 299); eq(#st.rows + #st.left, 299, "every row judged, none lost")
-  eq(A.__text, "299 found (all pages) > 24 match your filters")
-  eq(B.__text, "> 23 have a fair value > 9 deals +3 |A:auctionhouse-icon-favorite-off:12:12|a thin")
-  eq(more.__text, "|cff808080All listings loaded|r"); eq(note.__shown, false, "★ deals listed: no state message")
+  eq(funnelText(), "299 found (all pages) > 24 match your filters > 23 have a fair value > 9 deals +3 "
+    .. "|A:auctionhouse-icon-favorite-off:12:12|a thin")
+  eq(moreLine(), "All listings loaded"); eq(note.__shown, false, "★ deals listed: no state message")
   eq(nextButton().__text, "Next search · Mail legs", "complete: the next press moves on")
   assertLofty("closed mid-judge", true)
   -- page 1 of an incomplete browse, closed after 3 slices: judged all the same, and the next press runs Plate again
   plateFirst(rows, 100, false, 3)
   fire("AUCTION_HOUSE_CLOSED"); drain(); fire("AUCTION_HOUSE_SHOW")
   eq(#st.rows + #st.left, 100, "every row of page 1 judged")
-  ok(A.__text:find("^100%+ found %(cheapest first, page 1%) > %d+ match your filters$"), "line A: " .. A.__text)
-  eq(more.__text, "|cffe8b45aThe Auction House was closed: Next runs Plate again|r"); eq(loadMore().__shown, false)
+  ok(funnelText():find("^100%+ found %(cheapest first, page 1%) > %d+ match your filters > "), "funnel: " .. funnelText())
+  eq(moreLine(), "The Auction House was closed: Next runs Plate again"); eq(loadMore().__shown, false)
   eq(nextButton().__text, "Search again · Plate")
   assertLofty("closed mid-paging", true)
   local b, m = count("C_AuctionHouse.SendBrowseQuery"), count("C_AuctionHouse.RequestMoreBrowseResults")

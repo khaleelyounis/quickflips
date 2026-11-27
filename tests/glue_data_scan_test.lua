@@ -39,6 +39,8 @@ local function newWorld(db)
   env.GetGameTime = function() return w.hour, 5 end -- realm clock (hour, minute)
   env.debugprofilestop = function() return w.ms end
   env.GetMoneyString = function(c) return tostring(c) .. "c" end
+  env.C_CVar = { GetCVarBool = function(name) record("GetCVarBool", name); return w.colorblind end }
+  env.CreateAtlasMarkup = function(a, wd, h) return "|A:" .. a .. ":" .. h .. ":" .. wd .. "|a" end
   env.SlashCmdList = {}
   env.Enum = { ItemClass = { Consumable = 0, Weapon = 2, Armor = 4, Recipe = 9, Miscellaneous = 15, Battlepet = 17 },
     TooltipDataType = { Item = 0 } }
@@ -231,6 +233,8 @@ T("defaults are applied on ADDON_LOADED for our addon only", function()
   eq(db.v, 2, "a new install starts at 2"); eq(db.lastScan, 0); eq(db.house, "auto")
   eq(db.opt.cut.F, 0.05); eq(db.opt.cut.G, 0.15); eq(db.opt.k[3], 0.60); eq(db.opt.keepDays, 14)
   eq(db.opt.minDays, nil, "retired"); eq(db.opt.defaultMaxPct, 0.6); eq(db.opt.defaultMinProfit, 10000); eq(db.opt.sound, true)
+  eq(db.opt.size, 1, "Size 100%"); eq(db.opt.dock, true, "docked"); eq(db.opt.pos, nil, "no float position yet")
+  eq(db.opt.sim, 3, "similar items within 3 levels (D3)"); eq(db.opt.sellDur, 2, "new posts last 8 h")
   ok(db.h.F and db.h.G and db.sales.F and db.sales.G and db.sfx.F and db.sfx.G and db.snap and db.keymap and db.log
     and db.searches, "tables"); eq(db.sold, nil, "db.sold is gone")
   eq(next(db.items), nil, "items"); eq(next(db.sfxId), nil, "sfxId"); eq(db.lvlCheck, nil, "lvlCheck stays nil until a scan")
@@ -316,6 +320,8 @@ T("QF.verdict: the 8 h deposit and one lost relist at 50% sell-through; vendor f
   eq(QF.verdict(1000, f, QF.defaultRule(), nil, 1500).star, nil, "the default rule has vendor flips off")
   local r = QF.ruleOf({ maxPct = 0.7, minProfit = 10000, vendor = true })
   eq(r.maxPct .. "|" .. r.minProfit .. "|" .. r.minEv .. "|" .. tostring(r.vendor), "0.7|10000|Some|true", "a search's rule")
+  eq(QF.ruleOf({ minEv = "Solid" }).minEv, "Solid", "the search's own evidence minimum")
+  eq(QF.ruleOf({ minEv = "Thin" }).minEv, "Thin")
   local d = QF.defaultRule()
   eq(d.maxPct .. "|" .. d.minProfit .. "|" .. d.minEv .. "|" .. tostring(d.vendor), "0.6|10000|Some|false", "the default rule")
 end)
@@ -386,32 +392,30 @@ local function tooltipLines(w, lnk, forbidden, data)
   for _, h in ipairs(w.tooltip) do
     if h.kind == w.env.Enum.TooltipDataType.Item then h.fn(tt, data or {}) end
   end
-  return table.concat(tt.lines, "\n")
+  return (table.concat(tt.lines, "\n"):gsub("|A:coin%-(%a)%a*:10:10|a", "%1")) -- QF.money's 10 px coins as g, s, c
 end
 
-T("tooltip block: fair value, based on, listed, good buy up to, last buy; nothing when unknown or forbidden", function()
+T("tooltip block (12.1): plain-words label / value lines; the retired lines gone; nothing without a key or when forbidden", function()
   local s = tooltipLines(A, KNIGHT)
-  ok(s:find("Last buy / sell=5000c / -", 1, true), "last buy: " .. s)
-  ok(s:find("QuickFlips", 1, true), "header")
-  eq(s:find("Fair value", 1, true), nil, "no fair value for the knight")
+  eq(s, " \nQuickFlips\nSells=not seen yet\nYou=bought 50s 00c", "a bag item with a buy: its last buy, exact")
   local sfx = "|cnIQ2:|Hitem:15420:0:0:0:0:0:1017:12345:30:0:0:0:0|h[Thing of the Owl]|h|r"
   s = tooltipLines(A, sfx)
-  ok(s:find("Fair value=3500c · Thin 0%", 1, true), "fair value, evidence and the trend: " .. s)
-  ok(s:find("Based on=5 listings at your last scan", 1, true), "based on: " .. s)
-  ok(s:find("Listed · sell-through=5 · 60%", 1, true), "listed: " .. s)
-  eq(s:find("Good buy up to", 1, true), nil, "no price passes the default 10000 minimum on 3500c")
-  eq(s:find("Market value", 1, true), nil, "the old line is gone"); eq(s:find("Max buy", 1, true), nil, "and Max buy")
+  eq(s, " \nQuickFlips\nFair value=35s 00c · Thin evidence\nSells=not seen yet\nYou=no trades yet",
+    "fair value (table money) and its evidence in words, no trend; no Good buy up to under the 1g minimum")
+  for _, old in ipairs({ "Based on", "sell-through", "Listed", "TRAP", "Your flips", "Open lots", "Last buy", "Market value", "Max buy" }) do
+    eq(s:find(old, 1, true), nil, old .. " is retired")
+  end
   local today = A.QF.today()
   local h = A.QF.db.h.F["15420"]
   A.QF.db.h.F["15420"] = A.Core.encode({ { d = today, min = 90000, med = 100000, n = 12, s = 0, early = 0, late = 0, new = 0 } })
   s = tooltipLines(A, sfx)
-  ok(s:find("Fair value=100000c · Some", 1, true), s)
+  ok(s:find("Fair value=10g 00s · Some evidence", 1, true), s)
   -- the default rule (60%, 10000): min(60000, 95000 - 1 lost deposit - 10000), whole silver
-  ok(s:find("Good buy up to=60000c", 1, true), "good buy up to: " .. s)
+  ok(s:find("Good buy up to=6g 00s", 1, true), "good buy up to: " .. s)
   A.QF.db.h.F["15420"] = h
-  eq(tooltipLines(A, link(999, "Nothing")), "", "unknown item adds nothing")
+  eq(tooltipLines(A, link(999, "Nothing")), " \nQuickFlips\nSells=not seen yet\nYou=no trades yet", "an item with no data: Sells and You")
   eq(tooltipLines(A, nil), "", "nil link")
-  ok(tooltipLines(A, nil, false, { id = 15420 }):find("Fair value=3500c", 1, true), "no link (Browse row): itemID from the data")
+  ok(tooltipLines(A, nil, false, { id = 15420 }):find("Fair value=35s 00c", 1, true), "no link (Browse row): itemID from the data")
   eq(tooltipLines(A, sfx, true), "", "forbidden")
 end)
 
@@ -455,7 +459,7 @@ end)
 T("reload rebuilds the last-buy cache and unfilled posts from the log", function()
   local A2 = newWorld(A.QF.db)
   login(A2)
-  ok(tooltipLines(A2, KNIGHT):find("Last buy / sell=5000c / -", 1, true), "last buy after reload")
+  ok(tooltipLines(A2, KNIGHT):find("You=bought 50s 00c", 1, true), "last buy after reload")
   A2.owned = { { auctionID = 203, itemLink = KNIGHT, buyoutAmount = 9100 } }
   A2.fire("OWNED_AUCTIONS_UPDATED")
   local e = A2.QF.db.log[#A2.QF.db.log]
@@ -1307,6 +1311,34 @@ T("fair value glue: similar items from db.items within 3 levels, the judged item
   eq(fi.range, "req. 47-53", "a known required level is never replaced by item level")
 end)
 
+T("similar items: the level window is QF.ctx's simX (a search's own), else opt.sim; memos per window", function()
+  local P = plateWorld({ [50000] = { req = 50, med = 200000 }, [50001] = { req = 47, med = 70000 }, [50002] = { req = 52, med = 80000 },
+    [50003] = { req = 53, med = 50000 }, [50004] = { req = 49, med = 100000 }, [50005] = { req = 54, med = 90000 } }) -- 4 levels away
+  local QF = P.QF
+  eq(QF.ctx().simX, 3, "opt.sim"); eq(QF.ctx(5).simX, 5, "a search's own")
+  local f3, f5 = QF.fair("50000", 50000, QF.ctx(3)), QF.fair("50000", 50000, QF.ctx(5))
+  eq(f3.nm, 4, "within 3: 47, 49, 52 and 53"); eq(f3.range, "req. 47-53")
+  eq(f5.nm, 5, "within 5: 54 counts too"); eq(f5.range, "req. 45-55")
+  eq(QF.fair("50000", 50000, QF.ctx(3)).nm, 4, "each window memoized on its own")
+  QF.db.opt.sim = 5
+  eq(QF.fair("50000", 50000).range, "req. 45-55", "the default window follows opt.sim")
+  QF.db.opt.sim = 3
+end)
+
+T("QF.money: Core.money's parts with 10 px coins, or the letters in colour-blind mode", function()
+  local W = newWorld()
+  login(W)
+  local QF = W.QF
+  local n = W.count("GetCVarBool")
+  W.colorblind = false
+  eq(QF.money(26969, "exact"), "2|A:coin-gold:10:10|a 69|A:coin-silver:10:10|a 69|A:coin-copper:10:10|a")
+  eq(QF.money(-12400, "signed"), "-1|A:coin-gold:10:10|a 24|A:coin-silver:10:10|a", "the sign first, ASCII")
+  W.colorblind = true
+  eq(QF.money(26969, "exact"), "2g 69s 69c"); eq(QF.money(15025330, "table"), "1,502g"); eq(QF.money(9000, "price"), "90s 00c")
+  eq(QF.money(0, "signed"), "+0s")
+  eq(W.count("GetCVarBool"), n + 6, "read per call"); eq(W.calls[#W.calls][1], "colorblindMode", "the CVar GetMoneyString reads")
+end)
+
 T("noScan, and the no-price and sources texts", function()
   local P = fixWorld(nil)
   local QF = P.QF
@@ -1544,7 +1576,9 @@ T("2a suffix factors: 10+ samples per type and name; the Snipe row (by sfxId), t
   eq(QF.db.sfx.F["4.1"] and QF.db.sfx.F["4.1"]["of the Knight"], "1.00:10", "factors kept per armor or weapon type")
   eq((QF.market("42001:b12755")), 10000, "a cloth Knight takes cloth's factor, not plate's 1.50")
   local s = tooltipLines(W, link(41001, "Plate 41001 of the Knight", 12755))
-  ok(s:find("Fair value=15000c", 1, true), s)
+  ok(s:find("Fair value=1g 50s · Some evidence", 1, true), s)
+  ok(s:find("Typical=1g 00s - 1g 00s", 1, true), "the middle half of T: " .. s)
+  ok(s:find("At last scan=3 listed (all suffixes)", 1, true), "a fresh snapshot: its listings")
   ok(s:find("Suffix=of the Knight plate usually lists at 150% of the price of other suffixes", 1, true), s)
   eq(tooltipLines(W, link(41001, "Plate 41001 of the Bear", 12722)):find("Suffix", 1, true), nil, "a factor of 1.00: no line")
   W.printed = {}

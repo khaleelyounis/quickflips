@@ -194,7 +194,7 @@ T("ideas: TREND at +10% with at most 3 listed, not below", function()
   local c = trend(0.1, 3)[1]
   eq(c.id, "TREND:Nightblade")
   eq(c.title, "Nightblade is up 10% this week with thin supply")
-  eq(c.why, "Only 3 listed. Pricing at 1.1× market value (15g 40s) is worth a try.")
+  eq(c.why, "Only 3 listed. Pricing at 1.1× fair value (15g 40s) is worth a try.")
   eq(#trend(0.0999, 3), 0, "just under 10%")
   eq(#trend(0.1, 4), 0, "4 listed")
   eq(#trend(nil, 2), 0, "no trend")
@@ -221,7 +221,7 @@ T("ideas: TRAP for an item you hold or a saved search finds", function()
   local c = of("TRAP", t)[1]
   eq(c.id, "TRAP:Robe of Power")
   eq(c.title, "Avoid Robe of Power")
-  eq(c.why, "Median ROI -10% over 2 flips. It shows a TRAP badge in Snipe and tooltips.")
+  eq(c.why, "You lost money on 2 of 2 flips. It shows a Risky badge in Snipe and tooltips.")
   t.items[1].n = 1
   eq(#of("TRAP", t), 0, "1 flip")
   t.items[1].n = 2
@@ -233,7 +233,7 @@ end)
 
 T("ideas: TRAP on sell-through below 20% over 5 observations, not 4", function()
   local t = { open = { lot("Robe of Power") }, info = { ["Robe of Power"] = info({ st = { obs = 5, str = 0.19 } }) } }
-  eq(of("TRAP", t)[1].why, "Sell-through 19% over 5 observations. It shows a TRAP badge in Snipe and tooltips.")
+  eq(of("TRAP", t)[1].why, "Only 19% of its listings sold, over 5 scans. It shows a Risky badge in Snipe and tooltips.")
   t.info["Robe of Power"].st.obs = 4
   eq(#of("TRAP", t), 0)
   eq(#of("TRAP", { open = { lot("Robe of Power") } }), 0, "no data")

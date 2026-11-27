@@ -360,17 +360,19 @@ T("pushTop keeps the n largest, largest first, ties in arrival order", function(
   eq(big[1].p, 100); eq(big[50].p, 76, "the 50 largest of 0..100 twice: 100,100,...,76")
 end)
 
-T("isTrap boundaries: median ROI below 0 over 2+ flips; sell-through below 0.2 over 5+ observations", function()
+T("isTrap boundaries: median ROI below 0 over 2+ flips; sell-through below 0.2 over 5+ observations; plain reasons", function()
   local C = ns.Core
   eq(C.isTrap(nil, nil), false)
-  eq(C.isTrap({ n = 1, medianROI = -0.5 }, nil), false, "one flip")
-  local yes, why = C.isTrap({ n = 2, medianROI = -0.124 }, nil)
-  eq(yes, true, "two flips"); eq(why, "median ROI -12% over 2 flips")
+  eq(C.isTrap({ n = 1, wins = 0, medianROI = -0.5 }, nil), false, "one flip")
+  local yes, why = C.isTrap({ n = 2, wins = 0, medianROI = -0.124 }, nil)
+  eq(yes, true, "two flips"); eq(why, "you lost money on 2 of 2 flips")
+  yes, why = C.isTrap({ n = 5, wins = 2, medianROI = -0.01 }, nil)
+  eq(why, "you lost money on 3 of 5 flips", "the losing count is n - wins")
   eq(C.isTrap({ n = 5, medianROI = 0 }, nil), false, "ROI exactly 0")
   eq(C.isTrap({ n = 5, medianROI = nil }, nil), false, "no ROI")
   eq(C.isTrap(nil, { str = C.str(0, 4), obs = 4 }), false, "4 observations")
   yes, why = C.isTrap(nil, { str = C.str(0, 5), obs = 5 })
-  eq(yes, true, "5 observations"); eq(why, "sell-through 14% over 5 observations")
+  eq(yes, true, "5 observations"); eq(why, "only 14% of its listings sold, over 5 scans")
   eq(C.isTrap(nil, { str = C.str(1, 7), obs = 8 }), false, "sell-through exactly 0.2")
   eq(C.isTrap(nil, { str = C.str(1, 8), obs = 9 }), true, "2/11 is below 0.2")
   eq(C.isTrap({ n = 3, medianROI = 0.4 }, { str = 0.9, obs = 20 }), false, "a good item")
@@ -1025,4 +1027,160 @@ T("2a upkeep: the migration of an old-format db, the daily prune, idempotent", f
   local cap = C.soldToSales({ ["5:b1"] = "1,2,3,4,5,6,7,8", ["5:b2"] = "9,10,11,12" }, { ["5"] = "20780:99" }, 20784)
   local l = C.salesList(cap["5"], 20784)
   eq(#l, 10, "10 per item"); eq(l[1].p, 3); eq(l[1].g, "b1"); eq(l[10].p, 12); eq(l[10].g, "b2")
+end)
+
+T("money: table, price, exact and signed text (phase 2b 4.4)", function()
+  local cases = {
+    table = { { 1190000, "119g" }, { 69900, "6g 99s" }, { 9288, "92s 88c" }, { 5, "5c" }, { 15025330, "1,502g" },
+      { 1000000, "100g" }, { 999999, "99g 99s" }, { 9000, "90s 00c" } },
+    price = { { 26969, "2g 69s 69c" }, { 129950, "12g 99s 50c" }, { 9000, "90s 00c" }, { 69900, "6g 99s" }, { 1190099, "119g" }, { 7, "7c" } },
+    exact = { { 40000, "4g 00s 00c" }, { 60005, "6g 00s 05c" }, { 0, "0c" }, { 9288, "92s 88c" }, { 5, "5c" },
+      { 15025330, "1,502g 53s 30c" } },
+    signed = { { 36902, "+3g 69s" }, { 9400, "+94s" }, { 8690, "+86s 90c" }, { -12400, "-1g 24s" }, { 0, "+0s" },
+      { 1199500, "+119g 95s" }, { 5, "+5c" }, { -9400, "-94s" } },
+  }
+  for mode, list in pairs(cases) do
+    for _, c in ipairs(list) do eq(C.moneyText(c[1], mode), c[2], mode .. " " .. c[1]) end
+  end
+  local sign, parts = C.money(-26969, "exact")
+  eq(sign, "-"); eq(#parts, 3); eq(parts[1][1] .. parts[1][2] .. parts[2][1] .. parts[3][2], "2g69c", "{ n, unit } parts")
+  eq((C.money(5, "table")), "", "no sign outside signed")
+end)
+
+T("sizes: 654 x size against the room, <=", function()
+  local function s(room) local t = C.sizes(room); return tostring(t[1]) .. tostring(t[2]) .. tostring(t[3]) end
+  eq(s(1096), "truetruetrue", "UI scale 0.64 docked")
+  eq(s(664), "truefalsefalse", "UI scale 1.0 docked")
+  eq(s(654), "truefalsefalse", "exactly 654")
+  eq(s(653), "falsefalsefalse")
+  eq(s(850.2), "truetruetrue", "654 x 1.3")
+  eq(s(752.1), "truetruefalse", "654 x 1.15")
+  eq(#C.SIZES, 3); eq(C.SIZES[2], 1.15)
+end)
+
+T("flow: wraps exactly at maxW; the gap only between items", function()
+  local f = C.flow({ 40, 50, 30, 100 }, 100, 10)
+  eq(f[1].row .. ":" .. f[1].x, "1:0"); eq(f[2].row .. ":" .. f[2].x, "1:50")
+  eq(f[3].row .. ":" .. f[3].x, "2:0", "40 + 10 + 50 + 10 + 30 = 140 > 100")
+  eq(f[4].row .. ":" .. f[4].x, "3:0", "30 + 10 + 100 > 100")
+  f = C.flow({ 45, 45 }, 100, 10)
+  eq(f[2].row, 1, "45 + 10 + 45 = 100 fits")
+  f = C.flow({ 45, 46 }, 100, 10)
+  eq(f[2].row, 2, "101 wraps")
+  f = C.flow({ 150, 20 }, 100, 10)
+  eq(f[1].row .. ":" .. f[1].x, "1:0", "an item wider than maxW still starts a row"); eq(f[2].row, 2)
+end)
+
+T("ruler: the Lofty example; ends, zones, ticks", function()
+  local r = C.ruler(26969, { v = 69900, lo = 50000, hi = 100000, p25 = 62100, p75 = 79900 }, 440)
+  eq(r.lo, 23300); eq(r.hi, 103700)
+  local z = {}
+  for i, x in ipairs(r.zones) do z[i] = x[1] .. "," .. x[2] .. "," .. x[3] end
+  eq(table.concat(z, " "), "0,64,1 64,179,2 179,293,3 293,440,4")
+  eq(r.fair, 255); eq(r.price, 20); eq(r.t1, 212); eq(r.t2, 310)
+  eq(C.ruler(26969, { ev = "Some" }, 440), nil, "no fair value")
+  eq(C.ruler(26969, nil, 440), nil)
+  r = C.ruler(200000, { v = 100000 }, 440) -- above v * 1.5: the right end widens to the price
+  eq(r.lo, 42500, "v / 2 less 5% of the span"); eq(r.hi, 207500); eq(r.price, 420, "5% in from the right end")
+  eq(r.zones[#r.zones][3], 5, "Very high shown"); eq(r.zones[#r.zones][2], 440, "zones end at W")
+  eq(r.t1, nil, "no p25: no bracket"); eq(r.t2, nil)
+  for _, x in ipairs(r.zones) do assert(x[1] >= 0 and x[2] <= 440 and x[2] > x[1], "zones inside the ends") end
+  r = C.ruler(100, { v = 100000, lo = 90000 }, 440)
+  eq(r.lo, 0, "never below 0"); eq(r.zones[1][1], 0)
+  r = C.ruler(5000, { v = 5000, lo = 5000, hi = 5000 }, 440)
+  assert(r.hi > r.lo, "a zero span still has width")
+  r = C.ruler(20000, { v = 20000, lo = 11000, hi = 30000 }, 440) -- the left end lands on 50% of fair: Very low is 0 px wide
+  eq(r.lo, 10000)
+  eq(r.zones[1][3], 2, "no 0 px Very low zone"); eq(r.zones[1][1], 0)
+  for _, x in ipairs(r.zones) do assert(x[2] > x[1], "every zone wider than 0: " .. x[1] .. "," .. x[2] .. "," .. x[3]) end
+end)
+
+-- phase 2b: searches in words, the editor's slots, the detail strip's layers ---------------------------------
+local function plateSearch(t)
+  local s = { name = "Plate", text = "", classes = { 4, { class = 4, sub = 4 } }, qualities = { 2, 3, 4 }, minLevel = 45, maxLevel = 60,
+    maxPct = 0.7, minProfit = 10000, suffixes = { "of the Champion", "of the Defender", "of the Knight", "of the Physician" } }
+  for _, inv in ipairs({ 1, 2, 3, 16, 5, 9, 10, 6, 7, 8, 11, 12, 23 }) do s.classes[#s.classes + 1] = { class = 4, inv = inv } end
+  for k, v in pairs(t or {}) do s[k] = v end
+  return s
+end
+
+T("editorSlots: the union of the types' slots, in the editor's order, no duplicates", function()
+  local function names(types)
+    local t = {}
+    for i, x in ipairs(C.editorSlots(types)) do t[i] = C.SLOT_NAMES[x] end
+    return table.concat(t, ",")
+  end
+  eq(names({ 4 }), "Head,Shoulder,Chest,Wrist,Hands,Waist,Legs,Feet", "Plate: the 8 body slots")
+  eq(names({ 1 }), "Head,Shoulder,Back,Chest,Wrist,Hands,Waist,Legs,Feet", "Cloth adds Back")
+  eq(names({ 0 }), "Head,Neck,Finger,Trinket,Off-hand", "Jewelry & other")
+  eq(names({ 6 }), "", "Shields: none")
+  eq(names({ 1, 4 }), "Head,Shoulder,Back,Chest,Wrist,Hands,Waist,Legs,Feet", "Cloth + Plate: 9, once each")
+  eq(#C.editorSlots({ 1, 2, 3, 4, 6, 0 }), 13, "all armor: 13")
+end)
+
+T("searchParts: types beside the plain 4, valid slots, old impossible ones, kept entries", function()
+  local p = C.searchParts(plateSearch())
+  eq(p.armor, true); eq(table.concat(p.types, ","), "4"); eq(#p.valid, 8); eq(#p.slots, 8)
+  eq(table.concat(p.dropped, ","), "2,16,11,12,23", "Neck, Back, Finger, Trinket, Off-hand never match Plate")
+  p = C.searchParts({ classes = { 4 } })
+  eq(#p.types, 6, "the plain 4 alone: all six armor types"); eq(#p.slots, 0)
+  p = C.searchParts({ classes = { { class = 4, sub = 4 }, 2, { class = 2, sub = 7 }, 17 } })
+  eq(p.armor, nil, "no plain 4"); eq(#p.types, 0); eq(table.concat(p.classes, ","), "2")
+  eq(#p.extra, 3, "a type without the plain 4, a weapon subclass and a pet class are kept as they are")
+end)
+
+T("searchSummary: the Plate sample, one suffix, none, Thin and Solid, no levels, one quality", function()
+  eq(C.searchSummary(plateSearch()), "Plate armor, all 8 slots · Req. 45-60 · Uncommon+ · 4 suffixes · Deal: at most 70% of fair, 1g+ profit")
+  eq(C.searchSummary(plateSearch({ suffixes = { "of the Bear" } })),
+    "Plate armor, all 8 slots · Req. 45-60 · Uncommon+ · of the Bear · Deal: at most 70% of fair, 1g+ profit")
+  eq(C.searchSummary(plateSearch({ suffixes = {}, minLevel = 0, maxLevel = 0, qualities = { 3 }, minEv = "Thin" })),
+    "Plate armor, all 8 slots · Rare · Deal: at most 70% of fair, 1g+ profit, Thin counts")
+  eq(C.searchSummary(plateSearch({ suffixes = {}, minLevel = 45, maxLevel = 0, qualities = { 2, 3 }, minEv = "Solid", minProfit = 15000 })),
+    "Plate armor, all 8 slots · Req. 45+ · Uncommon, Rare · Deal: at most 70% of fair, 1g 50s+ profit, Solid only")
+  local legs = { classes = { 4, { class = 4, sub = 4 }, { class = 4, inv = 7 }, { class = 4, inv = 5 } }, qualities = {}, suffixes = {},
+    minLevel = 0, maxLevel = 0, maxPct = 0, minProfit = 0 }
+  eq(C.searchSummary(legs), "Plate armor: Chest, Legs · Deal: under fair value, any profit")
+  legs.classes = { 4, { class = 4, sub = 3 }, { class = 4, sub = 4 }, { class = 4, inv = 7 }, { class = 4, inv = 5 }, { class = 4, inv = 8 } }
+  eq(C.searchSummary(legs), "Mail and Plate armor, 3 slots · Deal: under fair value, any profit")
+  legs.classes = { 2 }
+  eq(C.searchSummary(legs), "Weapons · Deal: under fair value, any profit")
+  legs.classes = { 9, { class = 2, sub = 7 } }
+  eq(C.searchSummary(legs), "Recipes and 1 more filter · Deal: under fair value, any profit")
+  legs.classes = {}
+  eq(C.searchSummary(legs), "Any item · Deal: under fair value, any profit")
+end)
+
+T("readBack: the Plate sample sentence and its parts", function()
+  eq(C.readBack(plateSearch()), "This search asks the Auction House for Plate armor (all 8 slots), required level 45-60, Uncommon or better. "
+    .. "QuickFlips then keeps items ending in of the Champion, of the Defender, of the Knight or of the Physician, and stars those "
+    .. "priced at most 70% of fair value with at least 1g profit and Some evidence or better.")
+  local s = plateSearch({ suffixes = {}, minLevel = 0, maxLevel = 0, qualities = { 2, 3 }, text = "Leg", uncollected = true, minProfit = 0,
+    minEv = "Solid", classes = { 4, { class = 4, sub = 4 }, { class = 4, inv = 7 }, { class = 4, inv = 5 } } })
+  eq(C.readBack(s), 'This search asks the Auction House for Plate armor (Chest and Legs), required level 1-60, Uncommon or Rare, with "Leg" '
+    .. "in the name, appearances you haven't collected only. QuickFlips then keeps every suffix, and stars those priced at most 70% of "
+    .. "fair value with any profit and Solid evidence.")
+  s.noSlot, s.minEv, s.qualities = true, "Thin", { 4 }
+  local t = C.readBack(s)
+  assert(t:find("Plate armor (no slot picked yet)", 1, true), t)
+  assert(t:find(", Epic,", 1, true), "one quality: its name")
+  assert(t:find("Thin evidence or better.", 1, true), t)
+  t = C.readBack(plateSearch({ suffixes = { "of the Bear", "of the Champion", "of the Defender", "of the Knight", "of the Physician" } }))
+  assert(t:find("keeps items ending in any of your 5 suffixes, and", 1, true), "past 4 suffixes: the count, so it fits its lines: " .. t)
+end)
+
+T("fair: the detail strip's vm, vo, vs, lo and hi; none without their layers", function()
+  local f = loftyFair()
+  eq(f.vm, C.median(LOFTY_SIM), "the similar layer's median")
+  eq(f.vo, C.ownLayer(LOFTY_H, 20783, {}, 26969).v, "the own layer's value")
+  eq(f.vs, nil, "no sales")
+  eq(f.lo, 50000, "T's smallest"); eq(f.hi, 100000, "T's largest")
+  local s = C.fair({ sales = { 1000, 3000, 2000 } })
+  eq(s.vs, 2000, "the sales' median"); eq(s.lo, nil, "empty T"); eq(s.hi, nil); eq(s.vm, nil)
+end)
+
+T("verdict: lost is the deposit lost at the sell-through", function()
+  local f = { v = 100000, ev = "Some" }
+  eq(C.verdict(50000, f, PLATE, { cut = 0.05, deposit = 2534, str = 0.5 }).lost, 2534, "posts 2: one deposit lost")
+  eq(C.verdict(50000, f, PLATE, { cut = 0.05, deposit = 2534, str = 1 }).lost, 0, "sells every time")
+  eq(C.verdict(50000, f, PLATE, { cut = 0.05, deposit = 2534 }).lost, 2534, "no sell-through: 0.5")
 end)

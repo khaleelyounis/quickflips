@@ -109,7 +109,7 @@ local function suggest()
   local v, _, _, hist = QF.market(r.key, Core.itemIDFromKey(r.key))
   S.from = k and k.low and "match lowest" or v and "fair value" or nil
   S.durHint = Core.suggestDuration(Core.daysToSell(0, Core.stats(hist, QF.today()).salesPerDay))
-  S.dur = S.dur or S.durHint
+  S.dur = S.dur or QF.db.opt.sellDur
   setPrice(Core.suggestBuyout(k and k.low, v, vendorOf(r.link), C_AuctionHouse.SupportsCopperValues()))
 end
 
@@ -261,7 +261,7 @@ function refresh()
     if r.name == S.extra then extraFound = true end
   end
   bagList.refresh()
-  bagNote:SetText(S.extra and not extraFound and (S.extra .. " is not in your bags") or "right-click a Holding row in Ledger to add one")
+  bagNote:SetText(S.extra and not extraFound and (S.extra .. " is not in your bags") or "use Sell > on an Unsold row in Ledger to add one")
   form()
   local owned = S.owned or {}
   ownedTitle:SetText("Your auctions" .. GREY .. " (" .. #owned .. ")|r")

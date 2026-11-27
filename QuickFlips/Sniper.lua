@@ -150,6 +150,7 @@ local function judge(d, c)
     end
   end
   local fx = QF.factsFor(id, k, info and info.quality)
+  fx.sfx = d.sfx -- the suffix factor of this row's suffix (none while it is loading)
   d.f, d.v, d.st = nil, nil, nil
   if row.min > 0 then
     d.f = QF.fair(d.key, id, c, row.min, fx)

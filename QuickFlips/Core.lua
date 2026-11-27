@@ -56,26 +56,35 @@ function C.suffixOf(name, base, isVariant)
   if isVariant then return name:match("^.+ (of .+)$") end
 end
 
--- Daily history codec
-local FMT = "%.0f:%.0f:%.0f:%.0f:%.0f:%.0f:%.0f:%.0f" -- %d saturates at 2^31 on Windows Lua
+-- Daily history codec: a point is "d:min:med:n:s:early:late:new"; trailing 0 fields are dropped, never under 4 fields.
+local FIELDS = { "d", "min", "med", "n", "s", "early", "late", "new" }
+
+local function point(str)
+  local p, i = {}, 0
+  for x in (str .. ":"):gmatch("([^:]*):") do
+    i = i + 1
+    local v = FIELDS[i] and x:match("^%-?%d+$") and tonumber(x)
+    if not v then return nil end -- a 9th field or a non-number
+    p[FIELDS[i]] = v
+  end
+  if i < 4 then return nil end
+  for j = i + 1, 8 do p[FIELDS[j]] = 0 end
+  return p
+end
 
 function C.decode(str)
   local out = {}
-  if not str or str == "" then return out end
-  for pt in str:gmatch("[^;]+") do
-    local v = { pt:match("^(%-?%d+):(%-?%d+):(%-?%d+):(%-?%d+):(%-?%d+):(%-?%d+):(%-?%d+):(%-?%d+)$") }
-    if #v == 8 then
-      out[#out + 1] = { d = tonumber(v[1]), min = tonumber(v[2]), med = tonumber(v[3]), n = tonumber(v[4]),
-        s = tonumber(v[5]), early = tonumber(v[6]), late = tonumber(v[7]), new = tonumber(v[8]) }
-    end
-  end
+  for pt in (str or ""):gmatch("[^;]+") do out[#out + 1] = point(pt) end
   return out
 end
 
 function C.encode(points)
   local parts = {}
   for i, p in ipairs(points) do
-    parts[i] = FMT:format(p.d, p.min, p.med, p.n, p.s, p.early, p.late, p.new)
+    local f, n = {}, 8
+    while n > 4 and (p[FIELDS[n]] or 0) == 0 do n = n - 1 end
+    for j = 1, n do f[j] = ("%.0f"):format(p[FIELDS[j]] or 0) end -- %d saturates at 2^31 on Windows Lua
+    parts[i] = table.concat(f, ":")
   end
   return table.concat(parts, ";")
 end
@@ -112,21 +121,17 @@ function C.commitDay(str, pt, today, keepDays)
   return C.encode(kept)
 end
 
-function C.prune(h, today, keepDays)
-  local cutoff, deleted = today - keepDays + 1, 0
-  for k, v in pairs(h) do
-    local kept = {}
-    for _, p in ipairs(C.decode(v)) do
-      if p.d >= cutoff then kept[#kept + 1] = p end
-    end
-    if #kept == 0 then
-      h[k] = nil
-      deleted = deleted + 1
-    else
-      h[k] = C.encode(kept)
-    end
+-- An item + suffix key ("14928:b12753"); history is kept per base item only (an itemID or "p:<species>").
+function C.isVariantKey(k) return k:find("^%d+:") ~= nil end
+
+-- One h entry trimmed and pruned to keepDays, or nil: a variant key, or no point left.
+function C.trimHistory(k, v, today, keepDays)
+  if C.isVariantKey(k) then return nil end
+  local kept = {}
+  for _, p in ipairs(C.decode(v)) do
+    if p.d >= today - keepDays + 1 then kept[#kept + 1] = p end
   end
-  return deleted
+  if #kept > 0 then return C.encode(kept) end
 end
 
 -- Statistics
@@ -186,24 +191,225 @@ function C.daysToSell(cheaper, salesPerDay)
   return (cheaper + 1) / salesPerDay
 end
 
--- Scan-pair sale prices (db.sold)
-function C.soldList(str)
+local function indexOf(list, v)
+  for i, x in ipairs(list or {}) do
+    if x == v then return i end
+  end
+end
+
+-- Snapshot (db.snap): the last scan, every listing once as a token unit * 4 + band, in base 36, per suffix group:
+-- "group=tok,tok;group=tok" with group "0" first (the other groups start with a letter), tokens ascending.
+-- Band 0-3 from the replicate time-left 1-4 only (Short, Medium, Long, Very long); its least time left in seconds:
+C.BAND_MIN = { [0] = 0, [1] = 1800, [2] = 7200, [3] = 43200 }
+
+function C.bandOf(left)
+  if left == 2 or left == 3 or left == 4 then return left - 1 end
+  return 0
+end
+
+local DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+function C.b36(n)
+  local s = ""
+  repeat
+    local d = n % 36
+    s = DIGITS:sub(d + 1, d + 1) .. s
+    n = (n - d) / 36
+  until n == 0
+  return s
+end
+
+local function un36(s) -- tonumber(s, 36) saturates at 2^32 - 1 on Windows Lua: 6 digits (under 2^32) at a time
+  local n = 0
+  for i = 1, #s, 6 do
+    local part = s:sub(i, i + 5)
+    n = n * 36 ^ #part + tonumber(part, 36)
+  end
+  return n
+end
+
+function C.snapEncode(groups)
+  local names, parts = {}, {}
+  for g, list in pairs(groups) do
+    if #list > 0 then names[#names + 1] = g end
+  end
+  table.sort(names)
+  for i, g in ipairs(names) do
+    local t = sortedCopy(groups[g])
+    for j = 1, #t do t[j] = C.b36(t[j]) end
+    parts[i] = g .. "=" .. table.concat(t, ",")
+  end
+  return table.concat(parts, ";")
+end
+
+function C.snapDecode(str)
   local out = {}
-  if not str then return out end
-  for v in str:gmatch("[^,]+") do
-    local n = tonumber(v)
-    if n then out[#out + 1] = n end
+  for g, toks in (str or ""):gmatch("([^;=]+)=([^;]*)") do
+    local t = {}
+    for tok in toks:gmatch("[0-9a-z]+") do t[#t + 1] = un36(tok) end
+    out[g] = t
   end
   return out
 end
 
-function C.pushSold(str, price, keep)
-  local list = C.soldList(str)
-  list[#list + 1] = price
-  local first = math.max(1, #list - (keep or 10) + 1)
-  local parts = {}
-  for i = first, #list do parts[#parts + 1] = ("%.0f"):format(list[i]) end
+-- Every listing's unit price, sorted.
+function C.snapPrices(str)
+  local t = {}
+  for tok in (str or ""):gmatch("[=,]([0-9a-z]+)") do t[#t + 1] = math.floor(un36(tok) / 4) end
+  table.sort(t)
+  return t
+end
+
+-- Can the snapshot still weigh layer 2? Its scan's day within 3 days (older ones are removed by the upkeep).
+function C.snapFresh(snap, today) return snap ~= nil and C.day(snap.t or 0) >= today - 2 end
+
+local function desc(a, b) return a > b end
+
+local function byPrice(list) -- price -> its bands, high to low
+  local m = {}
+  for _, x in ipairs(list or {}) do
+    local p = math.floor(x / 4)
+    m[p] = m[p] or {}
+    table.insert(m[p], x % 4)
+  end
+  for _, b in pairs(m) do
+    if #b > 1 then table.sort(b, desc) end
+  end
+  return m
+end
+
+-- Pair two snapshots of one base item: old and new map a group to its tokens; gap = seconds between the two scans'
+-- starts; mine = your own asks of the item, consumed as they match. A vanished listing is yours, a relist (its group
+-- has a new listing), sold (gap + 60 s under its band's least time left), late (band 0 within 30 min) or not counted.
+-- Limit: a group where one listing sold and another was relisted in the same gap records no sale (an undercount);
+-- pair each new listing with one vanished listing if busy groups matter
+function C.snapDiff(old, new, gap, mine)
+  local r, groups, seen = { early = 0, late = 0, new = 0, sales = {} }, {}, {}
+  mine = mine or {}
+  for _, t in ipairs({ old, new }) do
+    for g in pairs(t) do
+      if not seen[g] then seen[g], groups[#groups + 1] = true, g end
+    end
+  end
+  table.sort(groups)
+  for _, g in ipairs(groups) do
+    local o, n, fresh, gone, prices = byPrice(old[g]), byPrice(new[g]), 0, {}, {}
+    for p, nb in pairs(n) do
+      if not o[p] then fresh = fresh + #nb end
+    end
+    for p in pairs(o) do prices[#prices + 1] = p end
+    table.sort(prices)
+    for _, p in ipairs(prices) do -- bands high to low; a listing's band only falls
+      local ob, nb, i, j = o[p], n[p] or {}, 1, 1
+      while i <= #ob and j <= #nb do
+        if ob[i] >= nb[j] then i = i + 1 else fresh = fresh + 1 end
+        j = j + 1
+      end
+      fresh = fresh + #nb - j + 1
+      for k = i, #ob do gone[#gone + 1] = { p = p, b = ob[k] } end -- the least time left vanished
+    end
+    r.new = r.new + fresh
+    for _, x in ipairs(gone) do
+      local own = indexOf(mine, x.p)
+      if own then
+        table.remove(mine, own)
+      elseif fresh == 0 then
+        if gap + 60 < C.BAND_MIN[x.b] then
+          r.early, r.sales[#r.sales + 1] = r.early + 1, { p = x.p, g = g }
+        elseif x.b == 0 and gap <= 1800 then
+          r.late = r.late + 1
+        end
+      end
+    end
+  end
+  return r
+end
+
+-- Scan-detected sales (db.sales): "day:price[:group]" joined by ",", oldest first; 14 days, the 10 newest.
+function C.salesList(str, today)
+  local out = {}
+  for e in (str or ""):gmatch("[^,]+") do
+    local d, p, g = e:match("^(%d+):(%d+):?(.*)$")
+    d = tonumber(d)
+    if d and d > today - 14 then out[#out + 1] = { d = d, p = tonumber(p), g = g ~= "" and g or "0" } end
+  end
+  return out
+end
+
+-- adds = { { p = price, g = group } }, dated today.
+function C.salesPush(str, today, adds)
+  local all, parts = C.salesList(str, today), {}
+  for _, a in ipairs(adds or {}) do all[#all + 1] = { d = today, p = a.p, g = a.g } end
+  for i = math.max(1, #all - 9), #all do
+    local e = all[i]
+    parts[#parts + 1] = ("%.0f:%.0f"):format(e.d, e.p) .. ((e.g and e.g ~= "0") and (":" .. e.g) or "")
+  end
   return table.concat(parts, ",")
+end
+
+-- One house's old db.sold (prices per link key) into its sales map, every price dated today, 10 per item.
+function C.soldToSales(sold, sales, today)
+  local keys = {}
+  for k in pairs(sold or {}) do keys[#keys + 1] = k end
+  table.sort(keys) -- the same 10 survive on every run
+  for _, k in ipairs(keys) do
+    local hk, adds = tostring(C.itemIDFromKey(k) or k), {}
+    for p in sold[k]:gmatch("%d+") do adds[#adds + 1] = { p = tonumber(p), g = k:match("^%d+:(.+)$") or "0" } end
+    local s = C.salesPush(sales[hk], today, adds)
+    sales[hk] = s ~= "" and s or nil
+  end
+  return sales
+end
+
+-- The one-time migration and the daily prune in one synchronous pass (Data.lua runs the same steps in 5 ms slices):
+-- history per base item, trimmed and pruned; sales pruned; db.sold converted and removed; stale snapshots removed;
+-- v = 2 last. A second run changes nothing.
+function C.upkeep(db, today, keepDays)
+  db.h, db.sales = db.h or {}, db.sales or {}
+  for _, house in ipairs({ "F", "G" }) do
+    local h, sales = {}, {}
+    for k, v in pairs(db.h[house] or {}) do h[k] = C.trimHistory(k, v, today, keepDays) end
+    for k, v in pairs(db.sales[house] or {}) do
+      local s = C.salesPush(v, today, {})
+      if s ~= "" then sales[k] = s end
+    end
+    db.h[house], db.sales[house] = h, sales
+  end
+  if db.sold then
+    for _, house in ipairs({ "F", "G" }) do C.soldToSales(db.sold[house], db.sales[house], today) end
+    db.sold = nil
+  end
+  for house, snap in pairs(db.snap or {}) do
+    if not C.snapFresh(snap, today) then db.snap[house] = nil end
+  end
+  db.v, db.pruned = 2, today
+  return db
+end
+
+-- Suffix factors (db.sfx). One item's samples from one scan: tok = { [group] = tokens }, med = the median of all its
+-- listings, nameOf(group) = a suffix name or nil. Groups of one name are pooled; under 2 names give none (one
+-- name's ratio is 1 by construction). Returns { [name] = its median / med }.
+function C.sfxSamples(tok, med, nameOf)
+  local by, names, out = {}, 0, {}
+  for g, list in pairs(tok) do
+    local name = g ~= "0" and nameOf(g)
+    if name then
+      if not by[name] then by[name], names = {}, names + 1 end
+      for _, x in ipairs(list) do table.insert(by[name], math.floor(x / 4)) end
+    end
+  end
+  if names < 2 or not med or med <= 0 then return out end
+  for name, prices in pairs(by) do out[name] = C.median(prices) / med end
+  return out
+end
+
+-- The median of one (type, suffix name)'s samples, clamped 0.25-4, 2 decimals; nil under 10 samples.
+function C.sfxFactor(samples)
+  local n = #samples
+  if n < 10 then return nil end
+  local t = sortedCopy(samples)
+  local m = n % 2 == 1 and t[(n + 1) / 2] or (t[n / 2] + t[n / 2 + 1]) / 2 -- unfloored: C.median floors
+  return math.floor(math.min(4, math.max(0.25, m)) * 100 + 0.5) / 100
 end
 
 -- Deal maths (Ideas.lua's maxBuy)
@@ -225,12 +431,7 @@ end
 
 -- Fair value: what an item usually sells for, from three layers (sales, this item's own prices, similar
 -- items). Every input is passed in, `today` included.
-local function contains(list, v)
-  for _, x in ipairs(list or {}) do
-    if x == v then return true end
-  end
-  return false
-end
+local function contains(list, v) return indexOf(list, v) ~= nil end
 
 -- db.items value: "class:sub:inv:q:req:ilvl:lvl:vendor", an empty field for unknown.
 local ITEM_FIELDS = { "class", "sub", "inv", "q", "req", "ilvl", "lvl", "vendor" }
@@ -271,8 +472,10 @@ function C.usual(hist, today, asks)
 end
 
 -- This item's own prices (all suffixes). Value: median of the daily medians over 7 days, ask-median days skipped.
--- Weight: the newest day's listings (within 3 days) less your open posts and one at the judged price; >= 3, max 10.
-function C.ownLayer(hist, today, asks, price)
+-- Weight: its listings in the last scan (listed: the snapshot's sorted prices) less one per open post's price and
+-- one at the judged price; >= 3, max 10. Without a fresh snapshot (listed nil): the newest day's count (within 3
+-- days) less your open posts and one at a matching minimum.
+function C.ownLayer(hist, today, asks, price, listed)
   local pts, meds, has = C.decode(hist), {}, false
   for _, p in ipairs(pts) do
     if p.d > today - 7 then
@@ -282,14 +485,29 @@ function C.ownLayer(hist, today, asks, price)
   end
   local v, newest, n = C.median(meds), pts[#pts], 0
   if newest and newest.d < today - 2 then newest = nil end
-  if newest then n = math.max(0, newest.n - #(asks or {}) - ((price and newest.min == price) and 1 or 0)) end
-  return { v = v, n = n, w = (v and n >= 3) and math.min(n, 10) or 0, med = newest and newest.med, has = has }
+  local rest
+  if listed then
+    rest = {}
+    for i = 1, #listed do rest[i] = listed[i] end
+    for _, x in ipairs(asks or {}) do
+      local i = indexOf(rest, x)
+      if i then table.remove(rest, i) end
+    end
+    local i = price and indexOf(rest, price)
+    if i then table.remove(rest, i) end
+    n = #rest
+  elseif newest then
+    n = math.max(0, newest.n - #(asks or {}) - ((price and newest.min == price) and 1 or 0))
+  end
+  return { v = v, n = n, w = (v and n >= 3) and math.min(n, 10) or 0, med = newest and newest.med, has = has,
+    list = rest }
 end
 
 local EV = { "Thin", "Some", "Solid" }
 local EV_RANK = { Thin = 1, Some = 2, Solid = 3 }
 
--- L = { own = C.ownLayer(...), sim = { usual prices }, sales = { own sale prices }, scan = { scan sale prices } }.
+-- L = { own = C.ownLayer(...), sim = { usual prices }, sales = { own sale prices }, scan = { scan sale prices },
+-- factor = the suffix factor or nil }. Evidence, T and the snipe test use the unscaled (any-suffix) layers.
 function C.fair(L)
   local own, sim = L.own or { n = 0, w = 0 }, L.sim or {}
   local wo, vo, nm = own.w or 0, own.v or 0, #sim
@@ -309,15 +527,21 @@ function C.fair(L)
   local f = { w = W, ws = ws, wo = wo, wm = wm, ns = ns, no = own.n or 0, nm = nm, simOnly = ws == 0 and wo == 0,
     has = own.has }
   local r = (W >= 15 and not f.simOnly) and 3 or W >= 6 and 2 or W >= 3 and 1 or 0
-  local T = {} -- usual prices only: the judged listing never widens its own spread
+  local T = {} -- usual prices and other listings only: the judged listing never widens its own spread
   if wm > 0 then for i = 1, nm do T[i] = sim[i] end end
-  if wo > 0 then T[#T + 1] = own.med end
-  if #T >= 3 and C.quantile(T, 0.75) > 3 * C.quantile(T, 0.25) then f.vary, r = true, r - 1 end
+  if wo > 0 then
+    if own.list then for _, p in ipairs(own.list) do T[#T + 1] = p end else T[#T + 1] = own.med end
+  end
+  if #T >= 3 then
+    f.p25, f.p75 = C.quantile(T, 0.25), C.quantile(T, 0.75)
+    if f.p75 > 3 * f.p25 then f.vary, r = true, r - 1 end
+  end
+  f.factor = L.factor
   if r <= 0 then
     f.why = (W > 0 and f.vary) and "vary" or "none"
     return f
   end
-  local v = C.floorSilver(math.floor((ws * (C.median(sales) or 0) + wo * vo + wm * vm) / W))
+  local v = C.floorSilver(math.floor((ws * (C.median(sales) or 0) + wo * vo + wm * vm) / W * (L.factor or 1)))
   if v <= 0 then -- under 1 silver: no price (a 0 fair value would divide C.band by zero)
     f.why = "none"
     return f
@@ -528,42 +752,6 @@ function C.fits(q, r)
     if (q.maxLevel or 0) > 0 and r.req > q.maxLevel then return false end
   end
   return true
-end
-
--- Full-scan diff
-function C.fingerprint(key, seller, buyout, count)
-  return key .. "|" .. seller .. "|" .. buyout .. "|" .. count
-end
-
-function C.scanDiff(prev, cur)
-  local byKey, relisted = {}, {}
-  local function slot(key)
-    local s = byKey[key]
-    if not s then
-      s = { new = 0, early = 0, late = 0, earlyPrices = {} }
-      byKey[key] = s
-    end
-    return s
-  end
-  for fp, e in pairs(cur) do
-    if not prev[fp] then
-      slot(e.key).new = slot(e.key).new + 1
-      -- Forever hides sellers in full scans (owner is nil): an unknown seller can't prove a relist
-      if e.seller and e.seller ~= "" then relisted[e.key .. "|" .. e.seller] = true end
-    end
-  end
-  for fp, e in pairs(prev) do
-    if not cur[fp] and not (e.seller and relisted[e.key .. "|" .. e.seller]) then
-      local s = slot(e.key)
-      if e.bucket == 1 then
-        s.late = s.late + 1
-      else
-        s.early = s.early + 1
-        s.earlyPrices[#s.earlyPrices + 1] = e.buyout
-      end
-    end
-  end
-  return byKey
 end
 
 -- Hour rows: one day's two counters per server hour, 24 fields "a:b" (hours 0-23) joined by ",".

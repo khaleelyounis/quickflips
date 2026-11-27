@@ -172,6 +172,8 @@ end
 local function runTickers()
   for _, t in ipairs(W.tickers) do if not t.cancelled then within("ticker", nil, t.fn) end end
 end
+-- frames until no OnUpdate is left: Data.lua's login job after ADDON_LOADED, its usual phase after a scan
+local function settle() for _ = 1, 100000 do if tick() == 0 then return end end error("an OnUpdate never ended") end
 local function said(text)
   for _, p in ipairs(W.printed) do if p:find(text, 1, true) then return p end end
 end
@@ -222,7 +224,7 @@ local API = {
       if r.missing and not (r.loads and W.loaded[r.id]) then
         return "", nil, r.count, -1, nil, 1, nil, 0, 0, r.buyout, 0, nil, nil, nil, nil, 0, r.id, false
       end
-      return r.name or "x", nil, r.count, r.q, nil, 1, nil, 0, 0, r.buyout, 0, nil, nil, nil, nil, 0, r.id, true
+      return r.name or "x", nil, r.count, r.q, nil, r.level or 1, nil, 0, 0, r.buyout, 0, nil, nil, nil, nil, 0, r.id, true
     end,
     GetReplicateItemLink = function(i) return W.rows[i + 1].link end,
     GetReplicateItemTimeLeft = function(i) return W.rows[i + 1].left end,
@@ -400,6 +402,7 @@ end)
 
 T("ADDON_LOADED applies defaults over the saved table", function()
   fire("ADDON_LOADED", "QuickFlips")
+  settle() -- the login job: decode, upkeep, memos
   eq(QF.db, G.QuickFlipsDB, "QF.db is QuickFlipsDB")
   eq(QF.db.opt.keepDays, 14, "defaults filled"); eq(type(QF.db.items), "table"); eq(type(QF.db.sfxId), "table")
   ok(QF.db.h.F["3842"], "saved history kept")
@@ -461,6 +464,7 @@ T("scan from the panel button: one ReplicateItems, time-sliced, retry pass, comm
     if W.ms - before > worst then worst = W.ms - before end
   end
   eq(QF.scanState().running, false, "scan finished")
+  settle()
   ok(worst <= 5, "a frame spent " .. worst .. " ms")
   ok(frames_ >= 5, "only " .. frames_ .. " frames")
   ok(said("Scan done: 27 listings, 3 items, 1 skipped"), "done message: " .. tostring(W.printed[#W.printed]))
@@ -696,8 +700,9 @@ T("market: the third tab; a right-click in Snipe or Ledger shows the item; cards
   eq(mtext("No scan data"), "No scan data for this item yet", "and no history")
   eq(count("C_AuctionHouse.SendSearchQuery"), sent, "a right-click sends nothing")
 
-  local saved = QF.db.h.F["3842"]
-  QF.db.h.F["3842"] = richHistory()
+  local saved, snap = QF.db.h.F["3842"], QF.db.snap
+  QF.db.h.F["3842"], QF.db.snap = richHistory(), {} -- history only (phase 1's layer 2 rule): the numbers below
+  QF.fairChanged()
   local day = {} -- a scan pair at 12-14 h: armor busy at three hours, weapons far busier
   day.m = hourAdd(hourAdd(hourAdd(nil, 12, 30, 1), 13, 30, 1), 14, 30, 1)
   day[4] = hourAdd(hourAdd(hourAdd(nil, 12, 1, 3), 13, 6, 0), 14, 2, 1)
@@ -765,6 +770,8 @@ T("market: the third tab; a right-click in Snipe or Ledger shows the item; cards
   QF.showMarket({ key = "12998", name = "Some Weapon" })
   ok(mtext("Best hours"):find("all items", 1, true), "the weapon falls back to all classes")
   QF.db.h.F["3842"], QF.db.h.F["12998"], QF.db.h.F["p:1234"], day[17] = saved, nil, nil, nil
+  QF.db.snap = snap
+  QF.fairChanged()
 end)
 
 T("market: typed names, the scan lists and their rows; Ctrl-click is one item search with the AH open", function()
@@ -914,8 +921,9 @@ T("tooltip lines: trend, Your flips, Last buy / sell, Open lots, TRAP; the ledge
   local L, replays = ns.Ledger, 0
   local replay = L.replay
   L.replay = function(...) replays = replays + 1; return replay(...) end
-  local saved = QF.db.h.F["3842"]
-  QF.db.h.F["3842"] = richHistory()
+  local saved, snap = QF.db.h.F["3842"], QF.db.snap
+  QF.db.h.F["3842"], QF.db.snap = richHistory(), {} -- history only (phase 1's layer 2 rule)
+  QF.fairChanged()
   local net = QF.ledger().flips[1].net
   replays = 0
   local s = tooltip(GIL)
@@ -952,7 +960,8 @@ T("tooltip lines: trend, Your flips, Last buy / sell, Open lots, TRAP; the ledge
   ok(s:find("TRAP: sell-through 13% over 6 observations", 1, true), "TRAP line: " .. s)
   QF.showMarket(QF.ui.ledgerItem("Green Iron Leggings"))
   ok(find(function(f) return f.__text == "|cffff4a3aTRAP|r  " end), "TRAP in the Market header")
-  QF.db.h.F["3842"], L.replay = saved, replay
+  QF.db.h.F["3842"], L.replay, QF.db.snap = saved, replay, snap
+  QF.fairChanged()
 end)
 
 T("tooltip and Market: a losing item is a TRAP by median ROI; Your flips red; Open lots counts and ages the oldest", function()
@@ -1016,7 +1025,7 @@ T("events, timers, tickers and OnUpdate never send a query (rule 2)", function()
     runTickers()
   end
   eq(QF.scanState().running, false, "scan finished")
-  advance(1800); runTickers(); tick()
+  advance(1800); runTickers(); settle()
   eq(count("C_AuctionHouse.SendBrowseQuery") + count("C_AuctionHouse.SendSearchQuery"), queries, "no browse or item query")
   eq(count("C_AuctionHouse.ReplicateItems"), reps + 1, "no other scan")
   eq(#violations, 0, table.concat(violations, "; "))
@@ -1122,8 +1131,8 @@ local MAIL_LEGS = { name = "Mail legs", text = "", classes = { 4, { class = 4, s
 local saved -- the integration state the replay swaps out
 local function replayWorld(mode, isCold)
   local db = QF.db
-  saved = saved or { time = W.time, h = db.h.F, sold = db.sold.F, items = db.items, sfxId = db.sfxId, lvlCheck = db.lvlCheck,
-    log = db.log, searches = db.searches }
+  saved = saved or { time = W.time, h = db.h.F, sales = db.sales.F, snap = db.snap, items = db.items, sfxId = db.sfxId,
+    lvlCheck = db.lvlCheck, log = db.log, searches = db.searches }
   W.time = FX.today * 86400 + 43200 -- noon on the fixture's day
   local items, h = {}, {}
   W.loadedInfo = {}
@@ -1142,7 +1151,7 @@ local function replayWorld(mode, isCold)
     return { itemName = it.name .. (SFX_NAME[k.itemSuffix] and (" " .. SFX_NAME[k.itemSuffix]) or ""), quality = 2,
       isCommodity = false, isEquipment = true }
   end
-  db.h.F, db.sold.F, db.items, db.log, db.searches = h, {}, items, {}, { PLATE, MAIL_LEGS }
+  db.h.F, db.sales.F, db.snap, db.items, db.log, db.searches = h, {}, {}, items, {}, { PLATE, MAIL_LEGS } -- h only: phase 1's layer 2 rule
   db.sfxId = {}
   for id, name in pairs(SFX_NAME) do db.sfxId[id] = name end -- learned in game across sessions
   db.lvlCheck = mode == "req" and { n = 100, req = 100, ilvl = 0 } or { n = 100, req = 0, ilvl = 100 }
@@ -1151,7 +1160,7 @@ local function replayWorld(mode, isCold)
 end
 local function restoreWorld()
   local db = QF.db
-  W.time, db.h.F, db.sold.F, db.items, db.sfxId = saved.time, saved.h, saved.sold, saved.items, saved.sfxId
+  W.time, db.h.F, db.sales.F, db.snap, db.items, db.sfxId = saved.time, saved.h, saved.sales, saved.snap, saved.items, saved.sfxId
   db.lvlCheck, db.log, db.searches = saved.lvlCheck, saved.log, saved.searches
   for _, it in ipairs(FX.items) do CLASS[it.id], SUB[it.id], INV[it.id], W.items[it.id] = nil, nil, nil, nil end
   W.keyInfoFn, W.rowCost, W.full, saved = nil, nil, nil, nil
@@ -1633,8 +1642,8 @@ end
 local scanSaved
 local function scanWorld(isCold)
   local db = QF.db
-  scanSaved = { time = W.time, h = db.h.F, sold = db.sold.F, items = db.items, sfxId = db.sfxId, lvlCheck = db.lvlCheck,
-    log = db.log, searches = db.searches, class = {}, sub = {}, inv = {}, wi = {} }
+  scanSaved = { time = W.time, h = db.h.F, sales = db.sales.F, snap = db.snap, items = db.items, sfxId = db.sfxId,
+    lvlCheck = db.lvlCheck, log = db.log, searches = db.searches, class = {}, sub = {}, inv = {}, wi = {} }
   local items = {}
   for id, s in pairs(SX.items) do
     local f = Core.itemDecode(s)
@@ -1657,7 +1666,7 @@ local function scanWorld(isCold)
       isCommodity = false, isEquipment = true }
   end
   W.time = SX.t
-  db.h.F, db.sold.F, db.items, db.log, db.searches, db.sfxId = SX.h, {}, items, {}, { SX.search, MAIL_LEGS }, SX.sfxId
+  db.h.F, db.sales.F, db.snap, db.items, db.log, db.searches, db.sfxId = SX.h, {}, {}, items, {}, { SX.search, MAIL_LEGS }, SX.sfxId
   db.lvlCheck = SX.lvlCheck
   QF.loadItems()
   QF.snipe.i, QF.snipe.prev.Plate, W.rowCost = 0, nil, 1
@@ -1665,7 +1674,7 @@ local function scanWorld(isCold)
 end
 local function scanRestore()
   local db, s = QF.db, scanSaved
-  W.time, db.h.F, db.sold.F, db.items, db.sfxId, db.lvlCheck = s.time, s.h, s.sold, s.items, s.sfxId, s.lvlCheck
+  W.time, db.h.F, db.sales.F, db.snap, db.items, db.sfxId, db.lvlCheck = s.time, s.h, s.sales, s.snap, s.items, s.sfxId, s.lvlCheck
   db.log, db.searches = s.log, s.searches
   for id in pairs(SX.items) do CLASS[id], SUB[id], INV[id], W.items[id] = s.class[id], s.sub[id], s.inv[id], s.wi[id] end
   W.keyInfoFn, W.rowCost, W.full, scanSaved = nil, nil, nil, nil
@@ -1725,6 +1734,165 @@ T("Plate replay from the real scan, P = 500, warm and cold cache: >= 90% of the 
   end
 end)
 
+-- Phase 2a: the same replays after a full scan (ledger 163). Replicate rows from a fixture's records: for each plate
+-- item's base record on the fixture day with n listings, n rows whose median and minimum equal the record (n = 1: one at
+-- the median; n = 2: the minimum and 2 x median - minimum; n >= 3: one at the minimum, n - 1 at the median); each row's
+-- link carries the bonus of the item's suffix records that day in turn, cheapest record first, or none without one;
+-- named "Plate <id>" plus the suffix name; time left 4; quality and level from items.
+local svSize = dofile(root .. "/tests/tools/sv_size.lua")
+local function partLink(id, name, part) -- a link whose key is "<id>:<part>" (part nil: the plain itemID)
+  local f = { id, "", "", "", "", "", "", "", "", "", "", "", "0" }
+  f[7] = part and part:match("s(%d+)") or ""
+  local b = part and part:match("b([%d.]+)")
+  if b then
+    for x in b:gmatch("%d+") do f[#f + 1] = x end
+    f[13] = tostring(#f - 13)
+  end
+  return "|cnIQ2:|Hitem:" .. table.concat(f, ":") .. "::::|h[" .. name .. "]|h|r"
+end
+local function recordRows(h, today, items, nameOf)
+  local recs, rows = {}, {}
+  for hk, v in pairs(h) do
+    local id, part = hk:match("^(%d+):(.+)$")
+    local pts = Core.decode(v)
+    if id and pts[#pts] and pts[#pts].d == today then
+      recs[id] = recs[id] or {}
+      table.insert(recs[id], { part = part, min = pts[#pts].min })
+    end
+  end
+  for id, x in pairs(items) do
+    local pts = Core.decode(h[tostring(id)])
+    local p = pts[#pts]
+    if p and p.d == today then
+      local r = recs[tostring(id)] or {}
+      table.sort(r, function(a, b) if a.min ~= b.min then return a.min < b.min end return a.part < b.part end)
+      for j = 1, p.n do
+        local price = (p.n == 1 and p.med) or (j == 1 and p.min) or (p.n == 2 and 2 * p.med - p.min) or p.med
+        local rec = r[(j - 1) % math.max(1, #r) + 1]
+        local name = "Plate " .. id .. (rec and nameOf(rec.part) and (" " .. nameOf(rec.part)) or "")
+        rows[#rows + 1] = { id = id, q = x.q, count = 1, buyout = price, left = 4, level = x.lvl, name = name,
+          link = partLink(id, name, rec and rec.part) }
+      end
+    end
+  end
+  table.sort(rows, function(a, b) if a.id ~= b.id then return a.id < b.id end return a.buyout < b.buyout end)
+  return rows
+end
+
+local dataFrame -- Data.lua's event frame: a simulated login on the same saved table
+local function relogin()
+  dataFrame = dataFrame or find(function(f) return f.__events.ITEM_SEARCH_RESULTS_ADDED and f.__events.OWNED_AUCTIONS_UPDATED end)
+  within("event", dataFrame, dataFrame.__scripts.OnEvent, dataFrame, "ADDON_LOADED", "QuickFlips")
+  settle()
+end
+local function fullScan(rows) -- one Scan click's worth: /qf scan, the data, the slices, the job after it
+  QF.db.lastScan, W.lastRep, W.rows = 0, nil, rows
+  fire("AUCTION_HOUSE_SHOW")
+  slash("scan")
+  fire("REPLICATE_ITEM_LIST_UPDATE")
+  local worst = 0
+  for _ = 1, 100000 do
+    if not QF.scanState().running then break end
+    local before = W.ms
+    if tick() == 0 then advance(3) end
+    worst = math.max(worst, W.ms - before)
+  end
+  eq(QF.scanState().running, false, "the scan finished")
+  settle()
+  return worst
+end
+
+T("2a real-scan Plate replay after one scan, fresh and upgraded, warm and cold: >= 95% of suffix-matching rows priced", function()
+  for _, variant in ipairs({ "fresh", "upgrade" }) do
+    for _, mode in ipairs({ "warm", "cold" }) do
+      local label = variant .. " " .. mode
+      scanWorld(mode == "cold")
+      local db = QF.db
+      local sfxBonus, h = db.sfxBonus, {}
+      for k, v in pairs(SX.h) do h[k] = v end
+      db.h.F, db.sfxBonus, db.sales.F, db.sfx.F, db.snap = variant == "upgrade" and h or {}, SX.sfxBonus, {}, {}, {}
+      db.v, db.pruned = variant == "upgrade" and 1 or 2, nil
+      relogin() -- the login job: the migration for the upgrade
+      eq(db.v, 2, label .. ": migrated")
+      for k in pairs(db.h.F) do ok(not Core.isVariantKey(k), label .. ": variant key " .. k) end
+      local items = {}
+      for id, s in pairs(SX.items) do items[id] = Core.itemDecode(s) end
+      local scanRows_ = recordRows(SX.h, SX.today, items, function(part) return SX_BONUS[part] end)
+      local worst = fullScan(scanRows_)
+      ok(worst <= 5, label .. ": a scan frame spent " .. worst .. " ms")
+      local snap, g, i = db.snap.F, 0, 0
+      for _, v in pairs(snap.i) do i = i + 1; for _ in v:gmatch("[^;]+") do g = g + 1 end end
+      eq(snap.n, #scanRows_, label .. ": every row once")
+      if variant == "fresh" and mode == "warm" then
+        print(("snapshot of the real-scan fixture's scan: %d listings, %d groups, %d items, %d B"):format(snap.n, g, i,
+          svSize({ snap = { F = snap } }) - svSize({})))
+      end
+      local rows, truth = scanRowsOf(SX.search)
+      local want, res = {}, nil
+      for _, sfx in ipairs(SX.search.suffixes) do want[sfx] = true end
+      replay(500, "2a " .. label, function()
+        local m, p = 0, 0
+        for _, x in ipairs(rows) do
+          if want[truth[Core.itemKeyString(x.itemKey)]] then
+            local d = QF.snipe.byKey[Core.itemKeyString(x.itemKey)]
+            m = m + 1
+            if d.f and d.f.v then p = p + 1 end
+          end
+        end
+        local fac, applied, hover = db.sfx.F["4.4"] or {}, 0, nil -- each row's suffix factor, by its name (Snipe: d.sfx)
+        eq(fac["of the Champion"], "1.00:60", label .. ": a suffix's median over its items' medians (each row's own listings)")
+        for name, v in pairs(fac) do eq(v:match("^[^:]+"), "1.00", label .. ": " .. name .. "'s factor value") end
+        for _, d in ipairs(QF.snipe.rows) do
+          local f = d.sfx and fac[d.sfx] and tonumber(fac[d.sfx]:match("^[^:]+"))
+          if d.f then eq(d.f.factor, f, label .. ": " .. d.name .. "'s suffix factor") end
+          if f then applied = applied + 1 end
+          if f and d.f.v then hover = hover or d end
+        end
+        if hover then -- the row tooltip has no link (SetItemKey): the row's own suffix names the factor
+          local keep = fac[hover.sfx] -- these rows give every suffix 1.00; a factor that shows a line for the hover
+          fac[hover.sfx] = "1.50:10"
+          QF.fairChanged()
+          local tip = rowTooltip(lineOf(hover))
+          ok((tip["Suffix"] or ""):find(hover.sfx .. " usually lists at 150%", 1, true), label .. ": the row's suffix factor")
+          fac[hover.sfx] = keep
+          QF.fairChanged()
+          snipeTable().offset = 0
+        end
+        res = { m = m, p = p, n = QF.snipe.n, applied = applied, hover = hover }
+      end, rows)
+      ok(res.applied > 0, label .. ": suffix factors applied to Snipe rows")
+      ok(res.hover, label .. ": a suffix row hovered")
+      print(("2a real scan replay (%s) after one scan: matched %d, priced %d (%.1f%%), deals %d, thin %d, %d rows with a suffix factor")
+        :format(label, res.m, res.p, res.p * 100 / res.m, res.n.deals, res.n.thin, res.applied))
+      ok(res.m > 0 and res.p >= 0.95 * res.m, label .. ": at least 95% of the suffix-matching rows priced")
+      eq(#violations, 0, table.concat(violations, "; "))
+      db.sfxBonus, db.sfx.F = sfxBonus, {}
+      scanRestore()
+    end
+  end
+end)
+
+T("2a hand fixture after a scan (every listing in group 0): Lofty still 69900, 4 similar items, 3 listings, Some, star", function()
+  replayWorld("req", false)
+  local items = {}
+  for _, it in ipairs(FX.items) do items[it.id] = { q = 2, lvl = it.req } end
+  local h = {}
+  for _, it in ipairs(FX.items) do h[tostring(it.id)] = it.h end
+  W.time = FX.today * 86400 + 43200
+  fullScan(recordRows(h, FX.today, items, function() end))
+  W.time = FX.today * 86400 + 43200
+  eq(next(QF.db.sfx.F), nil, "no suffix factor: no suffix listings")
+  replay(500, "hand fixture after a scan", function()
+    assertLofty("after a scan", true)
+    for _, d in ipairs(QF.snipe.rows) do
+      if d.v.star then print(("  after a scan: %s %s at %dc, fair %dc (%s, weight %d)"):format(d.v.star == "full" and "full star"
+        or "hollow star", d.name, d.row.min, d.f.v, d.f.ev, d.f.w)) end
+    end
+  end)
+  eq(#violations, 0, table.concat(violations, "; "))
+  restoreWorld()
+end)
+
 T("ideas: QF.ideas builds Ideas.build's input from data already kept; reads only; the slot read once per name", function()
   local I, S = ns.Ideas, QF.sell
   local build, got = I.build, nil
@@ -1732,9 +1900,13 @@ T("ideas: QF.ideas builds Ideas.build's input from data already kept; reads only
   G._G, G.INVTYPE_LEGS = G, "Legs"
   local LB, d = link(6100, "Losing Blade"), QF.today()
   local function pts(min) return Core.encode({ pt(d - 2, min), pt(d - 1, min), pt(d, min) }) end
-  local hG, flooded, owned = QF.db.h.G["3842"], QF.db.flooded, S.owned
+  local hG, flooded, owned, salesF = QF.db.h.G["3842"], QF.db.flooded, S.owned, QF.db.sales.F["3842"]
   QF.db.h.G["3842"] = pts(60000)
-  QF.db.flooded = { t = W.time, house = "F", list = { { key = "6100", name = "Losing Blade", quality = 2, n = 20, ratio = 2.5 } } }
+  local sales6200 = QF.db.sales.F["6200"]
+  QF.db.sales.F["3842"] = Core.salesPush(nil, d, { { p = 52000, g = "0" }, { p = 51000, g = "b1" } })
+  QF.db.sales.F["6200"] = Core.salesPush(nil, d, { { p = 61000, g = "b12755" } })
+  QF.db.flooded = { t = W.time, house = "F", list = { { key = "6100", name = "Losing Blade", quality = 2, n = 20, ratio = 2.5 },
+    { key = "6200:b12755", name = "Suffix Blade of the Knight", quality = 2, n = 20, ratio = 2.5 } } }
   local ik = { itemID = 6100, itemLevel = 20, itemSuffix = 0, battlePetSpeciesID = 0 }
   S.owned = { { auctionID = 9, itemLink = LB, itemKey = ik, buyoutAmount = 30000, quantity = 1, status = 0 } }
   S.lows[Core.itemKeyString(ik)] = { low = 25000, n = 3, t = W.time }
@@ -1751,6 +1923,8 @@ T("ideas: QF.ideas builds Ideas.build's input from data already kept; reads only
   local gil = got.info["Green Iron Leggings"]
   eq(gil.market.F, (QF.market("3842", 3842)), "this house's value"); eq(gil.market.G, 60000, "the goblin AH's from its history")
   eq(gil.src.G, "Thin", "3 listings there"); eq(gil.vendor, 500); eq(gil.base, "Green Iron Leggings"); eq(gil.slot, "Legs", "INVTYPE_LEGS's text")
+  eq(table.concat(gil.sold, ","), "52000,51000", "this house's scan sales of the item (db.sales)")
+  eq(table.concat(got.info["Suffix Blade of the Knight"].sold, ","), "61000", "a suffix item's sales: read under its base item")
   local st = Core.stats(select(4, QF.market("3842", 3842)), d)
   eq(gil.st.listings, st.listings, "Core.stats of this house"); eq(gil.st.str, st.str); ok(gil.st.listings ~= 3, "not the goblin AH's")
   local lb = got.info["Losing Blade"]
@@ -1770,6 +1944,7 @@ T("ideas: QF.ideas builds Ideas.build's input from data already kept; reads only
   eq(got.info["Green Iron Leggings"].slot, "Legs", "slots are cached per name: read once")
   EQUIP[3842] = "INVTYPE_LEGS"
   I.build, QF.db.h.G["3842"], QF.db.flooded, S.owned, QF.db.dismissed = build, hG, flooded, owned, {}
+  QF.db.sales.F["3842"], QF.db.sales.F["6200"] = salesF, sales6200
   S.lows[Core.itemKeyString(ik)] = nil
   eq(#violations, 0, table.concat(violations, "; "))
 end)

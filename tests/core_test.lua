@@ -81,9 +81,9 @@ T("decode / encode round trip", function()
   eq(C.encode(pts), x)
   eq(C.encode(C.decode("5:1:2:3:4:5:6:7")), "5:1:2:3:4:5:6:7")
   -- copper at or above 2^31 must survive (%d saturates there on Windows)
-  local big = "20000:3000000000:3000000000:1:1:0:0:0"
+  local big = "20000:3000000000:3000000000:1:1"
   eq(C.encode(C.decode(big)), big)
-  eq(C.commitDay("", { min = 2500000000, med = 2500000000, n = 1, s = 1 }, 20000, 30), "20000:2500000000:2500000000:1:1:0:0:0")
+  eq(C.commitDay("", { min = 2500000000, med = 2500000000, n = 1, s = 1 }, 20000, 30), "20000:2500000000:2500000000:1:1")
 end)
 
 T("commitDay same day merges", function()
@@ -98,12 +98,12 @@ T("commitDay same day merges", function()
   eq(s, "10:90:111:7:4:3:1:6")
   -- nil/0 old min takes the new one
   local z = C.commitDay("10:0:0:1:1:0:0:0", { min = 70, med = 70, n = 1, s = 1 }, 10, 30)
-  eq(z, "10:70:70:1:1:0:0:0")
+  eq(z, "10:70:70:1:1")
 end)
 
 T("commitDay appends a new day", function()
   local s = C.commitDay("10:100:120:5:3:2:1:4", { min = 80, med = 85, n = 2, s = 1, early = 1, late = 0, new = 0 }, 11, 30)
-  eq(s, "10:100:120:5:3:2:1:4;11:80:85:2:1:1:0:0")
+  eq(s, "10:100:120:5:3:2:1:4;11:80:85:2:1:1")
 end)
 
 T("commitDay trims old days", function()
@@ -115,22 +115,6 @@ T("commitDay trims old days", function()
   eq(pts[3].d, 10)
   -- keepDays = 1 keeps only today
   eq(#C.decode(C.commitDay("1:1:1:1:1:0:0:0", { min = 2, med = 2, n = 1, s = 1 }, 5, 1)), 1)
-end)
-
-T("prune deletes empty keys", function()
-  local h = {
-    old = "1:1:1:1:1:0:0:0;2:1:1:1:1:0:0:0",
-    mixed = "1:1:1:1:1:0:0:0;9:5:5:1:1:0:0:0",
-    fresh = "10:7:7:1:1:0:0:0",
-    empty = "",
-  }
-  local n = C.prune(h, 10, 3)
-  eq(n, 2)
-  eq(h.old, nil)
-  eq(h.empty, nil)
-  eq(h.mixed, "9:5:5:1:1:0:0:0")
-  eq(h.fresh, "10:7:7:1:1:0:0:0")
-  eq(C.prune({}, 10, 3), 0)
 end)
 
 T("median", function()
@@ -208,23 +192,6 @@ T("daysToSell", function()
   eq(C.daysToSell(4, 0), nil)
 end)
 
-T("pushSold / soldList", function()
-  eq(C.pushSold(nil, 100), "100")
-  eq(C.pushSold("", 100), "100")
-  eq(C.pushSold("100,200", 300), "100,200,300")
-  eq(C.pushSold("1,2,3", 4, 3), "2,3,4")
-  local s
-  for i = 1, 15 do s = C.pushSold(s, i * 100) end
-  local l = C.soldList(s)
-  eq(#l, 10)
-  eq(l[1], 600)
-  eq(l[10], 1500)
-  eq(#C.soldList(nil), 0)
-  eq(#C.soldList(""), 0)
-  eq(C.soldList("5,10")[2], 10)
-  eq(C.pushSold("", 3000000000), "3000000000", "2^31+ copper")
-end)
-
 T("maxBuy", function()
   local o = { market = 100000, cut = 0.05, deposit = 200, str = 0.5, copperOK = true }
   eq(C.maxBuy(0.25, o), math.floor(94600 / 1.25))
@@ -289,64 +256,6 @@ T("browseDiff new / cheaper / more / unchanged", function()
   eq(#f6, 1); eq(f6[1].why, "cheaper")
 end)
 
-T("fingerprint", function()
-  eq(C.fingerprint("10259:b1", "Bob-Realm", 5000, 2), "10259:b1|Bob-Realm|5000|2")
-end)
-
-local function entry(key, seller, buyout, bucket)
-  return { key = key, seller = seller, buyout = buyout, bucket = bucket }
-end
-
-local function scan(list)
-  local m = {}
-  for _, x in ipairs(list) do m[C.fingerprint(x[1].key, x[1].seller, x[1].buyout, x[2])] = x[1] end
-  return m
-end
-
-T("scanDiff new", function()
-  local cur = scan({ { entry("A", "s1", 100, 3), 1 }, { entry("A", "s2", 110, 2), 1 }, { entry("B", "s1", 50, 4), 1 } })
-  local r = C.scanDiff({}, cur)
-  eq(r.A.new, 2); eq(r.A.early, 0); eq(r.A.late, 0); eq(#r.A.earlyPrices, 0)
-  eq(r.B.new, 1)
-  eq(next(C.scanDiff(cur, cur)), nil, "identical scans give nothing")
-end)
-
-T("scanDiff early / late", function()
-  local prev = scan({
-    { entry("A", "s1", 100, 3), 1 }, -- vanishes with time left: early
-    { entry("A", "s2", 120, 1), 1 }, -- vanishes near expiry: late
-    { entry("A", "s3", 130, 4), 1 }, -- stays
-    { entry("B", "s1", 500, 2), 1 }, -- early
-  })
-  local cur = scan({ { entry("A", "s3", 130, 4), 1 } })
-  local r = C.scanDiff(prev, cur)
-  eq(r.A.early, 1); eq(r.A.late, 1); eq(r.A.new, 0)
-  eq(r.A.earlyPrices[1], 100)
-  eq(#r.A.earlyPrices, 1)
-  eq(r.B.early, 1); eq(r.B.earlyPrices[1], 500)
-  eq(r.B.late, 0)
-end)
-
-T("scanDiff relist not counted as early/late", function()
-  local prev = scan({ { entry("A", "s1", 100, 3), 1 }, { entry("A", "s2", 100, 1), 1 } })
-  -- s1 relists at a lower price (same key + seller), s2 relist too even though it was bucket 1
-  local cur = scan({ { entry("A", "s1", 90, 4), 1 }, { entry("A", "s2", 95, 4), 1 } })
-  local r = C.scanDiff(prev, cur)
-  eq(r.A.early, 0)
-  eq(r.A.late, 0)
-  eq(#r.A.earlyPrices, 0)
-  eq(r.A.new, 2, "relisted fingerprints still count as new")
-  -- a different seller's new listing does not excuse the vanished one
-  local prev2 = scan({ { entry("A", "s1", 100, 3), 1 } })
-  local cur2 = scan({ { entry("A", "s9", 90, 4), 1 } })
-  local r2 = C.scanDiff(prev2, cur2)
-  eq(r2.A.early, 1); eq(r2.A.new, 1)
-  -- a different key from the same seller does not excuse it either
-  local cur3 = scan({ { entry("B", "s1", 90, 4), 1 } })
-  local r3 = C.scanDiff(prev2, cur3)
-  eq(r3.A.early, 1); eq(r3.B.new, 1)
-end)
-
 T("boundaries from verification", function()
   local C = ns.Core
   local function pts(days)
@@ -368,18 +277,6 @@ T("keyFromLink on real Forever links (probe 2026-11-24)", function()
   eq(C.keyFromLink("|cnIQ2:|Hitem:10129::::::::1:1491:::1:12755::::::|h[Revenant Gauntlets of the Knight]|h|r"), "10129:b12755")
   -- a different suffix bonus is a different key
   eq(C.keyFromLink("|cnIQ2:|Hitem:10128::::::::1:1491:::1:12754::::::|h[Revenant Chestplate of the Defender]|h|r"), "10128:b12754")
-end)
-
-T("scanDiff with unknown sellers (Forever hides owners)", function()
-  local C = ns.Core
-  local function e(key, buyout, bucket) return { key = key, seller = "", buyout = buyout, bucket = bucket } end
-  local prev = { a1 = e("A", 100, 3), a2 = e("A", 120, 1) }
-  local cur = { a3 = e("A", 90, 4) }
-  local r = C.scanDiff(prev, cur)
-  eq(r.A.new, 1); eq(r.A.early, 1, "unknown seller never counts as relist"); eq(r.A.late, 1)
-  eq(r.A.earlyPrices[1], 100)
-  local r2 = C.scanDiff({ x = { key = "B", buyout = 5, bucket = 2 } }, {}) -- seller nil must not error
-  eq(r2.B.early, 1)
 end)
 
 -- Phase 4: hour activity, flood rule, top lists, TRAP, labels -------------------------------------
@@ -883,4 +780,249 @@ T("plate fixture: shape, and the pure rules reproduce the hand-computed Plate to
     eq(table.concat(stars, ","), "9212,9288,12200,12500,20000,21500,26969,28500,29900", mode .. " stars")
     eq(lofty.f.v, 69900); eq(lofty.f.wm, 4); eq(lofty.f.wo, 3); eq(lofty.v.profit, 36902); eq(lofty.v.pct, 39)
   end
+end)
+
+-- v2 phase 2a: data and model ----------------------------------------------------------------------
+local function tk(p, b) return p * 4 + b end -- a snapshot token's number
+
+local function dump(x) -- a table as a string with sorted keys, to compare whole tables
+  if type(x) ~= "table" then return tostring(x) end
+  local keys, out = {}, {}
+  for k in pairs(x) do keys[#keys + 1] = k end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  for _, k in ipairs(keys) do out[#out + 1] = tostring(k) .. "=" .. dump(x[k]) end
+  return "{" .. table.concat(out, ",") .. "}"
+end
+
+T("2a codec: 4-8 fields read (missing = 0), 3 or 9 rejected; trailing zeros dropped, never under 4 fields", function()
+  local p = C.decode("5:1:2:3")[1]
+  eq(p.d, 5); eq(p.min, 1); eq(p.med, 2); eq(p.n, 3); eq(p.s, 0); eq(p.early, 0); eq(p.late, 0); eq(p.new, 0)
+  eq(C.decode("5:1:2:3:4")[1].s, 4); eq(C.decode("5:1:2:3:4")[1].early, 0)
+  local p7 = C.decode("5:1:2:3:4:5:6")[1]
+  eq(p7.early, 5); eq(p7.late, 6); eq(p7.new, 0)
+  eq(C.decode("5:1:2:3:4:5:6:7")[1].new, 7)
+  eq(#C.decode("5:1:2"), 0, "3 fields"); eq(#C.decode("5:1:2:3:4:5:6:7:8"), 0, "9 fields")
+  eq(#C.decode("5:1::3"), 0, "an empty field"); eq(#C.decode("5:1:x:3"), 0, "a non-number")
+  eq(#C.decode("5:1:2;6:1:2:3"), 1, "a bad point is skipped, the rest kept")
+  eq(C.encode({ pt(5, 0, 0, 0, 0) }), "5:0:0:0", "never under 4 fields")
+  eq(C.encode({ pt(5, 1, 2, 3, 0, 1) }), "5:1:2:3:0:1", "an inner 0 stays")
+  eq(C.encode({ pt(5, 1, 2, 3, 0, 0, 0, 9) }), "5:1:2:3:0:0:0:9")
+  eq(C.encode({ { d = 5, min = 1, med = 2, n = 3 } }), "5:1:2:3", "missing fields are 0")
+  local old = "20782:24500:62100:3:0:0:0:0;20783:62100:93972:2:0:1:0:0"
+  local trimmed = C.encode(C.decode(old))
+  eq(trimmed, "20782:24500:62100:3;20783:62100:93972:2:0:1", "an old 8-field string re-encodes trimmed")
+  eq(dump(C.decode(trimmed)), dump(C.decode(old)), "to the same points")
+end)
+
+T("2a codec: commitDay on trimmed strings (same-day merge, a new day, the keepDays cut)", function()
+  local s = C.commitDay("10:100:120:5", { min = 90, med = 110, n = 6, s = 0 }, 10, 3)
+  eq(s, "10:90:110:6", "same day merged, still trimmed")
+  s = C.commitDay(s, { min = 80, med = 85, n = 2, s = 0, early = 1 }, 11, 3)
+  eq(s, "10:90:110:6;11:80:85:2:0:1", "a new day")
+  eq(C.commitDay(s, { min = 70, med = 70, n = 1, s = 0 }, 13, 3), "11:80:85:2:0:1;13:70:70:1", "day 10 is past 3 days on 13")
+end)
+
+T("2a trimHistory: variant keys gone, pet keys kept, trimmed, pruned to keepDays, idempotent", function()
+  local v = "20782:24500:62100:3:0:0:0:0;20783:62100:93972:2:0:0:0:0"
+  eq(C.trimHistory("14928:b12753", "20783:64500:107945:1:0:0:0:0", 20784, 14), nil, "a variant key")
+  eq(C.trimHistory("15420:s1017", v, 20784, 14), nil)
+  eq(C.trimHistory("14928", v, 20784, 14), "20782:24500:62100:3;20783:62100:93972:2", "the Lofty base key")
+  eq(C.trimHistory("p:1234", "20783:500:600:2:0:0:0:0", 20784, 14), "20783:500:600:2", "a pet key is a base key")
+  eq(C.trimHistory("14928", v, 20795, 14), "20782:24500:62100:3;20783:62100:93972:2", "today - 13 kept")
+  eq(C.trimHistory("14928", v, 20796, 14), "20783:62100:93972:2", "today - 14 dropped")
+  eq(C.trimHistory("14928", v, 20797, 14), nil, "no point left")
+  eq(C.trimHistory("1", "", 20784, 14), nil)
+  local once = C.trimHistory("14928", v, 20784, 14)
+  eq(C.trimHistory("14928", once, 20784, 14), once, "idempotent")
+  eq(C.isVariantKey("14928:b12753"), true); eq(C.isVariantKey("14928"), false); eq(C.isVariantKey("p:1234"), false)
+end)
+
+T("2a bandOf: replicate time-left 1-4 to bands 0-3, anything else 0; BAND_MIN", function()
+  eq(C.bandOf(1), 0); eq(C.bandOf(2), 1); eq(C.bandOf(3), 2); eq(C.bandOf(4), 3)
+  eq(C.bandOf(0), 0); eq(C.bandOf(5), 0); eq(C.bandOf(nil), 0)
+  eq(C.BAND_MIN[0], 0); eq(C.BAND_MIN[1], 1800); eq(C.BAND_MIN[2], 7200); eq(C.BAND_MIN[3], 43200)
+end)
+
+T("2a snapshot codec: base 36 round trips, token lengths, group 0 first, tokens sorted", function()
+  eq(C.b36(0), "0"); eq(C.b36(35), "z"); eq(C.b36(36), "10")
+  for _, p in ipairs({ 1, 11663, 11664, 419903, 419904, 15116543, 15116544, 2 ^ 40 }) do
+    for b = 0, 3 do
+      local x = C.snapDecode("0=" .. C.b36(tk(p, b)))["0"][1]
+      eq(x, tk(p, b), p .. " band " .. b); eq(math.floor(x / 4), p); eq(x % 4, b)
+    end
+  end
+  eq(#C.b36(tk(11663, 3)), 3); eq(#C.b36(tk(11664, 0)), 4); eq(#C.b36(tk(419903, 3)), 4); eq(#C.b36(tk(419904, 0)), 5)
+  eq(#C.b36(tk(15116543, 3)), 5)
+  local s = C.snapEncode({ b12753 = { tk(107945, 3) }, ["0"] = { tk(4000, 1), tk(3798, 2), tk(4000, 1) },
+    b12728 = { tk(80000, 3) }, s5 = {} })
+  eq(s, "0=bq2,cch,cch;b12728=6uwz;b12753=995z", "group 0 first, then string order; tokens ascending; no empty group")
+  local d = C.snapDecode(s)
+  eq(#d["0"], 3); eq(d["0"][1], tk(3798, 2)); eq(d["0"][3], tk(4000, 1)); eq(d.s5, nil)
+  eq(C.snapEncode(d), s, "decode then encode: the same string")
+  local lofty = C.snapDecode("b12728=6uwz;b12753=995z")
+  eq(lofty.b12728[1], tk(80000, 3)); eq(lofty.b12753[1], tk(107945, 3)); eq(lofty["0"], nil)
+  eq(next(C.snapDecode(nil)), nil); eq(next(C.snapDecode("")), nil); eq(C.snapEncode({}), "")
+  eq(table.concat(C.snapPrices(s), ","), "3798,4000,4000,80000,107945"); eq(#C.snapPrices(nil), 0)
+  eq(C.snapDecode(C.snapEncode({ ["s1017:b12345"] = { 400 } }))["s1017:b12345"][1], 400, "a group with a colon")
+end)
+
+T("2a snapFresh: a snapshot weighs layer 2 while its day is within 3 days", function()
+  local t = 20783 * 86400 + 100
+  eq(C.snapFresh({ t = t }, 20785), true, "today - 2"); eq(C.snapFresh({ t = t }, 20786), false, "today - 3")
+  eq(C.snapFresh(nil, 20783), false)
+end)
+
+T("2a snapDiff: identical scans, band windows with the 60 s margin, late", function()
+  local s = { ["0"] = { tk(5000, 3), tk(6000, 1) }, b1 = { tk(7000, 2) } }
+  local same = C.snapDiff(s, s, 600, {})
+  eq(same.early + same.late + same.new + #same.sales, 0, "identical scans: nothing")
+  local function sold(band, gap) return C.snapDiff({ ["0"] = { tk(10000, band) } }, {}, gap, {}).early end
+  eq(sold(1, 1739), 1, "Medium"); eq(sold(1, 1740), 0)
+  eq(sold(2, 7139), 1, "Long"); eq(sold(2, 7140), 0)
+  eq(sold(3, 43139), 1, "Very long"); eq(sold(3, 43140), 0)
+  eq(sold(0, 0), 0, "Short: never sold")
+  local late = C.snapDiff({ ["0"] = { tk(10000, 0) } }, {}, 1800, {})
+  eq(late.late, 1); eq(late.early, 0)
+  eq(C.snapDiff({ ["0"] = { tk(10000, 0) } }, {}, 1801, {}).late, 0, "late within 30 min only")
+  eq(C.snapDiff({ ["0"] = { tk(10000, 2) } }, {}, 7200, {}).late, 0, "late is band 0 only")
+  eq(C.snapDiff({ ["0"] = { tk(10000, 1) } }, {}, 1740, {}).late, 0, "a band-1 vanish within 30 min (not sold) is not late")
+  local one = C.snapDiff({ b9 = { tk(26969, 3) } }, {}, 3600, {})
+  eq(#one.sales, 1); eq(one.sales[1].p, 26969); eq(one.sales[1].g, "b9")
+end)
+
+T("2a snapDiff: band-aware matching, a band that rose, the relist guard per group, new listings", function()
+  local d = C.snapDiff({ ["0"] = { tk(10000, 3), tk(10000, 1) } }, { ["0"] = { tk(10000, 3) } }, 3600, {})
+  eq(d.early, 0, "the band-1 listing vanished: no sale at a 1 h gap"); eq(d.new, 0)
+  local up = C.snapDiff({ ["0"] = { tk(10000, 1) } }, { ["0"] = { tk(10000, 3) } }, 600, {})
+  eq(up.new, 1, "a band never rises: a new listing"); eq(up.early, 0, "so the old one is a relist")
+  local g = C.snapDiff({ A = { tk(5000, 3) }, B = { tk(6000, 3) } }, { B = { tk(5900, 3) } }, 3600, {})
+  eq(g.early, 1, "A sold; B relisted at another price"); eq(g.sales[1].g, "A"); eq(g.sales[1].p, 5000); eq(g.new, 1)
+  local n = C.snapDiff({ ["0"] = { tk(5000, 3) } }, { ["0"] = { tk(5000, 3), tk(5000, 3), tk(7000, 1) }, C = { tk(1, 0) } },
+    600, {})
+  eq(n.new, 3, "every unmatched new listing counts")
+end)
+
+T("2a snapDiff: your own listings matched by price, each ask consumed once", function()
+  local mine = { 26969 }
+  eq(C.snapDiff({ ["0"] = { tk(26969, 3) } }, {}, 3600, mine).early, 0); eq(#mine, 0, "consumed")
+  eq(C.snapDiff({ ["0"] = { tk(26969, 3) } }, {}, 3600, { 26970 }).early, 1, "another price is a sale")
+  eq(C.snapDiff({ ["0"] = { tk(26969, 3), tk(26969, 3) } }, {}, 3600, { 26969 }).early, 1, "two vanished, one yours")
+  eq(C.snapDiff({ ["0"] = { tk(26969, 3) } }, {}, 3600, nil).early, 1, "mine nil")
+end)
+
+T("2a sales: the 10 newest, 14 days, group 0 without its part, oldest first", function()
+  local s
+  for i = 1, 12 do s = C.salesPush(s, 100 + math.floor((i - 1) / 4), { { p = i * 100, g = i % 2 == 0 and "b1" or "0" } }) end
+  local l = C.salesList(s, 102)
+  eq(#l, 10); eq(l[1].p, 300); eq(l[1].d, 100); eq(l[1].g, "0"); eq(l[10].p, 1200); eq(l[10].d, 102); eq(l[10].g, "b1")
+  eq(s:find("100:300,100:400:b1,", 1, true), 1, "group 0 written without :group")
+  eq(C.salesPush("86:5,87:6:b2", 100, {}), "87:6:b2", "14 days old dropped, 13 kept"); eq(#C.salesList("86:5,87:6:b2", 100), 1)
+  eq(C.salesPush(nil, 100, {}), ""); eq(#C.salesList(nil, 100), 0)
+  eq(C.salesPush("", 100, { { p = 26969, g = "b12754" }, { p = 4000 } }), "100:26969:b12754,100:4000", "adds in order")
+  eq(C.salesList("100:5:s1017:b12345", 100)[1].g, "s1017:b12345", "a group with a colon")
+  eq(C.salesPush("", 100, { { p = 3000000000, g = "0" } }), "100:3000000000", "2^31+ copper")
+end)
+
+T("2a sfxFactor: 10+ samples, their median, clamped 0.25-4, 2 decimals", function()
+  eq(C.sfxFactor(same(9, 1.5)), nil, "9 samples"); eq(C.sfxFactor(same(10, 1.5)), 1.5, "10")
+  eq(C.sfxFactor({ 1, 1, 1, 1, 1.2, 1.4, 2, 2, 2, 2 }), 1.3, "even count: the middle two's mean, not floored")
+  eq(C.sfxFactor(same(10, 0.2)), 0.25); eq(C.sfxFactor(same(10, 5)), 4)
+  eq(C.sfxFactor(same(11, 1.23456)), 1.23); eq(C.sfxFactor(same(11, 1.2351)), 1.24); eq(C.sfxFactor({}), nil)
+end)
+
+T("2a sfxSamples: per suffix name over the item's median; 2+ names; group 0 and unknown groups left out", function()
+  local names = { b12753 = "of the Champion", b12755 = "of the Knight", b12748 = "of the Physician", b12911 = "of the Physician" }
+  local function nameOf(g) return names[g] end
+  local s = C.sfxSamples({ ["0"] = { tk(50000, 3) }, b12753 = { tk(60000, 3), tk(80000, 1) }, b12755 = { tk(150000, 3) },
+    b99 = { tk(1, 3) } }, 100000, nameOf)
+  near(s["of the Champion"], 0.7); near(s["of the Knight"], 1.5)
+  local n = 0
+  for _ in pairs(s) do n = n + 1 end
+  eq(n, 2, "no sample for group 0 or an unnamed group")
+  eq(next(C.sfxSamples({ ["0"] = { tk(50000, 3) }, b12755 = { tk(150000, 3) } }, 100000, nameOf)), nil, "one named group")
+  eq(next(C.sfxSamples({ b12748 = { tk(90000, 3) }, b12911 = { tk(110000, 3) } }, 100000, nameOf)), nil, "two groups, one name")
+  local p = C.sfxSamples({ b12748 = { tk(90000, 3) }, b12911 = { tk(110000, 3) }, b12755 = { tk(200000, 3) } }, 110000, nameOf)
+  near(p["of the Physician"], 100000 / 110000, 1e-12, "one name's groups pooled"); near(p["of the Knight"], 200000 / 110000)
+  eq(next(C.sfxSamples({ b12753 = { tk(1, 3) }, b12755 = { tk(2, 3) } }, nil, nameOf)), nil, "no median")
+end)
+
+T("2a ownLayer from the snapshot: own asks and the judged price removed by price, >= 3, cap 10", function()
+  local L3 = { 62100, 64500, 70000 }
+  local o = C.ownLayer(LOFTY_H, 20783, {}, 26969, L3)
+  eq(o.n, 3); eq(o.w, 3); eq(o.v, 63300); eq(table.concat(o.list, ","), "62100,64500,70000"); eq(#L3, 3, "listed unchanged")
+  local j = C.ownLayer(LOFTY_H, 20783, {}, 62100, L3)
+  eq(j.n, 2, "the judged listing was in the last scan"); eq(j.w, 0); eq(table.concat(j.list, ","), "64500,70000")
+  eq(C.ownLayer(LOFTY_H, 20783, { 64500 }, 26969, L3).n, 2, "an open post at a listed price")
+  eq(C.ownLayer(LOFTY_H, 20783, { 12345 }, 26969, L3).n, 3, "an ask not listed removes nothing")
+  eq(C.ownLayer(LOFTY_H, 20783, { 62100 }, 62100, L3).n, 2, "one listing is removed once")
+  local twelve = {}
+  for i = 1, 12 do twelve[i] = 60000 + i end
+  eq(C.ownLayer(LOFTY_H, 20783, {}, nil, twelve).w, 10, "cap 10"); eq(C.ownLayer(LOFTY_H, 20783, {}, nil, twelve).n, 12)
+  local e = C.ownLayer(LOFTY_H, 20783, {}, 26969, {})
+  eq(e.n, 0); eq(e.w, 0); eq(#e.list, 0)
+  local p1 = C.ownLayer(LOFTY_H, 20783, {}, 26969)
+  eq(p1.n, 3, "listed nil: phase 1's rule"); eq(p1.list, nil)
+  eq(C.ownLayer(C.encode({ pt(100, 10, 500, 25, 0) }), 100, {}, nil, { 500, 600 }).w, 0, "the snapshot, not the day count")
+  eq(C.ownLayer(C.encode({ pt(100, 10, 500, 2, 0) }), 100, {}, nil, { 500, 600, 700 }).w, 3)
+end)
+
+T("2a fair: T per listing (p25 / p75), vary through own listings only, the suffix factor", function()
+  local own3 = C.ownLayer(LOFTY_H, 20783, {}, 26969, { 62100, 64500, 70000 })
+  local f = C.fair({ own = own3, sim = LOFTY_SIM })
+  eq(f.v, 69900); eq(f.w, 7); eq(f.ev, "Some"); eq(f.vary, nil); eq(f.p25, 62100); eq(f.p75, 79900); eq(f.factor, nil)
+  local p1 = loftyFair()
+  eq(p1.p25, 64500, "without a snapshot: phase 1's T (similar + own newest median)"); eq(p1.p75, 79900); eq(p1.v, 69900)
+  eq(C.fair({ own = own(6), sales = { 90000 } }).p25, nil, "T under 3 values")
+  local wide = { v = 1000, n = 4, w = 4, med = 1000, has = true, list = { 1000, 5000, 5000, 5000 } }
+  local sv = C.fair({ own = wide, sim = { 1000, 1000, 1000 } })
+  eq(sv.vary, true, "own listings widen T"); eq(sv.p25, 1000); eq(sv.p75, 5000)
+  wide.list = nil
+  eq(C.fair({ own = wide, sim = { 1000, 1000, 1000 } }).vary, nil, "the own median alone doesn't")
+  local fx = C.fair({ own = own3, sim = LOFTY_SIM, factor = 1.56 })
+  eq(fx.v, 109100, "floor(69,957.1 x 1.56) in whole silver"); eq(fx.factor, 1.56); eq(fx.ev, "Some"); eq(fx.w, 7)
+  eq(fx.p75, 79900, "T unscaled")
+  eq(C.fair({ own = own(3, 10000), scan = { 5000, 5000 }, factor = 4 }).ns, 2, "the snipe test uses the unscaled layers")
+  local tiny = C.fair({ sales = { 300 }, factor = 0.25 })
+  eq(tiny.v, nil, "75 copper: no price"); eq(tiny.why, "none"); eq(C.fair({ sales = { 400 }, factor = 0.25 }).v, 100)
+end)
+
+T("2a upkeep: the migration of an old-format db, the daily prune, idempotent", function()
+  local db = {
+    v = 1,
+    h = {
+      F = {
+        ["14928"] = "20782:24500:62100:3:0:0:0:0;20783:62100:93972:2:0:0:0:0",
+        ["14928:b12753"] = "20783:64500:107945:1:0:0:0:0",
+        ["10169:s1017:b12755"] = "20783:1:1:1:0:0:0:0",
+        ["p:1234"] = "20783:500:600:2:0:1:0:0",
+        ["9999"] = "20760:1:1:1:0:0:0:0",
+      },
+      G = { ["3842"] = "20783:4000:4000:1:0:0:0:0" },
+    },
+    sold = { F = { ["7414:b12718"] = "9000", ["3842"] = "4000,4100", ["p:7"] = "500" }, G = {} },
+    hours = { F = { [20783] = { m = "x" } }, G = {} },
+    snap = { F = { t = 20783 * 86400, n = 1, u = "", i = {} }, G = { t = 20780 * 86400, n = 1, u = "", i = {} } },
+  }
+  C.upkeep(db, 20784, 14)
+  eq(db.v, 2); eq(db.pruned, 20784); eq(db.sold, nil, "db.sold removed")
+  local keys = {}
+  for k in pairs(db.h.F) do keys[#keys + 1] = k end
+  table.sort(keys)
+  eq(table.concat(keys, " "), "14928 p:1234", "base keys only; a history with no point left removed")
+  eq(db.h.F["14928"], "20782:24500:62100:3;20783:62100:93972:2"); eq(db.h.F["p:1234"], "20783:500:600:2:0:1")
+  eq(db.h.G["3842"], "20783:4000:4000:1")
+  eq(db.sales.F["7414"], "20784:9000:b12718"); eq(db.sales.F["3842"], "20784:4000,20784:4100")
+  eq(db.sales.F["p:7"], "20784:500"); eq(next(db.sales.G), nil)
+  eq(db.hours.F[20783].m, "x", "hours unchanged")
+  eq(db.snap.F.n, 1, "a fresh snapshot kept"); eq(db.snap.G, nil, "one older than 3 days removed")
+  local before = dump(db)
+  C.upkeep(db, 20784, 14)
+  eq(dump(db), before, "a second run changes nothing")
+  C.upkeep(db, 20796, 14)
+  eq(db.h.F["14928"], "20783:62100:93972:2"); eq(db.sales.F["7414"], "20784:9000:b12718"); eq(db.snap.F, nil)
+  C.upkeep(db, 20798, 14)
+  eq(db.h.F["14928"], nil); eq(db.sales.F["7414"], nil, "a sale 14 days old")
+  local cap = C.soldToSales({ ["5:b1"] = "1,2,3,4,5,6,7,8", ["5:b2"] = "9,10,11,12" }, { ["5"] = "20780:99" }, 20784)
+  local l = C.salesList(cap["5"], 20784)
+  eq(#l, 10, "10 per item"); eq(l[1].p, 3); eq(l[1].g, "b1"); eq(l[10].p, 12); eq(l[10].g, "b2")
 end)

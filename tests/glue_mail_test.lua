@@ -67,6 +67,7 @@ local function newWorld(db)
   G.C_Item = {
     GetItemInfoInstant = rec("GetItemInfoInstant", function(x) return itemID(x) end),
     RequestLoadItemDataByID = rec("RequestLoadItemDataByID"),
+    GetItemInventoryTypeByID = function() end, GetItemQualityByID = function() return 2 end, -- fair values on log entries
     GetItemInfo = function(x)
       local it = w.items[itemID(x)]
       if it then return it.name, x, 2, 30, 25, "", "", 1, "", 0, it.vendor end
@@ -228,10 +229,14 @@ T("a sold mail logs one sold event from the header money and the newest same-nam
   A.inbox = { mail("Auction successful: Linen Cloth", 9500, EDGE - 1, nil,
     { "seller", "Linen Cloth", "Buyer", 0, 10000, 50, 500, 0, 0, 0, 1, false }) }
   local n = #QF.db.log
+  QF.db.h.F["2589"] = A.ns.Core.encode({ { d = QF.today(), min = 110, med = 230, n = 8 } }) -- 8 listed less your 2 open posts: Some
+  local v, ev = QF.market("2589")
   A.fire("MAIL_INBOX_UPDATE")
   eq(#QF.db.log, n + 1, "one event")
   local e = last(A)
   eq(e.e, "sold"); eq(e.name, "Linen Cloth"); eq(e.amt, 9500); eq(e.key, "2589"); eq(e.link, LINEN2); eq(e.t, A.time)
+  eq(e.fair, v, "the fair value of its key at that moment"); eq(v, 200); eq(e.fairEv, ev); eq(ev, "Some")
+  QF.db.h.F["2589"] = nil
   local led = QF.ledger()
   eq(led.flips[#led.flips].key, "2589:old", "the flip carries its lot's post key (the oldest posted lot sells first)")
   eq(led.flips[#led.flips].ask, 100, "and what that post asked")
@@ -789,6 +794,61 @@ T("ledger cache: one replay until onLog, a filled-in post, a fixed name, a bypas
   W.time = W.time + 1
   ok(QF.ledger() ~= led, "a minute: rebuilt (the 7/30-day windows move)"); eq(replays, 7)
   Lg.replay = replay
+end)
+
+T("the post fill values its posts after the fill loop: each sees every post that update filled as an ask", function()
+  local today = math.floor(START / 86400)
+  local W = newWorld({ h = { F = { ["3842"] = today .. ":40000:41000:7" }, G = {} } })
+  W.fire("ADDON_LOADED", "QuickFlips")
+  local QF, GIL = W.QF, link(3842, "Green Iron Leggings")
+  W.items[3842] = { name = "Green Iron Leggings", vendor = 500 }
+  W.fire("AUCTION_HOUSE_AUCTION_CREATED", 81); W.fire("AUCTION_HOUSE_AUCTION_CREATED", 82) -- Blizzard's UI: no key yet
+  local a, b = QF.db.log[#QF.db.log - 1], QF.db.log[#QF.db.log]
+  W.owned = { { auctionID = 81, itemLink = GIL, buyoutAmount = 45000, quantity = 1 },
+    { auctionID = 82, itemLink = GIL, buyoutAmount = 46000, quantity = 1 } }
+  W.fire("OWNED_AUCTIONS_UPDATED")
+  eq(#QF.ledger().asks[3842], 2, "both posts are open asks")
+  eq(a.fair, 41000); eq(a.fairEv, "Thin", "7 listings less your 2 posts: weight 5"); eq(b.fair, 41000); eq(b.fairEv, "Thin")
+end)
+
+T("an inbox pass of 30 sales: every fair value from one ledger build and warm memos, worked out before any is logged", function()
+  local today, items, h = math.floor(START / 86400), {}, {}
+  for i = 1, 30 do -- 30 plate legs at the same level: one similar-items group
+    items[70000 + i] = "4:4:7:2:50:55::100"
+    h[tostring(70000 + i)] = today .. ":" .. (20000 + i * 100) .. ":" .. (20000 + i * 100) .. ":6"
+  end
+  local W = newWorld({ items = items, h = { F = h, G = {} } })
+  W.fire("ADDON_LOADED", "QuickFlips")
+  local QF, Lg, Core = W.QF, W.ns.Ledger, W.ns.Core
+  for i = 1, 30 do QF.logEvent({ e = "post", name = "Plate " .. i, key = tostring(70000 + i), amt = 25000 + i }) end
+  QF.logEvent({ e = "post", name = "Odd Thing", key = "79999", amt = 100 }) -- no facts, no history: no fair value
+  local want = {}
+  for i = 1, 30 do want[i] = { QF.market(tostring(70000 + i)) } end
+  W.time = W.time + 60 -- the ledger cache a minute old and the memos wiped: the pass starts cold
+  QF.fairChanged()
+  local replay, usual, replays, usuals = Lg.replay, Core.usual, 0, 0
+  Lg.replay = function(...) replays = replays + 1; return replay(...) end
+  Core.usual = function(...) usuals = usuals + 1; return usual(...) end
+  for i = 1, 30 do W.inbox[i] = mail("Auction successful: Plate " .. i, 24000 + i, START + 30 * 86400) end
+  W.inbox[31] = mail("Auction successful: Odd Thing", 95, START + 30 * 86400)
+  W.fire("MAIL_INBOX_UPDATE")
+  Lg.replay, Core.usual = replay, usual
+  local log = QF.db.log
+  eq(count(log, "sold"), 31)
+  eq(replays, 1, "one ledger build for the pass, also for a sale with no fair value")
+  eq(usuals, 30, "each similar item's usual price once")
+  for i = 1, 30 do
+    local e = log[31 + i]
+    eq(e.name, "Plate " .. i); ok(e.fair, "priced"); eq(e.fair, want[i][1], e.name); eq(e.fairEv, want[i][2], e.name)
+  end
+  eq(log[62].name, "Odd Thing"); eq(log[62].key, "79999"); eq(log[62].fair, nil, "none known"); eq(log[62].fairEv, nil)
+  -- a sale with no post to take a key from carries no fair value; a fair value that errors never costs the entry
+  local market = QF.market
+  QF.market = function() error("a fair-value error") end
+  W.inbox = { mail("Auction successful: Stranger", 500, START + 30 * 86400), mail("Auction successful: Plate 1", 777, START + 30 * 86400) }
+  W.fire("MAIL_INBOX_UPDATE")
+  QF.market = market
+  eq(#log, 64, "both logged"); eq(log[63].name, "Stranger"); eq(log[63].fair, nil); eq(log[64].amt, 777); eq(log[64].fair, nil)
 end)
 
 -- Fair value inputs from the real ledger --------------------------------------------------------------

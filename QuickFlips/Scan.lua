@@ -2,7 +2,7 @@ local _, ns = ...
 local Core = ns.Core
 local QF = ns.QF
 
-local COOLDOWN, BUDGET_MS, NO_DATA_S, RETRY_S, DIFF_S = 900, 5, 60, 3, 1800
+local COOLDOWN, BUDGET_MS, NO_DATA_S, RETRY_S, PAIR_S = 900, 5, 60, 3, 1800
 local KEEP = {
   [Enum.ItemClass.Weapon] = true, [Enum.ItemClass.Armor] = true, [Enum.ItemClass.Recipe] = true,
   [Enum.ItemClass.Battlepet] = true, [Enum.ItemClass.Miscellaneous] = true,
@@ -33,16 +33,16 @@ local function add(s, key, unit)
   return a
 end
 
--- A kept row we could not read: its listings must look neither sold nor new in the diff.
+-- A kept row we could not read: its item is not paired with the last snapshot, in this scan or the next.
 -- Pet keys carry no itemID, so all pets share one mark.
 local function unread(s, itemID, cls)
   s.unread[cls == Enum.ItemClass.Battlepet and "pet" or itemID] = true
 end
 
--- One replicate row into s.agg and s.cur. Rows without item data go to the retry list (main pass)
--- or are dropped and counted (retry pass).
+-- One replicate row into s.agg and the snapshot tokens s.tok[base key][suffix group]. Rows without item data go to
+-- the retry list (main pass) or are dropped and counted (retry pass).
 local function readRow(s, i, isRetry)
-  local name, _, count, quality, _, level, _, _, _, buyout, _, _, _, owner, _, _, itemID, hasAllInfo =
+  local name, _, count, quality, _, level, _, _, _, buyout, _, _, _, _, _, _, itemID, hasAllInfo =
     C_AuctionHouse.GetReplicateItemInfo(i)
   if buyout == 0 or count == 0 then return end
   local _, _, _, _, _, cls, sub = C_Item.GetItemInfoInstant(itemID)
@@ -82,63 +82,106 @@ local function readRow(s, i, isRetry)
   if not key then return unread(s, itemID, cls) end
   local unit = math.floor(buyout / count)
   local a = add(s, key, unit)
-  if not a.link then a.link, a.name, a.q, s.cls[key] = link, name, quality, cls end -- for the lists and hour activity
-  local idKey = QF.idKey(itemID)
-  if key ~= idKey and Core.itemIDFromKey(key) then add(s, idKey, unit) end -- pet keys all share the cage itemID
+  if not a.own then a.link, a.name, a.q, a.own = link, name, quality, true end -- for the lists: the key's own row
+  local idKey, isItem = QF.idKey(itemID), Core.itemIDFromKey(key) ~= nil
+  if key ~= idKey and isItem then -- pet keys all share the cage itemID
+    local b = add(s, idKey, unit)
+    if not b.link then b.link, b.name, b.q = link, base or name, quality end -- the base item's flood entry
+  end
   s.listings = s.listings + 1
-  -- s.cur is split by key so the diff can run one key at a time
-  local fps = s.cur[key]
-  if not fps then
-    fps = {}
-    s.cur[key] = fps
-    s.items = s.items + 1
+  if not s.kmin[key] then s.items = s.items + 1 end
+  s.kmin[key] = math.min(s.kmin[key] or unit, unit) -- the key's own cheapest: an itemID key's agg also holds its variants'
+  local hk = isItem and idKey or key -- the snapshot holds each listing once, in its suffix group of its base item
+  local tok = s.tok[hk]
+  if not tok then
+    tok = {}
+    s.tok[hk], s.cls[hk] = tok, cls -- the class for hour activity, the type for suffix samples
+    s.ty[hk] = (cls == Enum.ItemClass.Weapon or cls == Enum.ItemClass.Armor) and sub and (cls .. "." .. sub) or false
   end
-  local fp = Core.fingerprint(key, owner or "", buyout, count)
-  local nth = (s.seen[fp] or 0) + 1
-  s.seen[fp] = nth
-  fps[fp .. "#" .. nth] = { key = key, seller = owner or "", buyout = unit, bucket = C_AuctionHouse.GetReplicateItemTimeLeft(i) }
+  local g = key == hk and "0" or key:match("^%d+:(.+)$")
+  local left = C_AuctionHouse.GetReplicateItemTimeLeft(i) -- replicate 1-4, never the item search's 0-3
+  tok[g] = tok[g] or {}
+  table.insert(tok[g], unit * 4 + Core.bandOf(left))
+  local tl = (left == 1 or left == 2 or left == 3 or left == 4) and left or "other"
+  s.tl[tl] = s.tl[tl] + 1
 end
 
+-- Pair with this house's last snapshot whatever the gap, unless this scan read under half its listings (a short
+-- read would book every missing listing as sold). No snapshot: a first scan here, no pairing.
 local function beginCommit(s)
-  local prev = QF.prevScan
-  if prev and prev.house == s.house and s.t - prev.t <= DIFF_S then
-    s.prev, s.prevUnread, s.prevCls = prev.fps, prev.unread or NONE, prev.cls
-    s.pairMin = math.floor((s.t - prev.t) / 60 + 0.5) -- minutes this scan pair observed
+  local old = QF.db.snap[s.house]
+  if old and s.listings >= (old.n or 0) / 2 then
+    s.old, s.gap, s.oldUnread = old, s.t - old.t, {}
+    for x in (old.u or ""):gmatch("[^,]+") do s.oldUnread[tonumber(x) or x] = true end
+    if s.gap <= PAIR_S then s.count, s.pairMin = true, math.floor(s.gap / 60 + 0.5) end -- the counters' window
   end
-  s.phase, s.j = s.prev and "prevkeys" or "commit", 0
+  s.phase, s.j = s.old and "prevkeys" or "commit", 0
 end
 
+-- Your asks of an item, consumed as snapDiff matches them: open posts and sales of the last 14 days.
+local function mine(c, id)
+  local t = {}
+  for _, x in ipairs(c.asks[id] or NONE) do t[#t + 1] = x end
+  for _, x in ipairs(c.sales[id] or NONE) do t[#t + 1] = x end
+  return t
+end
+
+-- One base item: its pair with the last snapshot, today's history point, its sales, its new snapshot string and its
+-- suffix samples, all staged; the saved file changes only in apply.
 local function commitKey(s, k)
-  local id = Core.itemIDFromKey(k) or "pet"
-  -- no diff where either scan dropped a row of this item: a missing fingerprint proves nothing
-  local d = s.prev and not s.unread[id] and not s.prevUnread[id] and Core.scanDiff(s.prev[k] or NONE, s.cur[k] or NONE)[k]
-  local a = s.agg[k]
-  if a then
-    s.h[k] = Core.commitDay(s.h[k], { min = a.min, med = Core.median(a.list), n = a.n, s = 0,
-      early = d and d.early or 0, late = d and d.late or 0, new = d and d.new or 0 }, s.today, s.keepDays)
+  if Core.isVariantKey(k) then return end -- judged later; history, sales and the snapshot are per base item
+  local id, tok, a = Core.itemIDFromKey(k) or "pet", s.tok[k], s.agg[k]
+  local d -- no pair where either scan dropped a row of this item: a missing listing proves nothing
+  if s.old and not s.unread[id] and not s.oldUnread[id] then
+    d = Core.snapDiff(Core.snapDecode(s.old.i[k]), tok or NONE, s.gap, mine(s.ctx, id))
   end
-  for _, p in ipairs(d and d.earlyPrices or NONE) do s.sold[k] = Core.pushSold(s.sold[k], p, 10) end
-  if d then -- this scan's new and early per class (a diff exists only for keys with listings in either scan)
-    local cls = s.cls[k] or s.prevCls[k]
-    local c = s.act[cls] or { new = 0, early = 0 }
-    s.act[cls], c.new, c.early = c, c.new + d.new, c.early + d.early
+  local c = s.count and d -- early, late and new only from a pair at most 30 min apart
+  local med = a and Core.median(a.list)
+  if a then
+    s.newH[k] = Core.commitDay(s.h[k], { min = a.min, med = med, n = a.n, s = 0, early = c and d.early or 0,
+      late = c and d.late or 0, new = c and d.new or 0 }, s.today, s.keepDays)
+  end
+  if d and #d.sales > 0 then
+    s.newSales[k] = Core.salesPush(s.sales[k], s.today, d.sales)
+    s.nSales = s.nSales + #d.sales
+  end
+  if tok then
+    s.newSnap[k] = Core.snapEncode(tok)
+    local ty = s.ty[k]
+    if ty then
+      for name, r in pairs(Core.sfxSamples(tok, med, QF.sfxName)) do
+        local t = s.sfxS[ty] or {}
+        s.sfxS[ty] = t
+        if not t[name] then t[name], s.sfxList[#s.sfxList + 1] = {}, { ty, name } end
+        table.insert(t[name], r)
+      end
+    end
+  end
+  if c then -- this scan's new and early per class
+    local cls = s.cls[k] or (id == "pet" and Enum.ItemClass.Battlepet) or QF.factsFor(id, nil, nil, true).class
+    if cls then
+      local x = s.act[cls] or { new = 0, early = 0 }
+      s.act[cls], x.new, x.early = x, x.new + d.new, x.early + d.early
+    end
   end
 end
 
--- After the commit, one link key's cheapest listing against the default deal rule (vendor flips off: the fair
--- value rule only), and its listing count against the flood rule. Only scan state, saved history and db.items
--- are read: no API calls.
+-- After apply, one key with listings this scan: its own cheapest listing (an itemID key's agg also holds its variants')
+-- against the default deal rule (vendor flips off: the fair value rule only); a base item's listings against the flood
+-- rule (history is per base item: a variant never floods). Only scan state, saved data and db.items are read.
 local function judge(s, k)
-  local a, id = s.agg[k], Core.itemIDFromKey(k)
-  local min -- the key's own cheapest: an itemID key's agg also holds its variants' listings
-  for _, x in pairs(s.cur[k]) do if not min or x.buyout < min then min = x.buyout end end
-  local f = QF.fair(id and tostring(id) or k, id, s.ctx, min, id and QF.factsFor(id, nil, nil, true))
-  local v = QF.verdict(min, f, s.rule, s.ctx, s.vendor[id])
-  if v.star == "full" then
-    Core.pushTop(s.deals, { key = k, link = a.link, name = a.name, quality = a.q, price = min, profit = v.profit,
-      market = f.v, source = f.ev }, 50, "profit")
+  local a, id, price = s.agg[k], Core.itemIDFromKey(k), s.kmin[k]
+  if price then
+    local fx = id and QF.factsFor(id, nil, nil, true)
+    if fx and Core.isVariantKey(k) then fx.sfx = QF.sfxOfKey(k) end
+    local f = QF.fair(id and tostring(id) or k, id, s.ctx, price, fx)
+    local v = QF.verdict(price, f, s.rule, s.ctx, s.vendor[id])
+    if v.star == "full" then
+      Core.pushTop(s.deals, { key = k, link = a.link, name = a.name, quality = a.q, price = price, profit = v.profit,
+        market = f.v, source = f.ev }, 50, "profit")
+    end
   end
-  local ratio = Core.floodRatio(s.h[k], s.today)
+  local ratio = not Core.isVariantKey(k) and Core.floodRatio(s.h[k], s.today)
   if ratio then Core.pushTop(s.floods, { key = k, name = a.name, quality = a.q, n = a.n, ratio = ratio }, 30, "ratio") end
 end
 
@@ -155,10 +198,8 @@ local function finish(s)
     for cls, c in pairs(s.act) do day[cls] = Core.hourAdd(day[cls], s.hour, c.new, c.early) end
     Core.pruneDays(rows, s.today, s.keepDays)
   end
-  local p = { t = s.t, house = s.house, fps = s.cur, unread = s.unread, cls = s.cls } -- session memory only
-  QF.prevScan = p
-  C_Timer.After(DIFF_S, function() if QF.prevScan == p then QF.prevScan = nil end end) -- too old to diff: free it
-  QF.scanSkipped = s.skipped
+  QF.scanSkipped, QF.scanTL = s.skipped, s.tl -- session memory for /qf stats
+  QF.scanPair = s.old and { sales = s.nSales, gap = s.gap } or nil
   stop()
   QF.say(("Scan done: %d listings, %d items, %d skipped (no item data yet)"):format(s.listings, s.items, s.skipped))
   QF.fire(QF.onScanDone)
@@ -193,10 +234,10 @@ function WORK.retry(s)
   end
 end
 
--- Keys only the previous scan had (every listing gone since), one key per unit. s.prev is not
--- modified during the commit, so next() is safe across frames.
+-- Items only the last snapshot had (every listing gone since), one per unit. The old snapshot is not modified
+-- during the commit, so next() is safe across frames.
 function WORK.prevkeys(s)
-  local k = next(s.prev, s.pk)
+  local k = next(s.old.i, s.pk)
   s.pk = k
   if k == nil then
     s.phase = "commit"
@@ -210,16 +251,44 @@ function WORK.commit(s)
     s.j = s.j + 1
     commitKey(s, s.keys[s.j])
   else
-    s.phase, s.j = "judge", 0
-    QF.fairChanged() -- today's history is in: similar items' usual prices change
+    s.phase, s.j = "factors", 0
   end
 end
 
--- Link keys with listings this scan only: an itemID key repeats its variants' listings.
+-- One (type, suffix name) per unit: its factor from this scan's samples, 10 or more.
+function WORK.factors(s)
+  if s.j < #s.sfxList then
+    s.j = s.j + 1
+    local ty, name = s.sfxList[s.j][1], s.sfxList[s.j][2]
+    local samples = s.sfxS[ty][name]
+    local f = Core.sfxFactor(samples)
+    if f then
+      s.newSfx[ty] = s.newSfx[ty] or {}
+      s.newSfx[ty][name] = ("%.2f:%d"):format(f, #samples)
+    end
+  else
+    s.phase = "apply"
+  end
+end
+
+-- The staged history, sales, snapshot and suffix factors into the saved file, in one unit.
+function WORK.apply(s)
+  local db, u = QF.db, {}
+  for k, v in pairs(s.newH) do s.h[k] = v end
+  for k, v in pairs(s.newSales) do s.sales[k] = v end
+  for x in pairs(s.unread) do u[#u + 1] = tostring(x) end
+  table.sort(u)
+  db.snap[s.house] = { t = s.t, n = s.listings, u = table.concat(u, ","), i = s.newSnap }
+  db.sfx[s.house] = s.newSfx
+  QF.fairChanged() -- the old memos describe the old data
+  s.phase, s.j = "judge", 0
+end
+
+-- Keys with listings this scan only (the last snapshot's other items have none).
 function WORK.judge(s)
   if s.j < #s.keys then
     s.j = s.j + 1
-    if s.cur[s.keys[s.j]] then judge(s, s.keys[s.j]) end
+    if s.agg[s.keys[s.j]] then judge(s, s.keys[s.j]) end
   else
     finish(s)
   end
@@ -259,6 +328,10 @@ function QF.startScan()
     QF.say("a scan is already running.")
     return
   end
+  if QF.upkeepRunning() then -- the saved history is being rewritten (Data.lua's login job)
+    QF.say("saved data is being updated: try again in a few seconds.")
+    return
+  end
   local wait = COOLDOWN - (QF.now() - db.lastScan)
   if wait > 0 then
     QF.say(("next full scan in %d:%02d."):format(math.floor(wait / 60), wait % 60))
@@ -267,10 +340,11 @@ function QF.startScan()
   db.lastScan = QF.now()
   local c = QF.ctx()
   local s = { t = db.lastScan, house = c.house, today = c.today, ctx = c, hour = (GetGameTime()), keepDays = db.opt.keepDays,
-    phase = "wait", agg = {}, keys = {}, cur = {}, seen = {}, retry = {}, asked = {}, unread = {}, base = {}, vendor = {},
-    cls = {}, act = {}, deals = {}, floods = {}, listings = 0, items = 0, skipped = 0, rule = QF.defaultRule(),
-    lc = { n = 0, req = 0, ilvl = 0 } }
-  s.h, s.sold = db.h[s.house], db.sold[s.house]
+    phase = "wait", agg = {}, keys = {}, kmin = {}, tok = {}, ty = {}, retry = {}, asked = {}, unread = {}, base = {},
+    vendor = {}, cls = {}, act = {}, deals = {}, floods = {}, listings = 0, items = 0, skipped = 0, rule = QF.defaultRule(),
+    lc = { n = 0, req = 0, ilvl = 0 }, tl = { 0, 0, 0, 0, other = 0 }, newH = {}, newSales = {}, newSnap = {},
+    newSfx = {}, sfxS = {}, sfxList = {}, nSales = 0 }
+  s.h, s.sales = db.h[s.house], db.sales[s.house]
   scan = s
   frame:RegisterEvent("REPLICATE_ITEM_LIST_UPDATE")
   C_AuctionHouse.ReplicateItems()

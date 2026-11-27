@@ -54,11 +54,13 @@ Implement exactly these names; the other worker relies on them.
 ### Data.lua (worker A)
 - **`QF.db`**: the live `QuickFlipsDB` table after `ADDON_LOADED`. Defaults (fill missing keys only):
   ```lua
-  { v = 1, lastScan = 0, house = "auto",            -- "auto" | "F" | "G"
+  { v = 2, lastScan = 0, house = "auto",            -- "auto" | "F" | "G"; v 1: before the phase 2a migration
     opt = { cut = { F = 0.05, G = 0.15 }, k = { 0.05, 0.20, 0.60 }, goblinDepositMult = 5,
             keepDays = 14, defaultMaxPct = 0.6, defaultMinProfit = 10000, sound = true },
-    h = { F = {}, G = {} },        -- key -> Core history string
-    sold = { F = {}, G = {} },     -- key -> Core.pushSold string (early-vanish prices)
+    h = { F = {}, G = {} },        -- base item (itemID or "p:<species>") -> Core history string (v2 phase 2a)
+    snap = {},                     -- house -> the last scan { t, n, u, i = { [base item] = Core.snapEncode string } }
+    sales = { F = {}, G = {} },    -- base item -> scan-detected sales, Core.salesPush string
+    sfx = { F = {}, G = {} },      -- "class.sub" -> { [suffix name] = "factor:samples" } from the last scan
     keymap = {},                   -- Core.itemKeyString(itemKey) -> link key learned from item searches
     sfxBonus = {},                 -- suffix text -> { [link key part, e.g. "b12754"] = day } (docs/FIX1_SPEC.md)
     sfxId = {},                    -- browse itemSuffix id -> suffix text (v2 phase 1)
@@ -67,16 +69,16 @@ Implement exactly these names; the other worker relies on them.
     searches = {},                 -- saved searches (Sniper.lua owns the shape)
   }
   ```
-  - On `ADDON_LOADED` for our addon: apply defaults, run `Core.prune(h[house], today, keepDays)` for both houses, and the same for the `sold` lists if they are older than `keepDays` (simple: leave `sold` as is).
+  - On `ADDON_LOADED` for our addon: apply defaults, build the suffix-name map from `db.sfxBonus`, learn suffixes from the log and the keymap, then start the login job (v2 phase 2a, docs/V2_PHASE2A_SPEC.md 7): one frame created at file load whose `OnUpdate` runs 5 ms slices, never in a frame where a scan runs. Its phases: `facts` (`db.items` decoded into the similar-items index; `QF.needFacts()` finishes it at once for any reader), `upkeep` while `(db.v or 1) < 2` or `db.pruned ~= today` (the one-time migration, else the daily prune: history per base item through `Core.trimHistory`, sales pruned, `db.sold` converted and removed, snapshots over 3 days old removed, `v = 2` last; `QF.upkeepRunning()` is true until it ends and scans are refused meanwhile) and `usual` (the fair-value memos pre-warmed; again after every scan). Nothing is pruned or decoded synchronously at login.
   - Then fire `QF.onReady()` callbacks, a list that other files append to.
 - **`QF.today()`** returns `Core.day(GetServerTime())`. **`QF.now()`** returns `GetServerTime()`.
 - **`QF.house()`** returns `"F"` or `"G"`. It is `db.house` unless that is `"auto"`; for `"auto"` it is `"G"` when `C_Map.GetBestMapForUnit("player")` is one of the goblin AH zones, else `"F"`.
   - Classic uiMapIDs: Tanaris 1446 (Gadgetzan), Stranglethorn Vale 1434 (Booty Bay), Winterspring 1452 (Everlook). Verify against the forever-branch UiMap docs if possible; keep them in one table.
 - **`QF.cut()`** returns `db.opt.cut[QF.house()]`.
 - **`QF.keyFromLink(link)`** returns `Core.keyFromLink(link)`. **`QF.idKey(itemID)`** returns `tostring(itemID)`.
-- **`QF.market(key, itemID, c, price)`** returns `fairValue, evidence, weight, hist` (v2 phase 1: the fair value of `QF.fair` on the itemID's history, every suffix pooled; evidence is `Solid`, `Some` or `Thin`). The old M/E/S market value, `QF.lastSale`, `QF.dealFor`, `QF.marketKeyFor` and its inferred keys are gone.
+- **`QF.market(key, itemID, c, price)`** returns `fairValue, evidence, weight, hist` (v2 phase 1: the fair value of `QF.fair` on the itemID's history, every suffix pooled; evidence is `Solid`, `Some` or `Thin`; v2 phase 2a: the link key's suffix factor applies). The old M/E/S market value, `QF.lastSale`, `QF.dealFor`, `QF.marketKeyFor` and its inferred keys are gone.
 - **`QF.deposit(vendor, dur, c)`** returns `Core.depositEstimate(vendor, dur, db.opt.k, house == "G", copperOK)`, from `c` when given. It never builds a `QF.ctx()` (that builds the ledger, and the post fill asks for a deposit mid-fill).
-- **`QF.logEvent(e)`**: appends `{t = QF.now(), e = ..., name = ..., link = ..., key = ..., amt = ..., dep = ..., id = ..., house = QF.house()}` to `db.log`.
+- **`QF.logEvent(e)`**: appends `{t = QF.now(), e = ..., name = ..., link = ..., key = ..., amt = ..., dep = ..., id = ..., house = QF.house()}` to `db.log`. v2 phase 2a: a `post` or `sold` entry with a `key` also gets `fair, fairEv = QF.fairNow(key)` (`QF.market(key)`, no price, in a `pcall`: an error leaves both nil and the entry is still logged) unless the caller passes `fair` already (`false`: none; Mail.lua works out every sale of an inbox pass before it logs any), and so does a Blizzard-UI post when `OWNED_AUCTIONS_UPDATED` fills its key (after the fill loop).
 - **`QF.ahOpen`** (boolean), kept by `AUCTION_HOUSE_SHOW` / `AUCTION_HOUSE_CLOSED`.
 - **`QF.onAH(fn)`** registers `fn(isOpen)` callbacks, which UI.lua uses to show and hide the panel.
 - **`QF.auctionCache`**: `auctionID -> {link, buyout, qty, key, itemKey}`, filled from **every** `ITEM_SEARCH_RESULTS_UPDATED(itemKey)` and `ITEM_SEARCH_RESULTS_ADDED(itemKey)` (rows Blizzard's list loads on scroll) by reading `C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)` for `i = 1..GetNumItemSearchResults(itemKey)`.
@@ -95,7 +97,7 @@ Implement exactly these names; the other worker relies on them.
 - **Tooltip:** `TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, data) ... end)`.
   - Get the link with `tt:GetItem()`. If it is nil or the tooltip is forbidden, return.
   - Add a blank line and `"QuickFlips"` in gold, then double lines:
-    - v2 phase 1: `Fair value` (money · evidence, then the trend) and `Based on` (`QF.fairSources(f, true)`), over a Snipe row with that row's price, facts and search rule, else no price and the default rule;
+    - v2 phase 1: `Fair value` (money · evidence, then the trend) and `Based on` (`QF.fairSources(f, true)`), over a Snipe row with that row's price, facts and search rule, else no price and the default rule; v2 phase 2a: then `Suffix` (`<name> <type> usually lists at <pct>% of the price of other suffixes`) when a suffix factor other than 100% applied (the Snipe row's suffix, else the link's);
     - `Listed · sell-through` from `Core.stats` (`listings` and `str` as a percentage);
     - `Good buy up to` from `Core.goodBuy` (the old `Market value (E|M|S)` and `Max buy (30% return)` lines are gone);
     - `Your last buy` from `db.log`.
@@ -105,7 +107,7 @@ Implement exactly these names; the other worker relies on them.
 - **Slash** `/qf`:
   - no argument: toggles the panel, via `QF.togglePanel` from UI.lua, which may be nil before UI loads;
   - `scan`: `QF.startScan()`;
-  - `stats`: prints key counts per house, the log size and the last scan age; v2 phase 1 adds the `items:` count and size and the `level check` line;
+  - `stats`: prints key counts per house, the log size and the last scan age; v2 phase 1 adds the `items:` count and size and the `level check` line; v2 phase 2a the snapshot, last pair, sales seen, suffix factors, time-left and saved-data lines (docs/V2_PHASE2A_SPEC.md 5.9);
   - `house F|G|auto`;
   - `opt <name> <number>`: only for the top-level numeric options `defaultMaxPct`, `defaultMinProfit`, `keepDays` (and the phase 6 caps and switches; `minDays` retired in v2 phase 1);
   - `help`.
@@ -113,14 +115,14 @@ Implement exactly these names; the other worker relies on them.
 
 ### Scan.lua (worker A)
 **`QF.startScan()`** can be called from the panel's Scan button and from `/qf scan`.
-- **Refusals** (print the reason and do nothing): the AH is not open; a scan is already running; `QF.now() - db.lastScan < 900` (print the remaining mm:ss).
+- **Refusals** (print the reason and do nothing): the AH is not open; a scan is already running; the login job's upkeep runs (`saved data is being updated: try again in a few seconds.`); `QF.now() - db.lastScan < 900` (print the remaining mm:ss).
 - **Start:**
   - set `db.lastScan = QF.now()`;
   - register `REPLICATE_ITEM_LIST_UPDATE` on our scan frame;
   - call `C_AuctionHouse.ReplicateItems()` and print "Scanning… (data arrives in about 15 s)".
   - If no event arrives in 60 s, unregister and print a failure message. The cooldown stays spent.
 - **On the first `REPLICATE_ITEM_LIST_UPDATE`:** unregister it, read `n = C_AuctionHouse.GetNumReplicateItems()`, and start the time-sliced pass over `i = 0..n-1`.
-- **Per row**, take `name, _, count, quality, _, _, _, _, _, buyout, _, _, _, owner, _, _, itemID, hasAllInfo = C_AuctionHouse.GetReplicateItemInfo(i)`.
+- **Per row**, take `name, _, count, quality, _, level, _, _, _, buyout, _, _, _, _, _, _, itemID, hasAllInfo = C_AuctionHouse.GetReplicateItemInfo(i)` (sellers are hidden in Forever's full scan).
   - Skip it if `buyout` is 0 or `count` is 0.
   - `classID = select(6, C_Item.GetItemInfoInstant(itemID))`. Keep only Weapon, Armor, Recipe, Battle Pet and Miscellaneous; verify the `Enum.ItemClass` names.
   - Rows with `hasAllInfo` false or `quality == -1`: call `C_Item.RequestLoadItemDataByID(itemID)` once per itemID, remember `i` for a retry pass, and continue.
@@ -128,25 +130,21 @@ Implement exactly these names; the other worker relies on them.
   - `link = C_AuctionHouse.GetReplicateItemLink(i)`, `key = QF.keyFromLink(link)`. If the key is nil, skip the row.
   - `unit = math.floor(buyout / count)`.
   - Accumulate into `agg[key]` and, when `key ~= tostring(itemID)`, also into `agg[tostring(itemID)]`: the lowest unit price, a list of unit prices (for the median), and the count.
-  - Fingerprints: `fp = key .. "|" .. (owner or "") .. "|" .. buyout .. "|" .. count`, plus `"#" .. n` to tell identical listings apart, where `n` is that base's occurrence number in this scan. Set `cur[fp] = {key, seller = owner or "", buyout = unit, bucket = C_AuctionHouse.GetReplicateItemTimeLeft(i)}`.
+  - The snapshot (v2 phase 2a): each listing once, in its suffix group of its base item, as `unit * 4 + Core.bandOf(C_AuctionHouse.GetReplicateItemTimeLeft(i))`; the key's own cheapest listing for the judge; the raw time-left values counted for `/qf stats`.
 - **Retry pass:** after the main pass, wait 3 s (`C_Timer.After`) and run one time-sliced pass over the remembered indexes. Rows still missing data are dropped; count them for `/qf stats`.
   - If the AH closes at any point, abort: the replicate data is gone. Print "scan aborted".
-- **Commit**, also time-sliced, per agg key: `db.h[house][key] = Core.commitDay(db.h[house][key], {min, med = Core.median(list), n = count, s = 0, early = e, late = l, new = w}, today, keepDays)`.
-  - `s` is 0 because sellers are hidden.
-  - `e`, `l` and `w` come from the diff; they are 0 when there is no diff.
-- **Diff:**
-  - If `QF.prevScan` exists, was taken ≤ 1800 s ago and is in the same house, `byKey = Core.scanDiff(QF.prevScan.fps, cur)`.
-  - Its counts feed the commit above, and each `earlyPrices` entry goes into `db.sold[house][key] = Core.pushSold(...)` (keep 10).
-  - Only diff what was observed: a kept row dropped for missing item data or a nil key marks its itemID unread (all pet keys share one mark), and keys whose itemID is unread in this scan or the previous one get no diff. A `REPLICATE_ITEM_LIST_UPDATE` with `n == 0` is not taken as the scan (the 60 s timer fails it).
-  - Then `QF.prevScan = {t, house, fps = cur, unread}`. It is kept in session memory only, never saved, and dropped after 1800 s.
+- **Commit** (v2 phase 2a, docs/V2_PHASE2A_SPEC.md 5), time-sliced, one base item per unit, staged and written to the saved file only by the one-unit `apply` step (history, sales, `db.snap[house] = {t, n, u, i}`, `db.sfx[house]`, then `QF.fairChanged()`):
+  - **Pair** with `db.snap[house]` whatever the gap, unless this scan read under half its listings (then it is a first scan): `Core.snapDiff(old item, new item, gap, your asks of the item)`. Sales go into `db.sales` with their suffix group; items whose itemID is unread in this scan or the last one are not paired (all pet keys share one mark). A `REPLICATE_ITEM_LIST_UPDATE` with `n == 0` is not taken as the scan (the 60 s timer fails it).
+  - **History**: `db.h[house][hk] = Core.commitDay(db.h[house][hk], {min, med = Core.median(list), n = count, s = 0, early, late, new}, today, keepDays)` for base items only; `early`, `late` and `new` only from a pair at most 30 min apart. `s` is 0 because sellers are hidden.
+  - **Suffix factors**: each armor or weapon item with 2 or more named suffix groups gives one sample per name; a `factors` phase stores `Core.sfxFactor` of each type and name with 10 or more.
 - **Finish:** print "Scan done: N listings, K items, M skipped (no item data yet)" and call `QF.onScanDone` callbacks (UI refresh).
 - **`QF.scanState()`** returns `{running = bool, nextIn = seconds or 0}` for the UI countdown.
 - **Phase 4 additions** (docs/PHASE4_SPEC.md A):
   - The scan reads `QF.ctx()` (`{house, today, copperOK, asks, sales, noScan}`) and the realm hour (`GetGameTime()`, as Blizzard's GameTimeUtil does) once at start. `QF.fair`, `QF.verdict`, `QF.market` and `QF.deposit` take that `c` (optional; default `QF.ctx()`), and the judge reads stored facts only, so judging keys makes no API calls.
   - Per row it keeps, from what it already read, the first link, name and quality of each link key, the item class, and the vendor price (the 11th return of the one `GetItemInfo` per item).
-  - The commit adds each key's diff `new`/`early` to its class (pets are class 17); a key only the previous scan had takes the previous scan's class (`prevScan.cls`).
-  - A time-sliced `judge` pass after the commit checks link keys only (keys with listings this scan): `QF.fair` + `QF.verdict` with the scan's `c` against `QF.defaultRule()` (no vendor flips; a full star is a deal) into `db.scanDeals` (top 50 by profit), and `Core.floodRatio` into `db.flooded` (top 30 by ratio), both `{t, house, list}`, replaced at every finish. `QF.fairChanged()` runs when the commit ends, before the judge.
-  - A scan pair (diff) adds `Core.hourAdd(day.m, hour, minutes, 1)` and per class `Core.hourAdd(day[class], hour, new, early)` to `db.hours[house][today]`, then `Core.pruneDays`. `QF.hours(cls)` is `Core.hourTotals` for the current house; `QF.observed()` is its `{minutes, days}`.
+  - The commit adds each base item's pair `new`/`early` (within 30 min) to its class (pets are class 17); an item only the last snapshot had takes its class from `db.items`.
+  - A time-sliced `judge` pass after `apply` checks keys with listings this scan: each key's own cheapest with `QF.fair` (a variant key's suffix factor applies) + `QF.verdict` with the scan's `c` against `QF.defaultRule()` (no vendor flips; a full star is a deal) into `db.scanDeals` (top 50 by profit), and each base item's `Core.floodRatio` into `db.flooded` (top 30 by ratio; history is per base item, so a variant never floods), both `{t, house, list}`, replaced at every finish.
+  - A scan pair at most 30 min apart adds `Core.hourAdd(day.m, hour, minutes, 1)` and per class `Core.hourAdd(day[class], hour, new, early)` to `db.hours[house][today]`, then `Core.pruneDays`. `QF.hours(cls)` is `Core.hourTotals` for the current house; `QF.observed()` is its `{minutes, days}`.
   - Closing the AH aborts only the phases that read replicate data (wait, main, retry wait, retry).
 
 ### Sniper.lua (worker B)
@@ -276,7 +274,7 @@ Write one standalone test script per worker that loads the real addon files into
   - a post is logged with `pendingPost`, and an unknown post is filled in from `OWNED_AUCTIONS_UPDATED`;
   - the scan refuses within 900 s, including after a simulated reload with the same db table;
   - the scan processes rows in slices: assert that one OnUpdate tick never exceeds the budget when the mock `debugprofilestop` advances per row;
-  - the retry pass, the commit into `h` for both the link key and the itemID key, and the diff feeding `sold` on a second scan within 30 min;
+  - the retry pass, the commit into `h` per base item, the snapshot written and read back after a /reload, sales by the band windows at any gap, and the counters only within 30 min (v2 phase 2a; the 14-day size check is `tests/glue_budget_test.lua`);
   - an AH close aborts the scan;
   - `ReplicateItems` is called exactly once per `startScan`.
 - **Worker B, `tests/glue_sniper_ui_test.lua`:**

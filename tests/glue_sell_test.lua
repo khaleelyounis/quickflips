@@ -566,10 +566,12 @@ T("Post: OnClick is one PostItem call, nothing before it but pure reads; PostCli
   local again = bareClick(post)
   eq(#again, 0, "a second click (double-click) posts nothing")
   local n = #QF.db.log
+  local fair, fairEv = QF.market("3842")
   fire("AUCTION_HOUSE_AUCTION_CREATED", 701)
   eq(#QF.db.log, n + 1, "one post logged")
   local e = QF.db.log[#QF.db.log]
   eq(e.e, "post"); eq(e.id, 701); eq(e.amt, 35000); eq(e.dep, 300, "with its deposit"); eq(e.name, "Green Iron Leggings"); eq(e.dur, 3)
+  eq(e.fair, fair, "the fair value at the post"); eq(e.fairEv, fairEv); ok(fair and fairEv, "a value and its evidence")
   eq(QF.pendingPost, nil, "consumed")
   eq(text("Posted"), "Posted " .. GIL .. ": Refresh lists it below")
   eq(post.__enabled, false, "the posted selection is dropped while the item is still in its slot")

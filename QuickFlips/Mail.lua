@@ -106,7 +106,9 @@ local function readInbox()
     if a.expiresAt ~= b.expiresAt then return a.expiresAt < b.expiresAt end
     return a.i < b.i
   end)
-  local used = {}
+  -- every sale's fair value before anything is logged: each logged entry drops the ledger cache and the fair-value
+  -- memos, so this way the pass builds the ledger once and reads warm memos
+  local used, logs = {}, {}
   for _, m in ipairs(mails) do
     if L.newMail(db.mailSeen, used, m.subject, m.money, m.expiresAt) then
       local raw = db.mailRaw
@@ -116,14 +118,20 @@ local function readInbox()
       local name = m.name
       if m.kind == "sold" then
         local post = newestPost(name)
-        QF.logEvent({ e = "sold", name = name, amt = m.money, key = post and post.key, link = post and post.link })
+        local e = { e = "sold", name = name, amt = m.money, key = post and post.key, link = post and post.link, fair = false }
+        if e.key then
+          local v, ev = QF.fairNow(e.key)
+          e.fair, e.fairEv = v or false, ev
+        end
+        logs[#logs + 1] = e
       elseif m.kind == "expired" then
-        QF.logEvent({ e = "expired", name = name })
+        logs[#logs + 1] = { e = "expired", name = name }
       elseif m.kind == "removed" then
-        QF.logEvent({ e = "cancel", name = name, cost = 0 })
+        logs[#logs + 1] = { e = "cancel", name = name, cost = 0 }
       end -- won: the buy was logged at AUCTION_HOUSE_PURCHASE_COMPLETED
     end
   end
+  for _, e in ipairs(logs) do QF.logEvent(e) end
 end
 
 -- The centre-screen sale alert: our own frame, built on the first sale, faded out after 4 s by its own animation.

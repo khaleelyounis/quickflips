@@ -33,20 +33,31 @@
 - `C.suffixOf(name, base, isVariant)`: the suffix text of an item name, or nil. With `base` known and `name` starting with `base .. " "`, the rest of the name; otherwise, only when `isVariant` (a browse row with `itemSuffix > 0`), the last `" of ..."` tail; otherwise nil, so "Robe of Power" never gives "of Power" (docs/UI2_SPEC.md).
 
 ### Daily history codec
-One string per item key and per AH: points joined by `";"`, each `"d:min:med:n:s:early:late:new"`. All fields are integers and points are sorted by `d` ascending.
+One string per base item (an itemID, or `p:<species>` for a battle pet; v2 phase 2a: no item + suffix keys) and per AH: points joined by `";"`, each `"d:min:med:n:s:early:late:new"`. All fields are integers and points are sorted by `d` ascending. Trailing fields equal to 0 are not written, but a point always has at least 4 fields.
 - **`d`**: day number (`C.day`).
 - **`min`, `med`**: lowest and median unit buyout seen that day.
 - **`n`, `s`**: listings and distinct sellers in the latest scan that day.
 - **`early`, `late`, `new`**: that day's sums from scan diffs. `early` means the listing vanished while time was left (counted as sold); `late` means it vanished near expiry; `new` means newly seen.
 
 Functions:
-- `C.decode(str)`: returns an array of `{d=,min=,med=,n=,s=,early=,late=,new=}`. `""` or `nil` gives `{}`.
-- `C.encode(points)`: returns a string. `C.encode(C.decode(x)) == x` for valid `x`.
+- `C.decode(str)`: returns an array of `{d=,min=,med=,n=,s=,early=,late=,new=}`, reading 4 to 8 fields per point (a missing field is 0; a point of 3 or 9 fields is skipped). `""` or `nil` gives `{}`.
+- `C.encode(points)`: returns a string, trailing zero fields dropped, never under 4 fields. `C.encode(C.decode(x)) == x` for a trimmed `x`; an old 8-field string re-encodes trimmed.
 - `C.commitDay(str, pt, today, keepDays)`: `pt` holds today's fields (no `d`) and returns the new string.
   - If the last point is today: `min` is the lower of the old and new values (ignoring 0 or nil), `med`, `n` and `s` take the new values, and `early`, `late` and `new` are added.
   - Otherwise it appends `{d=today, ...}`.
   - Then it drops points with `d < today - keepDays + 1`. It may return `""`.
-- `C.prune(h, today, keepDays)`: `h` is a table `key -> str`. It drops old points in place, deletes keys left empty, and returns the number of keys deleted.
+- `C.isVariantKey(k)`: true for an item + suffix key (`^%d+:`).
+- `C.trimHistory(k, v, today, keepDays)`: one `h` entry trimmed and pruned to keepDays; nil for a variant key or when no point is left. Idempotent.
+- `C.upkeep(db, today, keepDays)`: the one-time migration and the daily prune in one synchronous pass (Data.lua's login job runs the same steps in 5 ms slices; tests and `tests/tools/migrate_report.lua` use this one): history through `C.trimHistory`, sales through `C.salesPush`, `db.sold` converted by `C.soldToSales` and removed, snapshots `C.snapFresh` no longer holds removed, then `v = 2` and `pruned = today`. A second run changes nothing.
+
+### Snapshot and sales (v2 phase 2a, docs/V2_PHASE2A_SPEC.md 4.1, 4.2, 5.4)
+- `C.BAND_MIN = { [0] = 0, 1800, 7200, 43200 }` and `C.bandOf(left)`: replicate time-left 1-4 to bands 0-3, anything else 0. Never fed an item search's 0-3 value.
+- `C.b36(n)`: a non-negative integer in base 36 (`0-9a-z`). Decoding reads 6 digits at a time, so prices past 2^32 copper stay exact.
+- `C.snapEncode(groups)` / `C.snapDecode(str)`: `{ [group] = { unit * 4 + band, ... } }` to and from `"group=tok,tok;group=tok"`, group `0` first, then string order, tokens ascending; empty groups are not written; `snapDecode(nil)` is `{}`. `C.snapPrices(str)`: every listing's unit price, sorted.
+- `C.snapFresh(snap, today)`: the snapshot's day is within 3 days (it may still weigh layer 2).
+- `C.snapDiff(old, new, gap, mine)`: one base item's pair. Listings match by price, bands high to low (a band only falls); a vanished one is yours (its price in `mine`, consumed once), a relist (its group has a new listing), sold (`gap + 60 < C.BAND_MIN[band]`), late (band 0 and gap at most 1800 s) or not counted. Returns `{ early, late, new, sales = { { p, g } } }`.
+- `C.salesList(str, today)` / `C.salesPush(str, today, adds)`: `"day:price[:group]"` joined by `","`, oldest first, `:group` left out for group `0`; only days after `today - 14`, at most the 10 newest. `C.soldToSales(sold, sales, today)`: one house's old `db.sold` into its sales map, dated today.
+- `C.sfxSamples(tok, med, nameOf)`: one item's ratios of each suffix name's median over the item's median of every listing; groups sharing a name are pooled; under 2 names give none. `C.sfxFactor(samples)`: their median, clamped 0.25-4, 2 decimals; nil under 10 samples.
 
 ### Statistics
 - `C.median(list)`: works on a sorted copy. With an even count it returns `math.floor((a+b)/2)`. An empty list gives `nil`.
@@ -62,12 +73,14 @@ Functions:
   - `listings`: `n` of the latest point.
 - `C.daysToSell(cheaper, salesPerDay)`: `(cheaper+1)/salesPerDay`, or `nil` if `salesPerDay` is nil or 0.
 
-### Scan-pair sale prices
-- `C.pushSold(str, price, keep)`: `str` is a comma list of the last early-vanish prices. It appends `price`, keeps the newest `keep` (default 10), and returns the new string. `C.soldList(str)` returns an array of numbers.
+### Retired
 - The market value `C.marketValue` (sources E, M, S), `C.deal` and `C.isHit` were retired in v2 phase 1: the fair value below replaces them.
+- `C.prune`, `C.pushSold`, `C.soldList`, `C.fingerprint` and `C.scanDiff` were retired in v2 phase 2a: `C.trimHistory`, the sales codec and `C.snapDiff` replace them.
 
 ### Fair value (v2 phase 1, docs/V2_PHASE1_SPEC.md 5)
-`C.itemEncode` / `C.itemDecode` (the `db.items` string), `C.simGroup`, `C.near`, `C.usual`, `C.ownLayer`, `C.fair`, `C.band`, `C.profit`, `C.goodBuy`, `C.verdict`, `C.rowOrder`, `C.insertSorted`, `C.ARMOR_SLOTS`, `C.armorFilters`, `C.fits` and `C.nextAction`, as V2_PHASE1_SPEC.md 5.10 defines them.
+`C.itemEncode` / `C.itemDecode` (the `db.items` string), `C.simGroup`, `C.near`, `C.usual`, `C.ownLayer`, `C.fair`, `C.band`, `C.profit`, `C.goodBuy`, `C.verdict`, `C.rowOrder`, `C.insertSorted`, `C.ARMOR_SLOTS`, `C.armorFilters`, `C.fits` and `C.nextAction`, as V2_PHASE1_SPEC.md 5.10 defines them, with phase 2a's changes (V2_PHASE2A_SPEC.md 6.2-6.5):
+- `C.ownLayer(hist, today, asks, price, listed)`: with `listed` (the snapshot's sorted prices) the weight is its listings less one per open ask and one at the judged price, matched by price (`>= 3`, max 10), and `list` holds them; `listed` nil keeps phase 1's rule.
+- `C.fair(L)`: T holds each price of `own.list` (else `own.med`); `p25` and `p75` of T when it has 3 or more; `L.factor` scales the weighted value only (evidence, T and the snipe test stay unscaled); returns `factor`.
 
 ### Deal maths
 - `C.maxBuy(R, o)`: returns `math.floor(net / (1+R))` (Ideas.lua's REPEAT WINNER). `o = {market, cut, deposit, str, copperOK}`:
@@ -84,18 +97,6 @@ Functions:
   - `why` is `"new"` if the key is not in `prev`, `"cheaper"` if `min` dropped, or `"more"` if `qty` rose (in that priority).
   - Unchanged rows aren't flagged. An unchanged second pass flags nothing.
 - `C.nextAction(st, ahOpen, ready, n, now)` (v2 phase 1; replaces `C.pressNext`): the first that applies of `"closed"`, `"none"`, `"busy"` (nothing is queued and `st` is unchanged), `"wait"` (a page asked for under 5 s ago), `"more"` (Snipe owns an incomplete browse), `"again"` (its browse was replaced), else `st.i = st.i % n + 1` and `"query", st.i`.
-
-### Full-scan diff (supply and demand)
-- `C.scanDiff(prev, cur)`: both map a fingerprint to an entry `{key=, seller=, buyout=, bucket=}`.
-  - The fingerprint is `C.fingerprint(key, seller, buyout, count)`, which is `key.."|"..seller.."|"..buyout.."|"..count`.
-  - `bucket` is the AH time-left band: 1 = short (under 30 min), 2, 3, 4 = longest.
-  - Returns `byKey`, a table mapping key to `{new=0, early=0, late=0, earlyPrices={}}`:
-    - **New:** a fingerprint in `cur` and not in `prev` adds 1 to `new`.
-    - **Vanished:** a fingerprint in `prev` and not in `cur` is one of these:
-      - **relist:** if the same `key` and `seller` has a fingerprint in `cur` that isn't in `prev`, it is not counted at all. An empty or nil `seller` (Forever hides owners) never counts as a relist;
-      - **late:** otherwise, if `bucket == 1`, it adds 1 to `late`;
-      - **early:** otherwise it adds 1 to `early`, and the unit buyout (`buyout`) is appended to `earlyPrices`.
-  - The caller only calls this when the two scans are at most 30 minutes apart.
 
 ### Market view (phase 4, docs/PHASE4_SPEC.md)
 - **Hour rows.** A string of 24 fields `"a:b"` (server hours 0-23) joined by `","`, two counters per hour. Scan.lua keeps one table per day: `rows[day] = { m = <minutes:pairs row>, [classID] = <new:early row> }`.
@@ -165,7 +166,7 @@ Suggestion cards for the Ideas tab. Pure like the files above; it also uses `ns.
 - `now` (epoch seconds), `today` (day number), `house` (`"F"` or `"G"`, where the player is);
 - `cut = { F, G }`, `k` (deposit multipliers, as `C.depositEstimate`), `copperOK`;
 - `flips`, `open`, `items`: `QF.ledger()`'s `r.flips`, `r.open` and `r.items`;
-- `info`: name -> `{ market = { F, G }, src = { F, G }, st, sold, vendor, base, slot }`: both houses' `QF.market` value and source letter, this house's `C.stats`, this house's early-vanish prices (`C.soldList`), the vendor price and base name (`GetItemInfo`), and the equip slot's label (`GetItemInfoInstant`'s equipLoc as its global string, cached per name; nil for none). `market` and `src` are always tables; any value may be nil;
+- `info`: name -> `{ market = { F, G }, src = { F, G }, st, sold, vendor, base, slot }`: both houses' `QF.market` value and source letter, this house's `C.stats`, this house's scan-detected sale prices (`QF.scanSalePrices`), the vendor price and base name (`GetItemInfo`), and the equip slot's label (`GetItemInfoInstant`'s equipLoc as its global string, cached per name; nil for none). `market` and `src` are always tables; any value may be nil;
 - `owned`: `{ name, status, yours, low }` per owned auction, `status` as the Sell tab shows it (`"sold"`, `"lowest"`, `"undercut"`, `"unchecked"`);
 - `flooded`: this house's `db.flooded.list` (`{ name, n, ratio }`), else empty;
 - `hours`: `QF.hours()` (`early` and `mins`, 0-23), or nil;
@@ -195,12 +196,12 @@ Every function above has at least one test, and these cases are required:
 - the `keyFromLink` examples and the uniqueID/linkLevel invariance;
 - encode/decode round trip;
 - `commitDay` merging the same day, appending a new day, and trimming;
-- `prune` deleting empty keys;
+- the trimmed codec (4-8 fields read, trailing zeros dropped) and `trimHistory` (variant keys gone, idempotent);
 - the fair-value functions: every threshold boundary, the never-circular rules, the Lofty example and the plate fixture totals (V2_PHASE1_SPEC.md 12.8);
 - `maxBuy`;
 - an unchanged second `browseDiff` pass flagging nothing;
 - the `nextAction` rules: closed, busy (no state change), wait, more, again and wrap-around;
-- `scanDiff` new, early, late and relist;
+- `snapDiff`: every band window at its 60 s margin, late, band-aware matching, the relist guard per group, your own asks consumed once; the sales caps; `sfxFactor` at 9 and 10 samples and its clamp; `upkeep` idempotent;
 - `replay`: buy then post then sold, post with no buy (farmed), post then expired then post then sold (both deposits counted), cancel cost, and two lots of the same name matched FIFO;
 - the `csv` quoting;
 - `tests/ideas_test.lua`: each Ideas rule at its threshold and just below it, and silent on thin data; ids; the dismissal expiry and title change; the sort; REPEAT WINNER's maxPct, FOCUS's per-day and GOBLIN AH's cut and deposit maths.

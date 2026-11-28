@@ -639,27 +639,11 @@ function C.insertSorted(list, x, less)
   return lo
 end
 
--- Selling. A suggested buyout matches the lowest other listing (equal prices sell newest first), else the market
--- value, else nil; never below vendor + 1 copper, and in whole silver where the AH takes no copper.
-function C.suggestBuyout(lowest, market, vendor, copperOK)
-  local p = lowest or market
-  if not p then return nil end
-  p = math.max(p, (vendor or 0) + 1)
-  return copperOK and p or math.ceil(p / 100) * 100
-end
-
--- The sale price that pays back cost + deposits so far.
+-- Selling: the sale price that pays back cost + deposits so far.
 function C.breakEven(basis, cut) return math.ceil(basis / (1 - cut)) end
 
 -- What a sale pays before the deposit refund: the buyout less the AH cut, rounded down as the mail does.
 function C.netSale(buyout, cut) return buyout - math.floor(buyout * cut) end
-
--- Duration index 1|2|3 (2 h / 8 h / 24 h) for an item that sells in about `days` days; 24 h without sales data.
-function C.suggestDuration(days)
-  if days and days <= 2 / 24 then return 1 end
-  if days and days <= 8 / 24 then return 2 end
-  return 3
-end
 
 -- Undercut by (yours - lowest): relisting at the lowest gains less than the cancel cost plus a new deposit.
 function C.relistLoses(yours, lowest, cut, cancelCost, deposit)
@@ -1064,4 +1048,155 @@ function C.readBack(s)
     .. ((s.maxPct or 0) > 0 and ("at most " .. pctText(s.maxPct) .. " of fair value") or "under fair value") .. " with "
     .. ((s.minProfit or 0) > 0 and ("at least " .. goldText(s.minProfit) .. " profit") or "any profit") .. " and "
     .. EV_WORDS[s.minEv or "Some"] .. "."
+end
+
+-- Sell pricing (docs/V2_PHASE3_SPEC.md 6) ---------------------------------------------------------------
+-- Money in copper. L = the similar listings { p, same, base } (5): same suffix, the row's own base item.
+
+local ORD = { "st", "nd", "rd" }
+function C.ordinal(n)
+  local t = n % 100
+  return n .. (t >= 11 and t <= 13 and "th" or ORD[n % 10] or "th")
+end
+
+-- The markup over sold flips with an ask and a fair value: their median ask / fair (2 decimals) from 10 such flips;
+-- 1.25 and default = true below that.
+function C.sellMarkup(flips)
+  local r = {}
+  for _, f in ipairs(flips or {}) do
+    if (f.ask or 0) > 0 and (f.fair or 0) > 0 then r[#r + 1] = f.ask / f.fair end
+  end
+  local n = #r
+  if n < 10 then return 1.25, n, true end
+  table.sort(r)
+  local m = n % 2 == 1 and r[(n + 1) / 2] or (r[n / 2] + r[n / 2 + 1]) / 2
+  return math.floor(m * 100 + 0.5) / 100, n, false
+end
+
+-- Your last sale of this item + suffix (key) sold in the last 14 days: the newest one's unit ask, and how many.
+function C.lastSale(flips, key, now)
+  local ask, at, n = nil, nil, 0
+  for _, f in ipairs(flips or {}) do
+    if key and f.key == key and f.ask and f.sellT and f.sellT >= now - 14 * 86400 then
+      n = n + 1
+      if not at or f.sellT > at then ask, at = f.ask, f.sellT end
+    end
+  end
+  return ask, n
+end
+
+-- Your usual: the last sale, else markup x fair floored to the silver (+1e-6: 10000 * 1.13 is 11299.999...), else nil.
+function C.sellUsual(last, fair, m)
+  if last then return last, "last" end
+  if fair then return C.floorSilver(math.floor(fair * m + 1e-6)), "markup" end
+end
+
+-- A price raised to the floor, and up to whole silver where the AH takes no copper.
+local function floored(r, p)
+  p = math.max(p, r.floor)
+  return r.copperOK and p or math.ceil(p / 100) * 100
+end
+
+-- o = { fair, L, last, markup, basis, vendor, cut, copperOK }; 80% and 50% of fair compared in whole numbers.
+function C.sellPrice(o)
+  local fair, L = o.fair, o.L or {}
+  local r = { fair = fair, copperOK = o.copperOK, cheap = 0, counted = #L }
+  r.usual, r.usualWhy = C.sellUsual(o.last, fair, o.markup)
+  r.floor = math.max(o.basis and C.breakEven(o.basis, o.cut or 0.05) or 0, (o.vendor or 0) + 1)
+  local t
+  if fair then
+    local S, near = {}, nil
+    r.cheapUnder = math.floor(fair / 2)
+    for _, e in ipairs(L) do
+      if e.p * 5 >= fair * 4 and (not near or e.p < near) then near = e.p end
+      if e.p * 2 >= fair then S[#S + 1] = e.p else r.cheap = r.cheap + 1 end
+    end
+    r.quick, r.counted, t = near and math.min(near - 100, fair) or fair, #S, r.usual
+    if #S >= 3 then
+      r.cap = C.quantile(S, 0.75)
+      t = math.min(r.usual, math.max(fair, r.cap - 100))
+      r.capped = t < r.usual
+      r.fairFloor = r.capped and r.cap - 100 < fair
+    end
+    for _, e in ipairs(L) do
+      if e.same and e.p * 5 >= fair * 4 and e.p <= t and (not r.rival or e.p < r.rival) then r.rival = e.p end
+    end
+    if r.rival then t = r.rival - 100 end
+  elseif #L >= 3 then
+    local Lp = {}
+    for i, e in ipairs(L) do Lp[i] = e.p end
+    t, r.step = C.quantile(Lp, 0.75) - 100, 1
+  else
+    for _, e in ipairs(L) do
+      if e.base and (not r.cheapest or e.p < r.cheapest) then r.cheapest = e.p end
+    end
+    if r.cheapest then t, r.step = r.cheapest - 100, 2 else t, r.step = r.floor, 3 end
+  end
+  r.target, r.held = t, t < r.floor
+  r.price = floored(r, t)
+  return r
+end
+
+-- The ruler points { name, price }, each floored like the price; Quick and Fair need a fair value, Your usual a source.
+local POINTS = { "quick", "fair", "suggested", "usual" }
+function C.sellChoices(r)
+  local out = {}
+  for _, name in ipairs(POINTS) do
+    local p = name == "suggested" and r.target or r[name]
+    if p then out[#out + 1] = { name, floored(r, p) } end
+  end
+  return out
+end
+
+-- Rank among every similar listing, yours included and before equal prices: k of n, and the cheapest (nil if none).
+function C.sellRank(L, price)
+  local k, from = 1, nil
+  for _, e in ipairs(L) do
+    if e.p < price then k = k + 1 end
+    from = math.min(from or e.p, e.p)
+  end
+  return k, #L + 1, from
+end
+
+function C.rankText(k, n)
+  if n == 1 then return "None similar" end
+  if k == 1 then return "Cheapest of " .. n end
+  if k == n then return "Top of " .. n end
+  return C.ordinal(k) .. " of " .. n
+end
+
+-- The lowest and highest daily median listed price over the last 7 days of an h string, or nil.
+function C.listedBand(hist, today)
+  local lo, hi
+  for _, p in ipairs(C.decode(hist)) do
+    if p.d > today - 7 and p.med > 0 then lo, hi = math.min(lo or p.med, p.med), math.max(hi or p.med, p.med) end
+  end
+  return lo, hi
+end
+
+-- The Sell ruler over W px (9.3). band = { lo, hi } or nil, points = C.sellChoices(r). Ticks: one per distinct x,
+-- the highest kind there (same > other > cheap; a listing under fair / 2 is cheap whatever its suffix).
+local KIND = { cheap = 1, other = 2, same = 3 }
+function C.sellRuler(price, L, band, fair, points, W)
+  local mn, mx = price, price
+  local function span(v) if v then mn, mx = math.min(mn, v), math.max(mx, v) end end
+  for _, e in ipairs(L) do span(e.p) end
+  if band then span(band[1]); span(band[2]) end
+  span(fair)
+  for _, pt in ipairs(points) do span(pt[2]) end
+  local lo, hi = math.floor(mn * 9 / 50000) * 5000, math.ceil(mx * 21 / 100000) * 5000 -- x 0.9 and x 1.05, exactly
+  if hi == lo then hi = lo + 5000 end
+  local function X(v) return math.max(0, math.min(W, math.floor((v - lo) * W / (hi - lo) + 0.5))) end
+  local at, ticks = {}, {}
+  for _, e in ipairs(L) do
+    local x, kind = X(e.p), fair and e.p * 2 < fair and "cheap" or e.same and "same" or "other"
+    if not at[x] or KIND[kind] > KIND[at[x]] then at[x] = kind end
+  end
+  for x, kind in pairs(at) do ticks[#ticks + 1] = { x = x, kind = kind } end
+  table.sort(ticks, function(a, b) return a.x < b.x end)
+  local pts = {}
+  for i, pt in ipairs(points) do pts[i] = { name = pt[1], p = pt[2], x = X(pt[2]) } end
+  local b1 = band and X(band[1])
+  return { lo = lo, hi = hi, X = X, ticks = ticks, fair = fair and X(fair), price = X(price), points = pts,
+    band = band and { b1, math.max(b1 + 3, X(band[2])) } }
 end

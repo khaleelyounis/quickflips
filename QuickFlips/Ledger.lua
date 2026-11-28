@@ -3,8 +3,9 @@ local L = {}
 
 -- Replay events into closed flips and open lots. One global lot list in creation order
 -- (events are time-sorted), so "oldest first" and per-name FIFO both fall out of a scan.
+-- r.cancels: { key, ask, t } for each cancel mail that unposted a lot with an ask (a cancel is not a sale, Scan.lua).
 function L.replay(events)
-  local lots, flips = {}, {}
+  local lots, flips, cancels = {}, {}, {}
 
   -- posted: true = only posted lots, false = only unposted, nil = any
   local function oldest(name, posted)
@@ -30,9 +31,11 @@ function L.replay(events)
       lot.posted = true
       if ev.amt then lot.ask = math.floor(ev.amt / math.max(ev.qty or 1, 1)) end -- the unit buyout asked (fair value)
       lot.key = ev.key or lot.key
+      lot.fair = ev.fair or lot.fair -- the fair value when posted (Sell's markup)
     elseif ev.e == "expired" or ev.e == "cancel" then
       local lot = oldest(name, true)
       if lot then
+        if ev.e == "cancel" and lot.ask then cancels[#cancels + 1] = { key = lot.key, ask = lot.ask, t = t } end
         lot.sunk = lot.sunk + (ev.cost or 0)
         lot.posted, lot.ask = false, nil
       end
@@ -53,11 +56,11 @@ function L.replay(events)
       flips[#flips + 1] = {
         name = name, buyT = lot.buyT, sellT = t, cost = lot.cost, sunk = lot.sunk, net = net,
         posts = lot.posts, farmed = lot.farmed, profit = profit,
-        roi = basis ~= 0 and profit / basis or nil, held = t - lot.buyT, ask = lot.ask, key = lot.key,
+        roi = basis ~= 0 and profit / basis or nil, held = t - lot.buyT, ask = lot.ask, key = lot.key, fair = lot.fair,
       }
     end
   end
-  return { flips = flips, open = lots }
+  return { flips = flips, open = lots, cancels = cancels }
 end
 
 local function median(list)

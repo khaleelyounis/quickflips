@@ -702,6 +702,12 @@ local function makeTable(parent, t)
     end
     if box.empty then box.empty:SetShown(#all == 0) end
   end
+  -- The visible room: n rows of the t.rows built (the rows past it hide, as any row that doesn't fit).
+  function box.setRows(n)
+    room = n * t.h
+    box:SetHeight(head + room + 3)
+    box.refresh()
+  end
   box:EnableMouseWheel(true)
   box:SetScript("OnMouseWheel", function(_, delta)
     box.offset = box.offset - delta
@@ -2757,8 +2763,8 @@ local function create()
   scanBtn:SetPoint("RIGHT")
   tip(scanBtn, function() return QF.ahOpen and "Full scan of the Auction House. Sends 1 scan (once every 15 min)." or AH_ONLY end)
 
-  -- pages: content runs y 68-610; the re-hosted ones keep their phase 2a layout 16 px lower (11.1)
-  local REHOSTED = { ideas = true, market = true, sell = true }
+  -- pages: content runs y 68-610; the re-hosted ones keep their phase 2a layout 16 px lower (11.1); Sell is v2 (phase 3)
+  local REHOSTED = { ideas = true, market = true }
   for _, t in ipairs(TABS) do
     local pg = CreateFrame("Frame", nil, panel)
     pg:SetPoint("TOPLEFT", 0, REHOSTED[t[1]] and -16 or 0)
@@ -2886,5 +2892,5 @@ QF.ui = { label = label, line = line, button = button, pick = pick, inset = inse
   C = C, rgb = rgb, FONTS = FONTS, BANDS = BANDS, ALERT = ALERT, CHECK = CHECK, text = text, fill = fill, edge = edge,
   tip = tip, btn = btn, setKind = setKind, relabel = relabel, seg = seg, square = square, pips = pips, chip = chip,
   badge = badgeOf, vchip = vchip, keycap = keycap, styled = styled, ruler = ruler, funnel = funnel, ARROW = ARROW,
-  ARROW_UP = ARROW_UP, ARROW_DOWN = ARROW_DOWN,
+  ARROW_UP = ARROW_UP, ARROW_DOWN = ARROW_DOWN, NOUNS = NOUNS, ago = ago,
   addSearch = addSearch, select = function(s) selected = s end }

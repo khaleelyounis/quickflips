@@ -742,6 +742,18 @@ T("QF.ledger: 7/30/all summaries; nameless entries are named first or left out",
   eq(#led.open, 1); eq(led.open[1].name, "Glorious Shoulder Pads of the Defender", "named on the next build")
 end)
 
+T("QF.ledger: r.cancels by itemID from each cancel mail that unposted a lot with an ask (phase 3, the scan's pairing)", function()
+  local W = newWorld(nil)
+  W.fire("ADDON_LOADED", "QuickFlips")
+  local QF, log = W.QF, W.QF.db.log
+  log[#log + 1] = { t = W.time - 300, e = "buy", name = "Belt", amt = 100 }
+  log[#log + 1] = { t = W.time - 200, e = "post", name = "Belt", amt = 39900, key = "3842:b7", dep = 5 }
+  log[#log + 1] = { t = W.time - 100, e = "cancel", name = "Belt" }
+  local led = QF.ledger()
+  eq(#led.cancels[3842], 1); eq(led.cancels[3842][1].ask, 39900); eq(led.cancels[3842][1].t, W.time - 100)
+  eq(QF.ctx().cancels, led.cancels, "QF.ctx carries them")
+end)
+
 T("a nameless post is named before its sold mail is matched", function()
   local W = newWorld(nil)
   W.fire("ADDON_LOADED", "QuickFlips")

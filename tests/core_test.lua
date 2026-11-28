@@ -391,20 +391,6 @@ T("volatilityLabel and trendText", function()
   eq(C.trendText(st.trend), "|cffff4a3a-3%|r", "7-day median 94 over 14-day median 97")
 end)
 
-T("selling: suggestBuyout matches the lowest, floors at vendor + 1c, falls back to the market, else nil", function()
-  local C = ns.Core
-  eq(C.suggestBuyout(35000, 40000, 500, true), 35000, "match the lowest other listing")
-  eq(C.suggestBuyout(nil, 40000, 500, true), 40000, "no listing: the market value")
-  eq(C.suggestBuyout(nil, nil, 500, true), nil, "neither: empty")
-  eq(C.suggestBuyout(1500, 40000, 2000, true), 2001, "below vendor: vendor + 1c")
-  eq(C.suggestBuyout(nil, 1500, 2000, true), 2001, "a market value below vendor: floored too")
-  eq(C.suggestBuyout(2000, nil, 2000, true), 2001, "at vendor: vendor + 1c")
-  eq(C.suggestBuyout(2001, nil, 2000, true), 2001, "vendor + 1c itself")
-  eq(C.suggestBuyout(300, nil, nil, true), 300, "no vendor price")
-  eq(C.suggestBuyout(35050, nil, 500, false), 35100, "no copper at this AH: up to whole silver")
-  eq(C.suggestBuyout(35000, nil, 500, false), 35000)
-end)
-
 T("selling: breakEven, netSale (5% floor), receive and profit", function()
   local C = ns.Core
   eq(C.breakEven(15000, 0.05), 15790, "ceil(15000 / 0.95)")
@@ -419,20 +405,6 @@ T("selling: breakEven, netSale (5% floor), receive and profit", function()
   eq(C.netSale(35000, 0.05) + 300, 33550)
   eq(C.netSale(C.breakEven(15000, 0.05), 0.05) - 15000 >= 0, true, "selling at break-even loses nothing")
   eq(C.netSale(C.breakEven(15000, 0.05) - 2, 0.05) - 15000 < 0, true, "two copper less does (the floored cut can make it 1c high)")
-end)
-
-T("selling: suggestDuration boundaries (2 h at <= 2/24 day, 8 h at <= 8/24, else 24 h)", function()
-  local C = ns.Core
-  eq(C.suggestDuration(nil), 3, "no sales data: 24 h")
-  eq(C.suggestDuration(2 / 24), 1, "2 h")
-  eq(C.suggestDuration(C.daysToSell(0, 12)), 1, "12 sales a day: 2 h")
-  eq(C.suggestDuration(2 / 24 + 1e-9), 2, "just over 2 h: 8 h")
-  eq(C.suggestDuration(C.daysToSell(0, 11)), 2)
-  eq(C.suggestDuration(8 / 24), 2, "8 h")
-  eq(C.suggestDuration(C.daysToSell(0, 3)), 2, "3 sales a day: 8 h")
-  eq(C.suggestDuration(8 / 24 + 1e-9), 3, "just over 8 h: 24 h")
-  eq(C.suggestDuration(5), 3)
-  eq(C.suggestDuration(0), 1)
 end)
 
 T("selling: relistLoses when the undercut x (1 - cut) is below cancel cost + a new deposit", function()
@@ -1183,4 +1155,237 @@ T("verdict: lost is the deposit lost at the sell-through", function()
   eq(C.verdict(50000, f, PLATE, { cut = 0.05, deposit = 2534, str = 0.5 }).lost, 2534, "posts 2: one deposit lost")
   eq(C.verdict(50000, f, PLATE, { cut = 0.05, deposit = 2534, str = 1 }).lost, 0, "sells every time")
   eq(C.verdict(50000, f, PLATE, { cut = 0.05, deposit = 2534 }).lost, 2534, "no sell-through: 0.5")
+end)
+
+-- Sell pricing (docs/V2_PHASE3_SPEC.md 6) -------------------------------------------------------------
+local function listings(spec) -- { { prices, same, base }, ... } -> L
+  local L = {}
+  for _, g in ipairs(spec) do
+    for _, p in ipairs(g[1]) do L[#L + 1] = { p = p, same = g[2], base = g[3] } end
+  end
+  return L
+end
+local function sell(fair, basis, L, more)
+  local o = { fair = fair, basis = basis, L = L, markup = 1.25, cut = 0.05, vendor = 1500, copperOK = true }
+  for k, v in pairs(more or {}) do o[k] = v end
+  return C.sellPrice(o)
+end
+local LOFTY_L = listings({ { { 62100, 64500, 70000 }, false, true }, { { 18700, 22000, 70000, 70000, 75000, 79000 } },
+  { { 25500, 79900, 79900, 95000 } }, { { 50000 } }, { { 100000 } } })
+
+T("sell: ordinal and rankText", function()
+  local want = { [1] = "1st", [2] = "2nd", [3] = "3rd", [4] = "4th", [10] = "10th", [11] = "11th", [12] = "12th", [13] = "13th",
+    [20] = "20th", [21] = "21st", [22] = "22nd", [23] = "23rd", [100] = "100th", [101] = "101st", [111] = "111th", [112] = "112th",
+    [113] = "113th", [122] = "122nd" }
+  for n, s in pairs(want) do eq(C.ordinal(n), s) end
+  eq(C.rankText(1, 1), "None similar")
+  eq(C.rankText(1, 3), "Cheapest of 3")
+  eq(C.rankText(5, 5), "Top of 5")
+  eq(C.rankText(12, 16), "12th of 16")
+  eq(C.rankText(2, 3), "2nd of 3")
+end)
+
+T("sell: sellRank counts every listing, yours included and before equal prices", function()
+  local k, n, from = C.sellRank(LOFTY_L, 79800)
+  eq(k, 12, "Lofty: 11 cheaper, cheap ones included"); eq(n, 16, "15 listings + yours"); eq(from, 18700)
+  k, n, from = C.sellRank(listings({ { { 300, 200, 100, 200 } } }), 200)
+  eq(k, 2, "ties: yours first"); eq(n, 5); eq(from, 100)
+  k, n, from = C.sellRank({}, 5000)
+  eq(k, 1); eq(n, 1); eq(from, nil)
+  eq(C.rankText(C.sellRank({}, 5000)), "None similar")
+end)
+
+T("sell: sellMarkup is the median ask / fair from 10 flips, else the 1.25 default", function()
+  local flips = {}
+  for i = 1, 9 do flips[i] = { ask = 10000 + 1000 * i, fair = 10000 } end
+  local m, n, def = C.sellMarkup(flips)
+  eq(m, 1.25); eq(n, 9); eq(def, true, "9 flips: the default")
+  flips[10] = { ask = 10000, fair = 10000 } -- ratios 1.0 .. 1.9
+  m, n, def = C.sellMarkup(flips)
+  eq(m, 1.45, "10 flips: the mean of the middle two"); eq(n, 10); eq(def, false)
+  flips[11] = { ask = 20000, fair = 10000 }
+  eq((C.sellMarkup(flips)), 1.5, "odd: the middle one")
+  flips[12] = { ask = 5000 }; flips[13] = { ask = 5000, fair = 0 }; flips[14] = { fair = 10000 }; flips[15] = { ask = 0, fair = 10000 }
+  m, n = C.sellMarkup(flips)
+  eq(m, 1.5, "no ask, no fair, fair 0 and ask 0 skipped"); eq(n, 11)
+  local r = {}
+  for i = 1, 11 do r[i] = { ask = i == 6 and 12345 or (i < 6 and 10000 or 20000), fair = 10000 } end
+  eq((C.sellMarkup(r)), 1.23, "2 decimals: 1.2345")
+  r[6].ask = 12360
+  eq((C.sellMarkup(r)), 1.24, "rounded: 1.236")
+  eq((C.sellMarkup(nil)), 1.25)
+end)
+
+T("sell: lastSale is this key's newest sale in 14 days; sellUsual prefers it, else markup x fair to the silver", function()
+  local now = 2000000000
+  local flips = {
+    { key = "100:b1", ask = 120000, sellT = now - 3 * 86400 },
+    { key = "100:b1", ask = 129900, sellT = now - 86400 },
+    { key = "100:b2", ask = 150000, sellT = now }, -- another suffix, newer
+    { key = "100:b1", ask = 99999, sellT = now - 14 * 86400 - 1 },
+    { key = "100:b1", ask = 88888, sellT = now - 14 * 86400 },
+    { key = "100:b1", sellT = now }, -- no ask
+  }
+  local ask, n = C.lastSale(flips, "100:b1", now)
+  eq(ask, 129900, "the newest of this key"); eq(n, 3, "14 days exactly counts, a second more doesn't")
+  ask, n = C.lastSale(flips, "100:b3", now)
+  eq(ask, nil, "another suffix's sale is never used"); eq(n, 0)
+  eq((C.lastSale({ { ask = 5 , sellT = now } }, nil, now)), nil, "no key matches nothing")
+  local p, why = C.sellUsual(129900, 117900, 1.25)
+  eq(p, 129900); eq(why, "last")
+  p, why = C.sellUsual(nil, 69900, 1.25)
+  eq(p, 87300, "87,375 floored to the silver"); eq(why, "markup")
+  eq((C.sellUsual(nil, 10000, 1.13)), 11300, "float noise: 10000 x 1.13")
+  eq((C.sellUsual(nil, nil, 1.25)), nil)
+end)
+
+T("sell: sellPrice on the Sell mockup's rows (6.4)", function()
+  local r = sell(69900, 26969, LOFTY_L)
+  eq(r.usual, 87300); eq(r.usualWhy, "markup")
+  eq(r.cheap, 3); eq(r.cheapUnder, 34950); eq(r.counted, 12)
+  eq(r.cap, 79900); eq(r.target, 79800); eq(r.price, 79800, "Lofty 7g 98s")
+  eq(r.capped, true); eq(r.fairFloor, false); eq(r.rival, nil); eq(r.quick, 62000); eq(r.step, nil)
+  eq(r.held, false); eq(r.floor, 28389)
+  eq(C.rankText(C.sellRank(LOFTY_L, r.price)), "12th of 16")
+  eq(C.sellRank(LOFTY_L, r.usual), 14, "Your usual would be 14th")
+
+  local CL = listings({ { { 125000, 57500, 27500, 225600 }, false, true } })
+  r = sell(117900, 56000, CL, { last = 129900 })
+  eq(r.usual, 129900); eq(r.usualWhy, "last"); eq(r.cheap, 2); eq(r.counted, 2)
+  eq(r.cap, nil, "S = 2 < 3: no cap"); eq(r.capped, nil); eq(r.price, 129900, "Commander's 12g 99s")
+  local k, n, from = C.sellRank(CL, r.price)
+  eq(k, 4); eq(n, 5); eq(from, 27500)
+
+  local EL = listings({ { { 60000 }, true, true }, { { 60000, 129900 }, false, true },
+    { { 26600, 30000, 64200, 64200, 70000, 75000 } }, { { 40000, 40000, 45000 } } })
+  r = sell(63400, 32500, EL)
+  eq(r.usual, 79200); eq(r.cheap, 2); eq(r.cap, 70000); eq(r.rival, 60000); eq(r.target, 59900); eq(r.price, 59900, "Emerald 5g 99s")
+  k, n, from = C.sellRank(EL, r.price)
+  eq(k, 6); eq(n, 13); eq(from, 26600)
+
+  local GP = { 11500, 12000, 13000 }
+  for i = 1, 20 do GP[#GP + 1] = 14000 + 1000 * i end
+  for _, p in ipairs({ 35000, 36000, 37000, 38000, 39000, 45000, 50000, 68900 }) do GP[#GP + 1] = p end
+  local GL = listings({ { GP } })
+  eq(#GL, 31)
+  r = sell(28600, 40000, GL)
+  eq(r.usual, 35700); eq(r.cheap, 3); eq(r.cheapUnder, 14300); eq(r.cap, 35000); eq(r.target, 34900)
+  eq(r.held, true); eq(r.floor, 42106); eq(r.price, 42106, "Glorious held at 4g 21s 06c")
+  k, n, from = C.sellRank(GL, r.price)
+  eq(k, 29); eq(n, 32); eq(from, 11500)
+
+  local HL = listings({ { { 45000, 52500 }, false, true } })
+  r = sell(nil, 31000, HL)
+  eq(r.step, 2); eq(r.cheapest, 45000); eq(r.price, 44900, "Hyperion Gauntlets 4g 49s"); eq(r.quick, nil); eq(r.fair, nil)
+  eq(C.rankText(C.sellRank(HL, r.price)), "Cheapest of 3")
+
+  local VL = listings({ { { 49900, 79900 }, false, true }, { { 21000, 22000, 23000, 24000, 25000, 26000, 28000, 30000, 32000,
+    34000, 35000, 36000, 37000, 38000, 39000, 40000, 45000 } } })
+  r = sell(51400, 20000, VL)
+  eq(r.usual, 64200); eq(r.cheap, 5); eq(r.counted, 14); eq(r.cap, 40000)
+  eq(r.price, 51400, "a cheap market never pushes below fair"); eq(r.capped, true); eq(r.fairFloor, true)
+  k, n, from = C.sellRank(VL, r.price)
+  eq(k, 19); eq(n, 20); eq(from, 21000)
+end)
+
+T("sell: the 3-in-4 cap, the cheap skip at half of fair, Quick and the same-suffix rival", function()
+  local function t(L, more) return sell(10000, nil, listings(L), more) end -- usual 12,500
+  eq(t({ { { 10000, 11000 } } }).price, 12500, "#S 2: usual stands")
+  local r = t({ { { 10000, 11000, 12000 } } })
+  eq(r.cap, 12000, "#S 3: the nearest-rank p75"); eq(r.price, 11900, "the cap applies, 1s under")
+  eq(t({ { { 13000, 14000, 15000 } } }).price, 12500, "a cap above usual: usual"); eq(t({ { { 13000, 14000, 15000 } } }).capped, false)
+  r = t({ { { 5000, 5000, 5000 } } })
+  eq(r.cheap, 0, "exactly fair / 2 counts"); eq(r.price, 10000, "capped at fair, never under"); eq(r.fairFloor, true)
+  r = t({ { { 4999, 4999, 4999 } } })
+  eq(r.cheap, 3, "under fair / 2: cheap"); eq(r.counted, 0); eq(r.price, 12500, "nothing counted: usual")
+  eq(C.sellRank(listings({ { { 4999, 4999, 4999 } } }), r.price), 4, "cheap ones still rank")
+  -- Quick
+  eq(t({ { { 8000 } } }).quick, 7900, "exactly 80% of fair: 1s under")
+  eq(t({ { { 7999 } } }).quick, 10000, "under 80%: none, so fair")
+  eq(t({ { { 12000 } } }).quick, 10000, "never above fair")
+  eq(t({ { { 9000, 8500, 7000 } } }).quick, 8400, "the cheapest at 80% or more")
+  -- the rival: same suffix, 80% of fair .. the target
+  eq(t({ { { 12500 }, true } }).price, 12400, "a rival exactly at the target counts")
+  eq(t({ { { 12600 }, true } }).rival, nil, "above the target: no rival")
+  eq(t({ { { 7900 }, true } }).price, 12500, "79% of fair: no rival")
+  eq(t({ { { 8000 }, true } }).price, 7900, "80% of fair: the rival, even under fair")
+  eq(t({ { { 9000 }, false } }).price, 12500, "another suffix is never the rival")
+  eq(t({ { { 11000, 9000 }, true } }).rival, 9000, "the cheapest rival")
+  r = t({ { { 10000, 11000, 12000, 13000 } }, { { 10500 }, true } }) -- S 5: cap 12000, target 11900; rival 10500
+  eq(r.cap, 12000); eq(r.rival, 10500); eq(r.price, 10400, "1s under the rival, under the capped target")
+  r = t({ { { 10000, 11000, 12000 } }, { { 11500 }, true } }) -- S 4: cap 11500, target 11400; 11500 is above it
+  eq(r.cap, 11500); eq(r.rival, nil); eq(r.price, 11400)
+end)
+
+T("sell: the no-fair fallback chain and the break-even floor", function()
+  local r = sell(nil, nil, listings({ { { 30000 }, false, true }, { { 40000, 50000 } } }))
+  eq(r.step, 1, "3 similar listings"); eq(r.target, 49900, "p75 of every listing - 1s"); eq(r.counted, 3)
+  r = sell(nil, nil, listings({ { { 20000 } }, { { 45000 }, false, true } }))
+  eq(r.step, 2); eq(r.cheapest, 45000, "the base item's own cheapest"); eq(r.price, 44900)
+  r = sell(nil, 31000, listings({ { { 20000 } } }))
+  eq(r.step, 3, "nothing of this item"); eq(r.price, 32632, "break-even"); eq(r.held, false)
+  eq(sell(nil, nil, {}, { vendor = 6100 }).price, 6101, "no basis: vendor + 1c")
+  eq(sell(nil, nil, {}, { vendor = false }).price, 1, "no vendor price: 1c")
+  r = sell(nil, 60000, listings({ { { 45000, 52500 }, false, true } }))
+  eq(r.step, 2); eq(r.held, true, "a fallback under break-even is held"); eq(r.price, 63158)
+  r = sell(28600, 40000, listings({ { { 30000 } } }), { copperOK = false })
+  eq(r.price, 42200, "no copper at this AH: rounded up, never under break-even")
+  eq(sell(nil, nil, listings({ { { 45050 }, false, true } }), { copperOK = false }).price, 45000, "44,950 up to 45,000")
+end)
+
+T("sell: sellChoices floors every point; Quick and Fair need fair value, Your usual a source", function()
+  local function names(c) local t = {} for i, x in ipairs(c) do t[i] = x[1] .. "=" .. x[2] end return table.concat(t, " ") end
+  eq(names(C.sellChoices(sell(69900, 26969, LOFTY_L))), "quick=62000 fair=69900 suggested=79800 usual=87300")
+  eq(names(C.sellChoices(sell(28600, 40000, listings({ { { 23000, 30000 } } })))),
+    "quick=42106 fair=42106 suggested=42106 usual=42106", "all held at break-even")
+  local HL = listings({ { { 45000, 52500 }, false, true } })
+  eq(names(C.sellChoices(sell(nil, 31000, HL))), "suggested=44900", "no fair, no sale: the fallback only")
+  eq(names(C.sellChoices(sell(nil, 31000, HL, { last = 50050 }))), "suggested=44900 usual=50050")
+  eq(names(C.sellChoices(sell(nil, 31000, HL, { last = 50050, copperOK = false }))), "suggested=44900 usual=50100")
+end)
+
+T("sell: listedBand is the low and high daily median of the last 7 days", function()
+  eq(select(2, C.listedBand(C.encode({ pt(98, 60000, 64500, 3, 0), pt(99, 61000, 62100, 2, 0) }), 100)), 64500)
+  local lo, hi = C.listedBand(C.encode({ pt(93, 1000, 1000, 1, 0), pt(98, 60000, 64500, 3, 0), pt(99, 61000, 62100, 2, 0) }), 100)
+  eq(lo, 62100, "7 days back ignored"); eq(hi, 64500)
+  lo, hi = C.listedBand(C.encode({ pt(94, 1000, 90000, 1, 0), pt(99, 0, 0, 0, 0) }), 100)
+  eq(lo, 90000, "6 days back counts; a 0 median is no listing"); eq(hi, 90000)
+  eq(C.listedBand("", 100), nil); eq(C.listedBand(nil, 100), nil)
+  eq(C.listedBand(C.encode({ pt(90, 1, 500, 1, 0) }), 100), nil)
+end)
+
+T("sell: sellRuler on Lofty (9.3), the tick dedupe, equal ends and the clamp", function()
+  local L = listings({ { { 62100, 64500, 70000 }, false, true }, { { 18700, 22000, 70000, 70000, 75000, 79000 } },
+    { { 25500, 79900, 79900, 95000 } }, { { 50000 } }, { { 100000 } } })
+  L[15].same = true -- the 100,000 is the same suffix (above the target: no rival): its tick draws gold
+  local r = sell(69900, 26969, L)
+  local R = C.sellRuler(r.price, L, { 62100, 64500 }, 69900, C.sellChoices(r), 400)
+  eq(R.lo, 15000); eq(R.hi, 105000); eq(R.fair, 244); eq(R.price, 288)
+  eq(R.band[1], 209); eq(R.band[2], 220)
+  local xs = {}
+  for i, p in ipairs(R.points) do xs[i] = p.name .. "=" .. p.x end
+  eq(table.concat(xs, " "), "quick=209 fair=244 suggested=288 usual=321")
+  eq(R.X(18700), 16); eq(R.X(100000), 378)
+  eq(#R.ticks, 12, "15 listings, 12 distinct x")
+  local tx = {}
+  for i, t in ipairs(R.ticks) do tx[i] = t.x .. t.kind:sub(1, 1) end
+  eq(table.concat(tx, " "), "16c 31c 47c 156o 209o 220o 244o 267o 284o 288o 356o 378s")
+  eq(R.X(-1e6), 0, "clamped at 0"); eq(R.X(1e9), 400, "clamped at W")
+  -- kinds at one x: same > other > cheap; a cheap listing is cheap whatever its suffix
+  local function kinds(L2, fair)
+    local t = {}
+    for i, k in ipairs(C.sellRuler(10000, L2, nil, fair, {}, 400).ticks) do t[i] = k.x .. k.kind end
+    return table.concat(t, " ")
+  end
+  eq(kinds({ { p = 4990 }, { p = 5000 } }, 10000), "133other")
+  eq(kinds({ { p = 5000 }, { p = 4990 } }, 10000), "133other")
+  eq(kinds({ { p = 4990 }, { p = 5000, same = true }, { p = 5000 } }, 10000), "133same")
+  eq(kinds({ { p = 4990, same = true } }, 10000), "133cheap")
+  eq(kinds({ { p = 4990 } }, nil), "133other", "no fair value: nothing is cheap")
+  R = C.sellRuler(0, {}, nil, nil, {}, 400)
+  eq(R.lo, 0); eq(R.hi, 5000, "equal ends widened by 5,000"); eq(#R.ticks, 0); eq(R.band, nil); eq(R.fair, nil)
+  R = C.sellRuler(44900, {}, nil, nil, { { "suggested", 44900 }, { "usual", 60000 } }, 400)
+  eq(R.lo, 40000, "no L: the price and points"); eq(R.hi, 65000)
+  R = C.sellRuler(10000, {}, { 10000, 10000 }, nil, {}, 400)
+  eq(R.band[2] - R.band[1], 3, "a one-price band is 3 px wide")
 end)

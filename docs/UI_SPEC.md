@@ -14,6 +14,8 @@ Translate the mockups into Blizzard widgets. The mockup fonts map to the game's 
 Do NOT build features the mockups show that don't exist yet. The Market, Sell and Ideas tabs, the TRAP badge, the Category dropdown, "Usable only", "Min sell-through", the price-cap radio, "Recipe not known", "Pet or mount not collected" and "Hide TRAP" are all later phases. If a control isn't backed by existing data, leave it out.
 
 > **Superseded in part by v2 phase 2b** (docs/V2_PHASE2B_SPEC.md): the panel is 760 x 620 with a Size setting and docks or floats; Snipe uses search chips, a one-row funnel, 38 px rows with % of fair chips and a detail strip; the search editor and the Ledger are rebuilt; Options sits behind the gear; there are no right-clicks. The sections below describe the phase 2-3 layout that phase 2b replaced, kept for the history of the rules they set.
+>
+> **And by v2 phase 3** (docs/V2_PHASE3_SPEC.md): the Sell tab is rebuilt on the 2b shell. *In your bags* lists every sellable item in bag order, each row priced (Suggested, Quick, Fair, Your usual), ranked among similar listings and posted with its own Post button; the selected row's detail has the Sell ruler, the reasoning and Similar listed now; Hide details shows about 11 rows. *Your auctions* is a second view of the same tab with status chips and Cancel buttons that show their cost. The layout preview (`tests/layout_preview.lua`) renders both views from `tests/fixtures/sell_sample.lua`.
 
 ## One panel with tabs
 - **Keep the panel.** It stays a single frame (`BasicFrameTemplateWithInset`, no global name, about 560 x 520, clamped) docked `TOPLEFT` to `AuctionHouseFrame`'s `TOPRIGHT`, exactly as today. The toggle button above the AH stays.

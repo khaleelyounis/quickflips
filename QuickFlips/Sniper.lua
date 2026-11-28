@@ -327,6 +327,7 @@ end
 
 local function onUpdated()
   local st = QF.snipe
+  if st.sellWait then st.sellWait = nil; return foreign() end -- the Sell tab's Check now: never Snipe's rows
   local list = C_AuctionHouse.GetBrowseResults()
   if not (st.query and st.current and ((#list > 0 and fits(list)) or (#list == 0 and st.waiting == "browse"))) then
     return foreign()
@@ -359,7 +360,7 @@ local function send(s)
   for _, x in ipairs(s.qualities) do quals[x] = true end
   st.query = { classes = q.itemClassFilters, qualities = quals, minLevel = s.minLevel, maxLevel = s.maxLevel }
   C_AuctionHouse.SendBrowseQuery(q)
-  st.current, st.waiting, st.sentAt, st.replaced, st.owned, st.full = s, "browse", GetTime(), nil, false, nil
+  st.current, st.waiting, st.sentAt, st.replaced, st.owned, st.full, st.sellWait = s, "browse", GetTime(), nil, false, nil, nil
   -- a new search starts empty: no pages, rows or counts of the last one while (or if never) its page 1 arrives
   st.page, st.showLeft, st.all, st.byKey, st.byID, st.rows, st.left, st.n = 0, false, {}, {}, {}, {}, {}, counts()
   st.filter = "match"
@@ -395,6 +396,14 @@ function QuickFlips_Next()
     send(list[i])
   end
   st.status = res
+  fire(QF.onDeals)
+end
+
+-- The Sell tab is about to send its own browse (Check now): Snipe no longer owns the browse, so Load more hides,
+-- the next press runs Snipe's search again from page 1, and the results that come next are not judged.
+function QF.browseTaken()
+  local st = QF.snipe
+  st.owned, st.sellWait = false, true
   fire(QF.onDeals)
 end
 

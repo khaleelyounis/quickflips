@@ -590,23 +590,21 @@ end
 local proxyMT = {}
 proxyMT.__index = function() return setmetatable({}, proxyMT) end
 proxyMT.__call = function() end
--- Sell.dc.html: the bags (backpack slots), item searches by itemID, Your auctions and their cancel costs
-local BAGS = { 9103, 9101, 9109 } -- the insignia and the chestpiece held in bags, the war axe 9 days (STALE)
-local function key(id) return { itemID = id, itemLevel = ITEMS[id][3], itemSuffix = 0, battlePetSpeciesID = 0 } end
-local function listing(id, buyout, own) return { auctionID = buyout, itemKey = key(id), itemLink = link(id), quantity = 1,
-  buyoutAmount = buyout, containsOwnerItem = own or false, containsAccountItem = false } end
-local SEARCH = {
-  [9103] = { listing(9103, 300000, true), listing(9103, 310000), listing(9103, 315000), listing(9103, 329900), listing(9103, 340000) },
-  [9109] = { listing(9109, 20000), listing(9109, 22500) },
-  [9104] = { listing(9104, 1410000) }, [9105] = { listing(9105, 110000) },
-}
-local OWNED = { -- every status: undercut (relisting loses), lowest, sold, unchecked
-  { auctionID = 1, itemKey = key(9104), itemLink = link(9104), status = 0, quantity = 1, buyoutAmount = 1500000, timeLeftSeconds = 19 * 3600 },
-  { auctionID = 2, itemKey = key(9105), itemLink = link(9105), status = 0, quantity = 1, buyoutAmount = 104000, timeLeftSeconds = 7 * 3600 },
-  { auctionID = 3, itemKey = key(9102), itemLink = link(9102), status = 1, quantity = 1, buyoutAmount = 98000 },
-  { auctionID = 4, itemKey = key(9107), itemLink = link(9107), status = 0, quantity = 1, buyoutAmount = 32000, timeLeftSeconds = 22 * 3600 },
-}
-local CANCEL = { [1] = 62000 } -- 90000 x 0.95 = 85500 < 62000 + the 24 h deposit 24000
+-- V2Sell / V2SellAuctions: the bags (BAG[bag][slot] = { id, sfx, count, guid }), Your auctions and their cancel costs
+local SELL = dofile(root .. "/tests/fixtures/sell_sample.lua")
+for id, it in pairs(SELL.items) do ITEMS[id] = { it[1], it[6] == 7 and 1 or 2, it[3] or 0, it[5], it[8] } end
+local BAG, OWNED, CANCEL, VENDOR = { [0] = {} }, {}, {}, {}
+local SLOTNAME = { [1] = "Head", [3] = "Shoulder", [5] = "Chest", [6] = "Waist", [7] = "Legs", [8] = "Feet", [9] = "Wrist", [10] = "Hands" }
+local function slotOf(loc) local b = BAG[loc.bagID]; return b and b[loc.slotIndex] end
+
+local TIMERS = {}
+local function elapse(sec) -- the timers of at most sec run once (the Sell tab's 5 s post timeout), the rest stay
+  local due = {}
+  for i = #TIMERS, 1, -1 do if TIMERS[i].sec <= sec then table.insert(due, 1, table.remove(TIMERS, i)) end end
+  for _, t in ipairs(due) do t.fn() end
+end
+local BROWSE = {}
+local KEYSFX = {} -- itemSuffix id -> " of the X": the suffixed name GetItemKeyInfo gives a browse row
 
 local ALLOWED = { QuickFlipsDB = true, SLASH_QUICKFLIPS1 = true, QuickFlips_Next = true,
   BINDING_HEADER_QUICKFLIPS = true, BINDING_NAME_QUICKFLIPS_NEXT = true }
@@ -644,16 +642,17 @@ G = {
   CreateColor = color,
   SlashCmdList = {},
   ITEM_QUALITY_COLORS = QCOLORS,
-  C_Timer = { After = function() end, NewTicker = function() return { Cancel = function() end, IsCancelled = function() end } end },
+  C_Timer = { After = function(sec, fn) TIMERS[#TIMERS + 1] = { sec = sec, fn = fn } end, -- run only by elapse(sec)
+    NewTicker = function() return { Cancel = function() end, IsCancelled = function() end } end },
   C_Item = stubbed("C_Item", {
     GetItemInfo = function(x)
       local id = idOf(x)
       local it = ITEMS[id]
-      if it then return it[1], link(id), it[2], it[3], 0, "Armor", "", 1, "", 134000 + id, it[4] end
+      if it then return it[1], link(id), it[2], it[3], 0, "Armor", "", it[5] or 1, "", 134000 + id, VENDOR[x] or it[4] end
     end,
     GetItemInfoInstant = function(x) return idOf(x) end,
     GetItemInventoryTypeByID = function() end,
-    GetItemInventorySlotInfo = function() end,
+    GetItemInventorySlotInfo = function(inv) return SLOTNAME[inv] end,
     GetItemNameByID = function(x) local it = ITEMS[idOf(x)]; return it and it[1] end,
     GetItemQualityByID = function(x)
       local it = ITEMS[idOf(x)]
@@ -663,34 +662,34 @@ G = {
     GetItemSubClassInfo = function(class, sub) -- the client's armor subclass names (the longest is the real test)
       return class == 4 and ({ [0] = "Miscellaneous", "Cloth", "Leather", "Mail", "Plate", [6] = "Shields" })[sub]
     end,
-    DoesItemExist = function(loc) return BAGS[loc.bag] ~= nil end,
-    GetItemGUID = function(loc) return "Item-" .. loc.bag end,
+    DoesItemExist = function(loc) return slotOf(loc) ~= nil end,
+    GetItemGUID = function(loc) local it = slotOf(loc); return it and it.guid end,
   }),
-  -- Sell.dc.html: three unposted lots in the bags (the backpack only), the item searches and Your auctions below
   C_Container = {
-    GetContainerNumSlots = function(bag) return bag == 0 and #BAGS or 0 end,
+    GetContainerNumSlots = function(bag) return BAG[bag] and BAG[bag].n or 0 end,
     GetContainerItemInfo = function(bag, slot)
-      local id = bag == 0 and BAGS[slot]
-      if id then return { hyperlink = link(id), iconFileID = 134000 + id, quality = ITEMS[id][2], isBound = false, itemID = id } end
+      local it = BAG[bag] and BAG[bag][slot]
+      if it then return { hyperlink = SELL.link(it.id, it.sfx), iconFileID = 134000 + it.id, quality = ITEMS[it.id][2], isBound = false,
+        itemID = it.id, stackCount = it.count or 1 } end
     end,
   },
   ItemLocation = { CreateFromBagAndSlot = function(_, bag, slot)
-    return { bag = slot, IsValid = function(self) return BAGS[self.bag] ~= nil end }
+    return { bagID = bag, slotIndex = slot, IsValid = function(self) return slotOf(self) ~= nil end }
   end },
   C_AuctionHouse = stubbed("C_AuctionHouse", {
     IsThrottledMessageSystemReady = function() return true end,
     SupportsCopperValues = function() return true end,
     GetItemKeyInfo = function(k)
       local it = ITEMS[k.itemID]
-      if it then return { itemName = it[1], quality = it[2], isEquipment = true, isCommodity = false } end
+      if it then return { itemName = it[1] .. (KEYSFX[k.itemSuffix or 0] or ""), quality = it[2], isEquipment = true, isCommodity = false } end
     end,
-    GetItemKeyFromItem = function(loc) return { itemID = BAGS[loc.bag], itemLevel = ITEMS[BAGS[loc.bag]][3], itemSuffix = 0, battlePetSpeciesID = 0 } end,
-    GetItemCommodityStatus = function() return 1 end,
+    GetItemCommodityStatus = function(loc) local it = slotOf(loc); return it and (it.count and 2 or 1) or 0 end,
     IsSellItemValid = function() return true end,
-    CalculateItemDeposit = function(loc, dur) return math.floor(ITEMS[BAGS[loc.bag]][4] * ({ 0.05, 0.2, 0.6 })[dur]) end,
-    GetNumItemSearchResults = function(k) return #(SEARCH[k.itemID] or {}) end,
-    GetItemSearchResultInfo = function(k, i) return SEARCH[k.itemID][i] end,
+    CalculateItemDeposit = function(loc, dur) return math.floor(ITEMS[slotOf(loc).id][4] * ({ 0.05, 0.2, 0.6 })[dur]) end,
+    GetNumItemSearchResults = function() return 0 end,
     GetOwnedAuctions = function() return OWNED end,
+    GetBrowseResults = function() return BROWSE end,
+    HasFullBrowseResults = function() return false end,
     GetCancelCost = function(id) return CANCEL[id] or 0 end,
     CanCancelAuction = function() return true end,
   }),
@@ -719,6 +718,8 @@ G.UIParent = new("Frame", nil, nil, "UIParent")
 G.UIParent.__fixed = { l = 0, t = 0, r = W, b = H }
 G.AuctionHouseFrame = new("Frame", G.UIParent, nil, "AuctionHouseFrame")
 G.AuctionHouseFrame.__fixed, G.AuctionHouseFrame.__shown = AH_RECT, false
+local blizzSell -- the item location in Blizzard's own Sell tab slot (its ItemSellFrame:GetItem(), the one read Sell makes)
+G.AuctionHouseFrame.ItemSellFrame = { GetItem = function() return blizzSell end }
 local UI, AH = G.UIParent, G.AuctionHouseFrame
 
 local env = setmetatable({}, {
@@ -1389,25 +1390,211 @@ state("market_empty", function() -- no item chosen and no scan lists yet
   if box then box.__text = "" end -- as before any choice; showMarket(nil) keeps the last text
 end)
 
--- Sell.dc.html: an item priced from its search, Your auctions in every status; a POST_WARNING confirm; below break-even
-local function sellPicked(id)
-  if not press(ITEMS[id][1]) then return "no " .. ITEMS[id][1] .. " row in In your bags" end
-  fire("ITEM_SEARCH_RESULTS_UPDATED", key(id))
+-- V2Sell.dc.html and V2SellAuctions.dc.html (docs/V2_PHASE3_SPEC.md 16): the bags of the Sell mockup, their similar
+-- listings at a scan 35 min ago, the ledger's lots and the mockup's 23 auctions, 6 of them checked
+local Core = ns.Core
+local sellMarket = QF.market
+QF.market = function(key, id, c, price)
+  local itemID = id or tonumber(tostring(key or ""):match("^(%d+)"))
+  if itemID and SELL.items[itemID] then
+    local f = SELL.market(itemID)
+    return f.v, f.ev, 8, nil, f
+  end
+  return sellMarket(key, id, c, price)
 end
-state("sell_item", function()
+for id in pairs(SELL.items) do QF.db.items[id] = SELL.facts(id) end
+for i, a in ipairs(SELL.owned) do
+  ITEMS[9400 + i] = { a[1], 2, 55, a[7] * 5 } -- vendor x 0.2: a new 8 h deposit equal to the cancel cost
+  QF.db.items[9400 + i] = ("4:4:%d:2:50:55:50:%d"):format(a[2], a[7] * 5)
+end
+QF.loadItems()
+QF.db.snap.F.i = SELL.snap(Core)
+for k, v in pairs(SELL.history(TODAY)) do QF.db.h.F[k] = v end
+for name, b in pairs(SELL.SFX) do QF.learnSuffix("X " .. name, "X", nil, "1:b" .. b) end
+local function sellEv(daysAgo, e, name, extra)
+  local r = { t = NOW - math.floor(daysAgo * D), e = e, name = name, house = "F" }
+  for k, v in pairs(extra or {}) do r[k] = v end
+  QF.db.log[#QF.db.log + 1] = r
+end
+for i, b in ipairs(SELL.bag) do
+  if b[3] then sellEv(0.2 - i * 0.01, "buy", SELL.name(b[1], b[2]), { amt = b[3], link = SELL.link(b[1], b[2]), key = SELL.key(b[1], b[2]) }) end
+end
+local CMD = { link = SELL.link(9302, "of the Champion"), key = SELL.key(9302, "of the Champion") }
+for k = 1, 2 do -- "you sold 2 at 12g 99s": the Commander's Leggings' last sale
+  sellEv(9 - k, "buy", ITEMS[9302][1] .. " of the Champion", { amt = 50000, link = CMD.link, key = CMD.key })
+  sellEv(8.9 - k, "post", ITEMS[9302][1] .. " of the Champion", { amt = 129900, dep = 3300, link = CMD.link, key = CMD.key, fair = 117900 })
+  sellEv(8.5 - k, "sold", ITEMS[9302][1] .. " of the Champion", { amt = 123405 })
+end
+sellEv(0.1, "buy", ITEMS[9324][1], { amt = 31000, link = SELL.link(9324), key = "9324" }) -- the step 3 item: break-even 3g 26s 32c
+for i, a in ipairs(SELL.owned) do
+  local id = 9400 + i
+  sellEv(3 - i * 0.01, "buy", a[1], { amt = a[4], link = link(id), key = tostring(id) })
+  for k = 1, a[5] do
+    sellEv(2.5 - i * 0.01 + k * 0.001, "post", a[1], { amt = a[3], dep = a[7], link = link(id), key = tostring(id) })
+    if k < a[5] then sellEv(2.5 - i * 0.01 + k * 0.001 + 0.0002, "expired", a[1]) end
+  end
+  OWNED[i] = { auctionID = 7000 + i, itemKey = { itemID = id, itemLevel = 55, itemSuffix = 0, battlePetSpeciesID = 0 }, itemLink = link(id),
+    status = a[8] and 1 or 0, quantity = 1, buyoutAmount = a[3], timeLeftSeconds = a[6] and a[6] + 120 }
+  CANCEL[7000 + i] = a[7]
+end
+QF.fairChanged()
+local function sellBag(extra)
+  BAG[0] = { n = 16 }
+  for i, b in ipairs(SELL.bag) do BAG[0][i] = { id = b[1], sfx = b[2], count = b[4], guid = "Item-" .. i } end
+  for k, v in pairs(extra or {}) do BAG[0][k] = v end
+end
+local function sellPage() return QF.ui.pages.sell end
+local function bagRow(i) return sellPage().bagList.rows[i] end
+local function bagsChanged() fire("BAG_UPDATE_DELAYED") end
+local function unpend() -- the post or confirm a state left: gone, as after its CREATED or timeout
+  QF.sell.pend, QF.sell.warn, QF.sell.late, QF.sell.note = nil, nil, {}, nil
+  TIMERS = {}
+  bagsChanged()
+end
+fire("OWNED_AUCTIONS_UPDATED")
+QF.sell.ownedAt = NOW - 120 -- "Read 2 min ago"
+for i, c in pairs(SELL.checked) do
+  QF.sell.lows[Core.itemKeyString(OWNED[i].itemKey)] = { low = c[1] or nil, n = c[1] and 3 or 0, t = NOW - c[2] * 60 }
+end
+sellBag()
+state("sell_bags", function() -- the Sell mockup: Lofty selected, details shown, the Commander's Leggings posted 8 h at 12g 99s
   if not press("Sell") then return "no Sell tab" end
-  for _, id in ipairs({ 9104, 9105 }) do fire("ITEM_SEARCH_RESULTS_UPDATED", key(id)) end -- earlier checks (Check next)
-  fire("OWNED_AUCTIONS_UPDATED")
-  return sellPicked(9103)
+  local pb = bagRow(2).pb
+  if not pb.post then return "row 2's Post is not armed: " .. tostring(pb.tooltipText) end
+  click(pb)
+  BAG[0][2] = nil
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 5001)
+  click(bagRow(1))
 end)
+do -- every sample row's reasoning (and the detail's other lines) in each mode: nothing cut (9.4: at most 3 lines)
+  local bad = {}
+  for _, mode in ipairs({ "Quick", "Fair", "Your usual", "Suggested" }) do
+    press(mode)
+    for _, b in ipairs(SELL.bag) do
+      QF.showSell(SELL.name(b[1], b[2]))
+      local D = sellPage().D
+      for _, k in ipairs({ "why", "meta", "hist", "dep", "scope", "cap" }) do
+        local r = D[k].__shown and measure(D[k])
+        if r and r.cut then bad[#bad + 1] = ("2 truncated: %s %s %s (%s)"):format(mode, SELL.name(b[1], b[2]), k, r.cut) end
+      end
+    end
+  end
+  report[#report + 1] = ("== sell_why (every bag row in each mode, not drawn): %d issue(s)"):format(#bad)
+  for _, x in ipairs(bad) do report[#report + 1] = x end
+  report[#report + 1] = ""
+  print(("sell_why: %d lint issue(s)"):format(#bad))
+  sellPage().bagList.offset = 0
+  click(bagRow(1))
+end
+state("sell_hidden", function() -- details hidden: 11 rows
+  if not press("Hide details") then return "no Hide details" end
+end)
+press("Show details")
+state("sell_posting", function() -- the Emerald Breastplate posting: every other Post greyed
+  click(bagRow(3).pb)
+end)
+unpend()
 state("sell_confirm", function()
-  if not press("Post " .. ITEMS[9103][1] .. " (8 h)") then return "no armed Post button" end -- the Options default
+  click(bagRow(3).pb)
   fire("AUCTION_HOUSE_POST_WARNING")
 end)
-state("sell_below", function() -- the war axe: matching the lowest listing is below what it cost
-  fire("AUCTION_HOUSE_POST_ERROR")
-  return sellPicked(9109)
+unpend()
+state("sell_notice", function() -- no CREATED in 5 s
+  click(bagRow(3).pb)
+  elapse(5)
 end)
+unpend()
+state("sell_held", function() click(bagRow(4)) end)
+state("sell_noprice", function() click(bagRow(5)) end)
+state("sell_step3", function() -- a recipe with nothing similar listed: the price starts at break-even, outlined in gold
+  sellBag({ [10] = { id = 9324, guid = "Item-10" } })
+  bagsChanged()
+  QF.showSell(ITEMS[9324][1])
+end)
+sellBag()
+bagsChanged()
+sellPage().bagList.offset = 0
+state("sell_quick", function()
+  click(bagRow(1))
+  if not press("Quick") then return "no Quick" end
+end)
+press("Suggested")
+state("sell_typed", function() -- 2g 00s typed on the Lofty Legguards: under break-even
+  click(bagRow(1))
+  local b = sellPage().D.boxes
+  b[1].__text, b[2].__text, b[3].__text = "2", "00", "00"
+  b[1].__scripts.OnTextChanged(b[1], true)
+end)
+press("Suggested")
+state("sell_live", function() -- Check now's live set: 8 rows, not every page ("First 500 only.")
+  click(bagRow(1))
+  for k, p in ipairs({ 18700, 25500, 50000, 62100, 64500, 70000, 79900, 100000 }) do
+    local id = ({ 9311, 9312, 9313, 9301, 9301, 9301, 9312, 9314 })[k]
+    local sx = ({ 0, 0, 0, 904, 902, 905, 0, 0 })[k] -- the Lofty Legguards of Magic, of the Champion and of the Beast
+    BROWSE[k] = { itemKey = { itemID = id, itemLevel = 55, itemSuffix = sx, battlePetSpeciesID = 0 }, minPrice = p, totalQuantity = 1,
+      containsOwnerItem = false }
+  end
+  for name, id in pairs(SELL.SFX) do KEYSFX[id], QF.db.sfxId[id] = " " .. name, nil end -- learned from the rows' names
+  if not press("Check now") then return "no Check now" end
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  KEYSFX = {}
+end)
+QF.sell.live = {}
+bagsChanged()
+state("sell_same", function() -- Same suffix only: no other "of the Defender" is listed
+  click(bagRow(1))
+  click(sellPage().D.sameBox)
+end)
+click(sellPage().D.sameBox)
+state("sell_blizzard", function() -- the Emerald Breastplate in Blizzard's own Sell slot: its Post off, its row says why
+  blizzSell = { bagID = 0, slotIndex = 3 }
+  fire("CURSOR_CHANGED")
+  click(bagRow(3))
+end)
+blizzSell = nil
+bagsChanged()
+state("sell_stack", function() click(bagRow(7)) end)
+state("sell_profit", function()
+  click(bagRow(1))
+  if not press("Sort: Bag order") then return "no Sort link" end
+end)
+press("Sort: Most profit")
+state("sell_closed", function() -- floating away from the AH: Post, Check now and Check this item now disabled
+  M.Hide(AH)
+  fire("AUCTION_HOUSE_CLOSED")
+  slash("ledger")
+  if not press("Sell") then return "no Sell tab" end
+  click(bagRow(1))
+end)
+M.Show(AH)
+fire("AUCTION_HOUSE_SHOW")
+press("Sell")
+state("sell_empty", function()
+  BAG[0] = { n = 16 }
+  bagsChanged()
+end)
+sellBag()
+bagsChanged()
+-- Your auctions: the mockup (Overlord's Spaulders selected), a cancel in flight, the row cancelled, before any read
+fire("OWNED_AUCTIONS_UPDATED")
+QF.sell.ownedAt = NOW - 120
+state("auctions", function()
+  if not press("Your auctions") then return "no Your auctions view" end
+  click(sellPage().aucList.rows[2])
+end)
+state("auctions_cancel", function()
+  local b = sellPage().aucList.rows[2].cancel
+  if not b.auctionID then return "row 2's Cancel is not armed: " .. tostring(b.tooltipText) end
+  click(b)
+end)
+state("auctions_cancelled", function() fire("AUCTION_CANCELED", 7002) end)
+state("auctions_none", function()
+  QF.sell.owned, QF.sell.ownedIDs, QF.sell.aSel, QF.sell.status = nil, nil, nil, nil -- a new visit: no status yet
+  bagsChanged()
+end)
+fire("OWNED_AUCTIONS_UPDATED")
+press("In your bags")
+QF.market = sellMarket
 
 -- Ideas.dc.html: one card of each kind, in the engine's order; the caps on and off; Alerts.dc.html: the sale alert
 -- the cards come from the engine (ns.Ideas.build), on the preview's item names, so they read as in game
@@ -1487,9 +1674,7 @@ local f = assert(io.open(OUT .. "/lint.txt", "wb"))
 f:write("QuickFlips layout preview lint (mock render; text widths are estimates: chars x 0.55 x font size)\n")
 f:write("Kinds: 1 overlap (visible siblings/text >4 px both axes), 2 truncated, 3 outside top-level frame, 4 unplaced,\n"
   .. "5 outside inset (passes its InsetFrameTemplate frame by >2 px).\n"
-  .. "Accepted: kind-3 lines whose path starts with panel>tabBar (the tab bar hangs under the panel by design), and the\n"
-  .. "kind-2 line of the Sell tab's Cancel button text (\"Cancel 6g 20s 00c\" in its 110 px button: its size is set in\n"
-  .. "SellUI's restricted block, which phase 2b does not edit; the phase 3 Sell rebuild resizes it).\n\n")
+  .. "Accepted: kind-3 lines whose path starts with panel>tabBar (the tab bar hangs under the panel by design).\n\n")
 f:write("Mock notes:\n")
 for _, s in ipairs(notes) do f:write("  - " .. s .. "\n") end
 f:write("\n" .. table.concat(report, "\n") .. "\n")

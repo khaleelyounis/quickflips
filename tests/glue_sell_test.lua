@@ -1,10 +1,13 @@
 -- Sell tab test (Lua 5.1), from the repo root: lua5.1 tests/glue_sell_test.lua
--- Loads every file listed in QuickFlips.toc into one mock WoW with bags, item locations and the AH's sell and
--- owned-auction API, then drives the Sell tab: the bag list, one search per click, the pricing cards, Post /
--- Confirm post / Cancel (rule 1: OnClick is the one restricted call plus pure reads), the undercut watch, Check next
--- and Refresh. Every mock API and frame-method call is recorded. Exit code 1 on any failure.
+-- Loads every file listed in QuickFlips.toc into one mock WoW with bags, item locations, the AH's sell, browse,
+-- search and owned-auction API and a mock server (a post's CREATED 0.2 s later, its item gone first), fills the Sell
+-- mockup's sample data (tests/fixtures/sell_sample.lua) and drives the v2 Sell tab (docs/V2_PHASE3_SPEC.md 17.2):
+-- In your bags, pricing on screen, per-row Post (rule 1), the claim of each CREATED, Confirm post, Check now and Check
+-- this item now, Your auctions and Cancel; then the Ideas tab. Every mock API and frame-method call is recorded.
+-- Exit code 1 on any failure.
 local root = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\][^/\\]+$") or "."
 local ADDON = root .. "/QuickFlips/"
+local F = dofile(root .. "/tests/fixtures/sell_sample.lua")
 
 local passed, failed = 0, 0
 local function T(name, fn)
@@ -38,15 +41,11 @@ end
 local function lastCall(name)
   for i = #calls, 1, -1 do if calls[i].name == name then return calls[i] end end
 end
-local function namesSince(i)
-  local t = {}
-  for k = i + 1, #calls do t[#t + 1] = calls[k].name end
-  return table.concat(t, ",")
-end
 
 -- world ------------------------------------------------------------------------------------------
 local W = { time = 1795549090, money = 10 ^ 9, ready = true, map = 1456, items = {}, bags = {}, search = {}, owned = {},
-  keyInfo = {}, cancelCost = {}, timers = {}, tickers = {}, printed = {}, tooltipHooks = {} }
+  keyInfo = {}, cancelCost = {}, timers = {}, tickers = {}, printed = {}, tooltipHooks = {}, browse = {}, full = true,
+  posts = {}, nextAuction = 70000 }
 
 -- mock frames: any CamelCase method exists and is recorded; mock state lives in __ fields
 local frames, M, Obj = {}, {}, {}
@@ -60,7 +59,7 @@ function M.Enable(f) f.__enabled = true end
 function M.Disable(f) f.__enabled = false end
 function M.SetEnabled(f, v) f.__enabled = v and true or false end
 function M.IsEnabled(f) return f.__enabled end
-function M.SetText(f, t) f.__text = t end
+function M.SetText(f, t) f.__text = t; if rawget(f, "__fs") then f.__fs.__text = t end end
 function M.GetText(f) return f.__text or "" end
 function M.SetChecked(f, v) f.__checked = v and true or false end
 function M.GetChecked(f) return f.__checked end
@@ -76,8 +75,23 @@ function M.SetTexture(f, t) f.__tex = t end
 function M.SetTextColor(f, ...) f.__tc = { ... } end
 function M.SetWidth(f, w) f.__w = w end
 function M.SetSize(f, w, h) f.__w, f.__h = w, h or w end
+function M.SetAlpha(f, a) f.__alpha = a end
+function M.SetFontObject(f, o) f.__font = o end
 function M.GetStringHeight() return 24 end -- two lines of a small font
 function M.SetColorTexture(f, ...) f.__color = { ... } end
+function M.HasFocus(f) return W.focus == f end
+function M.SetFocus(f) W.focus = f end
+function M.ClearFocus(f) if W.focus == f then W.focus = nil end end
+-- text widths as the layout preview estimates them: characters x 0.55 x the font's size, colour codes left out
+local function plainText(t) -- one per character (UTF-8 continuation bytes left out)
+  return (tostring(t or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|A.-|a", "##"):gsub("[\128-\191]", ""))
+end
+function M.GetStringWidth(f)
+  local font = tostring(rawget(f, "__font") or rawget(f, "__template") or "")
+  local px = 12
+  if font:find("Med3") or font:find("Medium") then px = 14 elseif font:find("Large") then px = 16 elseif font:find("Huge") then px = 20 end
+  return #plainText(rawget(f, "__text")) * 0.55 * px
+end
 function M.IsVisible(f)
   while f do
     if not f.__shown then return false end
@@ -93,7 +107,10 @@ local function newObj(otype, name, parent, tpl, label)
 end
 function M.CreateFontString(f, name, layer, tpl) return newObj("FontString", name, f, tpl) end
 function M.CreateTexture(f, name, layer, tpl) return newObj("Texture", name, f, tpl) end
-function M.GetFontString(f) f.__fs = f.__fs or newObj("FontString", nil, f); return f.__fs end
+function M.GetFontString(f)
+  if not rawget(f, "__fs") then f.__fs = newObj("FontString", nil, f); f.__fs.__text = f.__text end
+  return f.__fs
+end
 Obj.__index = function(o, k)
   if type(k) ~= "string" or not k:match("^%u") then return nil end
   return function(self, ...)
@@ -129,16 +146,33 @@ local function query(name)
     if why then violations[#violations + 1] = name .. " " .. why end
   end
 end
+local function slotItem(loc) local b = W.bags[loc.bagID]; return b and b[loc.slotIndex] end
+-- the mock server: a post's CREATED 0.2 s later (unless W.manual), its item taken from the slot first
+local function serve(p, keep)
+  if not keep and W.bags[p.loc.bagID][p.loc.slotIndex] == p.item then W.bags[p.loc.bagID][p.loc.slotIndex] = nil end
+  W.nextAuction = W.nextAuction + 1
+  p.auctionID = W.nextAuction
+  fire("AUCTION_HOUSE_AUCTION_CREATED", W.nextAuction)
+  fire("BAG_UPDATE_DELAYED")
+end
 local function restricted(name)
-  return function()
+  return function(...)
     pressActions = pressActions + 1
     if not (ctx == "click" and ctxFrame and ctxFrame.__scripts.PostClick) then
       violations[#violations + 1] = name .. " from " .. ctx
     elseif pressActions > 1 then
       violations[#violations + 1] = name .. " twice in one click"
     end
-    if name == "PostItem" and W.warnDuring then fire("AUCTION_HOUSE_POST_WARNING") end -- Blizzard asks during the call
-    if name == "PostItem" and W.errDuring then fire(W.errDuring) end -- or refuses during it
+    if name == "PostItem" or name == "ConfirmPostItem" then
+      local loc = ...
+      local p = { loc = loc, item = slotItem(loc), args = { ... } }
+      if name == "PostItem" and W.warnDuring then fire("AUCTION_HOUSE_POST_WARNING") -- Blizzard asks during the call
+      elseif name == "PostItem" and W.errDuring then fire(W.errDuring) -- or refuses during it
+      else
+        W.posts[#W.posts + 1] = p
+        if not W.manual then W.timers[#W.timers + 1] = { at = W.time + 0.2, fn = function() serve(p) end } end
+      end
+    end
   end
 end
 local function find(pred)
@@ -147,6 +181,7 @@ end
 local function onClick(f, button) within("click", f, f.__scripts.OnClick, f, button or "LeftButton", false) end
 local function postClick(f) within("postclick", f, f.__scripts.PostClick, f, "LeftButton", false) end
 local function click(f)
+  if f.__type == "CheckButton" then f.__checked = not f.__checked end -- the client toggles it before OnClick
   onClick(f)
   if f.__scripts.PostClick then postClick(f) end
 end
@@ -191,39 +226,41 @@ G.AUCTION_REMOVED_MAIL_SUBJECT = "Auction canceled: %s"
 G.ERR_AUCTION_SOLD_S = "A buyer has been found for your auction of %s."
 G.UIParent = newObj("Frame", "UIParent", nil, nil, "UIParent")
 
--- the v2 shell's reads (phase 2b): the screen, the panel's scale and its edges (none: it docks), text widths, focus
+-- the v2 shell's reads (phase 2b): the screen, the panel's scale and its edges (none: it docks)
 function M.SetScale(f, s) f.__scale = s end
 function M.GetScale(f) return f.__scale or 1 end
 function M.GetWidth(f) if f == G.UIParent then return 2133 end return f.__w end
 function M.GetHeight(f) if f == G.UIParent then return 1200 end return f.__h end
-function M.GetStringWidth(f) return #(tostring(rawget(f, "__text") or "")) * 6 end
-function M.HasFocus() return false end
 G.C_CVar = { GetCVarBool = function() return true end } -- colour-blind mode: money in letters
 G.CreateAtlasMarkup = function(a, w, h) return "|A:" .. a .. ":" .. h .. ":" .. w .. "|a" end
 G.GameTooltip = newObj("Frame", "GameTooltip", nil, nil, "GameTooltip")
 
 -- bags: W.bags[bag] = { n = slots, [slot] = item }; an item location is the Blizzard mixin's table
-local function slotItem(loc) local b = W.bags[loc.bagID]; return b and b[loc.slotIndex] end
 local LocMT = { __index = {} }
 local function idOf(x) return type(x) == "number" and x or tonumber(tostring(x):match("item:(%d+)")) end
+local SLOTNAME = { [1] = "Head", [3] = "Shoulder", [5] = "Chest", [6] = "Waist", [7] = "Legs", [8] = "Feet", [9] = "Wrist", [10] = "Hands", [20] = "Chest" }
+local DEP = { 0.05, 0.2, 0.6 }
 local API = {
   C_AuctionHouse = {
     IsThrottledMessageSystemReady = function() return W.ready end,
     SendBrowseQuery = query("SendBrowseQuery"),
     SendSearchQuery = query("SendSearchQuery"),
     QueryOwnedAuctions = query("QueryOwnedAuctions"),
+    RequestMoreBrowseResults = query("RequestMoreBrowseResults"),
     ReplicateItems = query("ReplicateItems"),
-    GetBrowseResults = function() return {} end,
+    GetBrowseResults = function() return W.browse end,
+    HasFullBrowseResults = function() return W.full end,
     GetNumItemSearchResults = function() return #W.search end,
     GetItemSearchResultInfo = function(_, i) return W.search[i] end,
-    GetItemKeyInfo = function(k) return W.keyInfo[k.itemID] end,
+    GetItemKeyInfo = function(k) return W.keyInfo[k.itemID] or { quality = 2, isCommodity = false, isEquipment = true } end,
     GetOwnedAuctions = function() return W.owned end,
     GetTimeLeftBandInfo = function(band) return 0, ({ 1800, 7200, 43200, 172800 })[band] end,
     SupportsCopperValues = function() return true end,
-    GetItemKeyFromItem = function(loc) return slotItem(loc).itemKey end,
-    GetItemCommodityStatus = function(loc) local it = slotItem(loc); return it and (it.commodity and 2 or it.status or 1) or 0 end,
-    IsSellItemValid = function(loc) return slotItem(loc) ~= nil end,
-    CalculateItemDeposit = function(_, dur) return W.calcDeposit and W.calcDeposit[dur] end,
+    MakeItemKey = function(id, lvl, sfx, pet) return { itemID = id, itemLevel = lvl or 0, itemSuffix = sfx or 0, battlePetSpeciesID = pet or 0 } end,
+    GetItemKeyFromItem = function(loc) local it = slotItem(loc); return it and { itemID = it.id, itemLevel = 55, itemSuffix = 0, battlePetSpeciesID = 0 } end,
+    GetItemCommodityStatus = function(loc) local it = slotItem(loc); return it and (it.commodity and 2 or 1) or 0 end,
+    IsSellItemValid = function(loc) local it = slotItem(loc); return it ~= nil and not it.refused end,
+    CalculateItemDeposit = function(loc, dur) local it = slotItem(loc); return it and math.floor((W.items[it.id].vendor or 0) * DEP[dur]) end,
     GetCancelCost = function(id) return W.cancelCost[id] or 0 end,
     CanCancelAuction = function() return not W.noCancel end,
     PlaceBid = restricted("PlaceBid"),
@@ -232,16 +269,20 @@ local API = {
     CancelAuction = restricted("CancelAuction"),
   },
   C_Item = {
-    GetItemInfoInstant = function(x) local id = idOf(x); if id then return id, "", "", "", 0, 4, 0 end end,
+    GetItemInfoInstant = function(x)
+      local id, it = idOf(x), W.items[idOf(x)]
+      if id then return id, "", "", "", 0, it and it.class or 15, it and it.sub or 0 end
+    end,
     RequestLoadItemDataByID = function() end,
     GetItemInfo = function(x)
       local it = W.items[idOf(x)]
-      if it then return it.name, nil, 2, 30, 25, "", "", 1, "", 0, it.vendor end
+      if it then return it.name, nil, 2, it.ilvl or 30, it.req or 0, "", "", it.stack or 1, "", 0, it.vendor end
     end,
     GetItemQualityByID = function() return 2 end,
-    GetItemInventoryTypeByID = function() end, -- no slot: these items have no similar items
+    GetItemInventoryTypeByID = function(x) local it = W.items[idOf(x)]; return it and it.inv end,
+    GetItemInventorySlotInfo = function(inv) return SLOTNAME[inv] end,
     GetItemIconByID = function(x) return 5000 + (idOf(x) or 0) end,
-    GetItemSubClassInfo = function() end,
+    GetItemSubClassInfo = function(class, sub) if class == 4 and sub == 4 then return "Plate" end end,
     GetDetailedItemLevelInfo = function() return 28 end,
     DoesItemExist = function(loc) return slotItem(loc) ~= nil end,
     GetItemGUID = function(loc) local it = slotItem(loc); return it and it.guid end,
@@ -251,7 +292,7 @@ local API = {
     GetContainerItemInfo = function(bag, slot)
       local it = W.bags[bag] and W.bags[bag][slot]
       if it then return { hyperlink = it.link, iconFileID = it.icon, quality = 2, isBound = it.bound or false, itemID = it.id,
-        stackCount = 1, itemName = W.items[it.id].name, hasNoValue = false, isLocked = false } end
+        stackCount = it.count or 1, hasNoValue = false, isLocked = false } end
     end,
   },
   C_Map = { GetBestMapForUnit = function() return W.map end },
@@ -315,48 +356,51 @@ local env = setmetatable({}, {
   __newindex = function(_, k, v) writes[#writes + 1] = k; G[k] = v end,
 })
 
--- data -------------------------------------------------------------------------------------------------
-local function link(id, name, bonus)
-  return "|cnIQ2:|Hitem:" .. id .. "::::::::1:1491::" .. (bonus and ("1:1:" .. bonus) or "") .. ":::::::|h[" .. name .. "]|h|r"
+-- data: the Sell mockup's bags, listings, lots and fair values (the fixture), plus the glue cases -----------------------
+for id, it in pairs(F.items) do
+  W.items[id] = { name = it[1], req = it[2], ilvl = it[3], inv = it[4], vendor = it[5], class = it[6] or 4, sub = it[7] or 4, stack = it[8] }
 end
-local function key(id) return { itemID = id, itemLevel = 31, itemSuffix = 0, battlePetSpeciesID = 0 } end
-local ITEMS = { -- id = name, vendor
-  [3842] = { "Green Iron Leggings", 500 }, [9774] = { "Bright Cloak", 2000 }, [9000] = { "Posted Belt", 100 },
-  [8000] = { "Bound Ring", 100 }, [7000] = { "Iron Ore", 5 }, [6100] = { "Keyed Thing", 100 }, [5000] = { "Junk Armor", 300 },
-  [4000] = { "Gone Hat", 100 },
-}
-for id, it in pairs(ITEMS) do W.items[id] = { name = it[1], vendor = it[2] } end
-local GIL, CLOAK = link(3842, "Green Iron Leggings"), link(9774, "Bright Cloak")
+W.items[8000] = { name = "Bound Ring", vendor = 100 }
+W.items[5000] = { name = "Junk Armor", vendor = 300 }
 local guid = 0
-local function bagItem(id, extra)
+local function bagItem(id, sfx, extra)
   guid = guid + 1
-  local it = { id = id, link = link(id, ITEMS[id][1]), guid = "Item-" .. guid, icon = 100 + id, itemKey = key(id) }
+  local link = F.items[id] and F.link(id, sfx) or ("|cnIQ2:|Hitem:" .. id .. "::::::::::::|h[" .. W.items[id].name .. "]|h|r")
+  local it = { id = id, sfx = sfx, link = link, guid = "Item-" .. guid, icon = 100 + id }
   for k, v in pairs(extra or {}) do it[k] = v end
   return it
 end
-local function lg(t, e, id, extra)
-  local r = { t = W.time - t, e = e, name = ITEMS[id][1], link = link(id, ITEMS[id][1]), key = tostring(id), house = "F" }
+-- backpack: the mockup's nine rows; bag 1: a bound ring (hidden), the step 1 and step 3 items, Junk Armor (Ideas)
+local BAG0, BAG1 = {}, {}
+for i, b in ipairs(F.bag) do BAG0[i] = bagItem(b[1], b[2], { count = b[4] }) end
+BAG1 = { bagItem(8000, nil, { bound = true }), bagItem(9322, "of the Bear"), bagItem(9324), bagItem(5000) }
+local function fillBags()
+  W.bags[0], W.bags[1] = { n = 16 }, { n = 8 }
+  for i, it in ipairs(BAG0) do W.bags[0][i] = it end
+  for i, it in ipairs(BAG1) do W.bags[1][i] = it end
+end
+fillBags()
+local today = math.floor(W.time / 86400)
+local function lg(ago, e, id, sfx, extra)
+  local r = { t = W.time - ago, e = e, name = F.name(id, sfx), link = F.link(id, sfx), key = F.key(id, sfx), house = "F" }
   for k, v in pairs(extra or {}) do r[k] = v end
   return r
 end
-W.bags[0] = { n = 16, bagItem(3842), bagItem(3842), bagItem(3842), bagItem(9774), bagItem(9000), bagItem(8000, { bound = true }),
-  bagItem(7000, { commodity = true }), bagItem(6100), bagItem(5000) }
-W.bags[4] = { n = 8 } -- the Bright Cloak and the rest sit in the last bag
-for i = 4, 9 do W.bags[4][i - 3], W.bags[0][i] = W.bags[0][i], nil end
-local today = math.floor(W.time / 86400)
-local function day(d, min, early) return { d = d, min = min, med = min, n = 3, s = 0, early = early or 1, late = 0, new = 0 } end
+local LOG = {}
+for k = 1, 2 do -- the Commander's Leggings' two sales at 12g 99s: its last sale (Your usual)
+  LOG[#LOG + 1] = lg((8 - k) * 86400, "buy", 9302, "of the Champion", { amt = 50000 })
+  LOG[#LOG + 1] = lg((8 - k) * 86400 - 100, "post", 9302, "of the Champion", { amt = 129900, dep = 3300, dur = 2, fair = 117900 })
+  LOG[#LOG + 1] = lg((8 - k) * 86400 - 50000, "sold", 9302, "of the Champion", { amt = 123405 })
+end
+for i, b in ipairs(F.bag) do
+  if b[3] then LOG[#LOG + 1] = lg(9000 - i * 10, "buy", b[1], b[2], { amt = b[3] }) end
+end
+LOG[#LOG + 1] = lg(8000, "buy", 9322, "of the Bear", { amt = 15000 })
+LOG[#LOG + 1] = lg(7990, "buy", 9324, nil, { amt = 31000 })
 
 local ns = {}
 local Core -- loaded below
-G.QuickFlipsDB = { log = {
-  lg(9000, "buy", 3842, { amt = 15000 }), lg(8990, "buy", 3842, { amt = 16000 }), -- two lots, three in the bags: two rows
-  lg(8000, "buy", 9774, { amt = 50000 }),
-  lg(7000, "buy", 9000, { amt = 2000 }), lg(6990, "post", 9000, { dep = 50, amt = 3000 }), -- listed: not in the list
-  lg(6000, "buy", 8000, { amt = 1000 }), -- soulbound in the bags
-  lg(5900, "buy", 7000, { amt = 500 }), -- a commodity
-  lg(5800, "buy", 6100, { amt = 700, link = link(6100, "Keyed Thing", 5), key = "6100:b5" }), -- the bags hold another key
-  lg(5700, "buy", 4000, { amt = 900 }), -- not in the bags
-} }
+G.QuickFlipsDB = { log = LOG, sfxBonus = F.bonus(today), h = { F = F.history(today), G = {} } }
 
 -- load the addon exactly as the TOC lists it -------------------------------------------------------
 local toc = readFile(ADDON .. "QuickFlips.toc")
@@ -374,660 +418,1680 @@ ctx = "test"
 local function slash(msg) within("slash", nil, G.SlashCmdList.QUICKFLIPS, msg) end
 
 fire("ADDON_LOADED", "QuickFlips")
-QF.db.opt.sellDur = 3 -- new posts last 24 h here (the Options default, 8 h, is tested in pricing)
+for id in pairs(F.items) do QF.db.items[id] = F.facts(id) end
+QF.loadItems()
+QF.db.snap.F = { t = W.time - 35 * 60, n = 120, u = "", i = F.snap(Core) }
+-- fair values: Data.lua's layers stand in (QF.market's f, as Sell and the post log read it)
+local realMarket = QF.market
+QF.market = function(key, id)
+  local itemID = id or (key and Core.itemIDFromKey(key))
+  local f = F.market(itemID)
+  return f.v, f.ev, 8, nil, f
+end
+QF.fairChanged()
+local LOG0 = {} -- the log as loaded: each test starts from it (its posts consume the lots)
+for i, r in ipairs(QF.db.log) do LOG0[i] = r end
+
 local function ex(c) return QF.money(c, "exact") end -- money as the screen shows it (colour-blind letters here)
 local function tb(c) return QF.money(c, "table") end
-local function sg(c) return QF.ui.signed(c) end
-local now6 = day(today, 40000)
-now6.n = 6 -- 6 listings at the last scan: fair value 40000 (median of the daily medians), Some evidence
-QF.db.h.F["3842"] = Core.encode({ day(today - 2, 40000), day(today - 1, 41000), now6 }) -- 1 sale a day
-QF.db.h.F["9774"] = Core.encode({ day(today - 2, 90000, 13), day(today - 1, 90000, 13), day(today, 90000, 13) }) -- 13 sales a day
-
--- the Sell page and its parts, found as a player would
-local page, bagList, ownedList, post, confirm, refreshBtn, checkBtn, boxes
-local function under(f, p) while f do if f == p then return true end f = f.__parent end end
-local function text(prefix)
-  local f = find(function(x) return x.__type == "FontString" and under(x, page) and type(x.__text) == "string"
-    and x.__text:find(prefix, 1, true) == 1 end)
-  return f and f.__text
-end
-local function card(title)
-  local box = find(function(f) return f.__text == title and under(f, page) end).__parent
-  return find(function(f) return f.__parent == box and f.__type == "FontString" and f.__text ~= title end).__text
-end
+local function pr(c) return QF.money(c, "price") end
 local function tab(label) -- a tab of panel.tabBar by its label
   for _, b in pairs(QF.panel.tabBar.tabs) do if b.label.__text == label then return b end end
-end
-local function rowNames(list)
-  local t = {}
-  for _, r in ipairs(list.rows) do if r.__shown and r.item then t[#t + 1] = r.item.name or r.name.__text end end
-  return table.concat(t, ",")
-end
-local function bagRow(i) return bagList.rows[i] end
-local function typePrice(g, s, c)
-  boxes[1].__text, boxes[2].__text, boxes[3].__text = g, s, c
-  boxes[1].__scripts.OnTextChanged(boxes[1], true)
-end
-local function results(itemKey, rows)
-  W.search = rows
-  fire("ITEM_SEARCH_RESULTS_UPDATED", itemKey)
-end
-local function row(id, buyout, extra)
-  local r = { auctionID = id, buyoutAmount = buyout, quantity = 1, containsOwnerItem = false, containsAccountItem = false }
-  for k, v in pairs(extra or {}) do r[k] = v end
-  return r
 end
 local function created()
   local n = 0
   for _, c in ipairs(calls) do if c.name == "CreateFrame" or c.name:find(":Create") and c.name ~= "ItemLocation:CreateFromBagAndSlot" then n = n + 1 end end
   return n
 end
-local READS = { ["ItemLocation:IsValid"] = true, ["C_Item.DoesItemExist"] = true, ["C_Item.GetItemGUID"] = true }
--- OnClick of a restricted button: the calls it made and whether anything changed state
-local function snapshot(b)
-  return table.concat({ tostring(S.ready), tostring(S.pending), tostring(S.warn), tostring(S.cancel), tostring(S.status),
-    tostring(QF.pendingPost), tostring(#QF.db.log), tostring(b.__enabled), tostring(b.__text), tostring(rawget(b, "auctionID")),
-    tostring(#W.timers) }, "|")
-end
-local function bareClick(b)
-  local before, snap = #calls, snapshot(b)
-  onClick(b)
-  local made = {}
-  for k = before + 1, #calls do made[#made + 1] = calls[k] end
-  return made, snapshot(b) == snap
-end
-
--- tests ------------------------------------------------------------------------------------------
-T("Sell is the fourth tab and works floating: it shows and prices, but sends nothing and arms no post", function()
-  slash("ledger") -- the AH has never been opened: the panel floats
-  local sell = tab("Sell")
-  ok(sell, "a Sell tab")
-  eq(sell.__points[1][2], tab("Market"), "the fourth tab, after Market")
-  click(sell)
-  page = find(function(f) return f.__text == "In your bags" end).__parent
-  eq(page.__shown, true, "Sell works floating")
-  bagList = find(function(f) return rawget(f, "rows") and f.__parent == page and #f.rows == 3 end)
-  ownedList = find(function(f) return rawget(f, "rows") and f.__parent == page and #f.rows == 4 end)
-  post = find(function(f) return under(f, page) and f.__h == 28 and f.__scripts.PostClick end)
-  confirm = find(function(f) return under(f, page) and f.__text == "Confirm post" end)
-  refreshBtn = find(function(f) return under(f, page) and f.__text == "Refresh" end)
-  checkBtn = find(function(f) return under(f, page) and f.__type == "Button" and (f.__text or ""):find("^Check next") end)
-  boxes = {}
-  for _, f in ipairs(frames) do if f.__type == "EditBox" and f.__parent == page then boxes[#boxes + 1] = f end end
-  ok(bagList and ownedList and post and confirm and refreshBtn and checkBtn and #boxes == 3, "the Sell parts")
-  eq(rowNames(bagList), "Green Iron Leggings,Green Iron Leggings,Bright Cloak", "the bag list")
-  eq(post.__enabled, false, "Post disabled"); eq(post.tooltipText, "Open the auction house", "and says why")
-  eq(refreshBtn.__enabled, false, "Refresh disabled"); eq(refreshBtn.tooltipText, "Open the auction house")
-  eq(checkBtn.__enabled, false, "Check next disabled")
-  local sent, q = count("C_AuctionHouse.SendSearchQuery"), count("C_AuctionHouse.QueryOwnedAuctions")
-  click(bagRow(1))
-  eq(count("C_AuctionHouse.SendSearchQuery"), sent, "selecting with the AH closed sends nothing")
-  click(refreshBtn); click(checkBtn) -- disabled; even a click that got through sends nothing
-  eq(count("C_AuctionHouse.QueryOwnedAuctions"), q, "no Refresh query")
-  eq(count("C_AuctionHouse.GetItemKeyFromItem") + count("C_AuctionHouse.GetItemCommodityStatus")
-    + count("C_AuctionHouse.IsSellItemValid"), 0, "no AH item reads away from the AH")
-  eq(text("Open the auction house to check"), "Open the auction house to check prices and post", "status")
-  eq(ownedList.empty.__text, "Open the auction house and press Refresh to list them", "no Refresh to press away from the AH")
-  eq(text("|cff1eff00Green"), "|cff1eff00Green Iron Leggings|r", "the header name in its quality colour")
-  eq(text("use Sell >"), "use Sell > on an Unsold row in Ledger to add one", "the bag note names the new link")
-  eq(text("Bought"), "Bought 1g 50s · lowest not checked · fair value 4g 00s (Some)", "the header line")
-  eq(boxes[1].__text .. "|" .. boxes[2].__text .. "|" .. boxes[3].__text, "4|00|00", "suggested: the fair value")
-  eq(text("Buyout"), "Buyout (suggested: fair value)")
-  eq(card("Deposit (lost if unsold)"), ex(QF.deposit(500, 3)), "the estimate: no CalculateItemDeposit away from the AH")
-  eq(count("C_AuctionHouse.CalculateItemDeposit"), 0, "not called floating")
-  eq(S.ready, nil, "no armed post"); eq(post.__enabled, false, "Post still disabled")
-  eq(#violations, 0, table.concat(violations, "; "))
-end)
-
-T("the bag list: only unposted open lots, by name and link key, one row per lot; no request", function()
-  local sent = count("C_AuctionHouse.SendSearchQuery") + count("C_AuctionHouse.QueryOwnedAuctions")
-  fire("AUCTION_HOUSE_SHOW")
-  eq(page.__shown, true, "the floating panel stays on Sell")
-  eq(rowNames(bagList), "Green Iron Leggings,Green Iron Leggings,Bright Cloak",
-    "two of three leggings (two lots); no listed, soulbound, commodity, other-key, lot-less or missing item")
-  eq(bagRow(1).cells[2].__text, "|cff808080bought|r 1g 50s", "the oldest lot's cost")
-  eq(bagRow(2).cells[2].__text, "|cff808080bought|r 1g 60s", "the next lot")
-  eq(bagRow(1).__locked, true, "the selection survives the rescan")
-  eq(count("C_AuctionHouse.SendSearchQuery") + count("C_AuctionHouse.QueryOwnedAuctions"), sent, "opening the AH sends nothing")
-  W.bags[0][2], W.bags[0][3] = W.bags[0][3], W.bags[0][2] -- a bag sort
-  fire("BAG_UPDATE_DELAYED")
-  eq(bagRow(1).item.guid, W.bags[0][1].guid, "rescanned")
-  W.bags[0][2], W.bags[0][3] = W.bags[0][3], W.bags[0][2]
-  fire("BAG_UPDATE_DELAYED")
-end)
-
-T("selecting: one SendSearchQuery per click, none while busy; results give the lowest other listing and the count", function()
-  W.ready = false
-  local sent = count("C_AuctionHouse.SendSearchQuery")
-  click(bagRow(1))
-  eq(count("C_AuctionHouse.SendSearchQuery"), sent, "busy: nothing sent, nothing queued")
-  eq(text("busy"), "busy, press again")
-  W.ready = true
-  runTickers(); advance(30)
-  eq(count("C_AuctionHouse.SendSearchQuery"), sent, "nor later")
-  click(bagRow(1))
-  eq(count("C_AuctionHouse.SendSearchQuery"), sent + 1, "one search")
-  local c = lastCall("C_AuctionHouse.SendSearchQuery")
-  eq(Core.itemKeyString(c.args[1]), "3842:31:0:0", "for the item's own ItemKey")
-  eq(c.args[2][1].sortOrder, 4, "by buyout"); eq(c.args[3], true, "own listings kept apart")
-  eq(text("checking"), "checking prices...")
-  results(key(3842), { row(1, 30000, { containsOwnerItem = true }), row(2, 31000, { containsAccountItem = true }),
-    row(3, 0), row(4, 35000), row(5, 38000) })
-  eq(text("Bought"), "Bought 1g 50s · lowest listed 3g 50s (2 listed) · fair value 4g 00s (Some)", "our own and our alts' left out")
-  eq(boxes[1].__text .. "|" .. boxes[2].__text .. "|" .. boxes[3].__text, "3|50|00", "suggested: match the lowest")
-  eq(text("Buyout"), "Buyout (suggested: match lowest)")
-  eq(text("Duration"), "Duration (suggested: 24 h)", "one sale a day")
-  eq(text("checking"), nil, "status cleared")
-  W.calcDeposit = { 25, 100, 300 }
-  typePrice("3", "50", "00")
-  eq(card("Deposit (lost if unsold)"), "3s 00c", "CalculateItemDeposit at the AH")
-  eq(lastCall("C_AuctionHouse.CalculateItemDeposit").args[2], 3, "for 24 h"); eq(lastCall("C_AuctionHouse.CalculateItemDeposit").args[3], 1, "one")
-  eq(card("You receive if sold"), ex(35000 - 1750 + 300), "buyout - 5% + the deposit back")
-  eq(card("Profit on this lot"), sg(35000 - 1750 - 15000), "signed")
-  QF.db.house = "G" -- a goblin AH: 15%
-  typePrice("1", "76", "47") -- 17647: one below ceil(15000 / 0.85)
-  eq(card("You receive if sold"), ex(17647 - 2647 + 300), "the goblin cut")
-  eq(card("Profit on this lot"), sg(17647 - 2647 - 15000))
-  eq(text("|cffff4a3aBelow"), "|cffff4a3aBelow break-even (1g 76s 48c)|r", "break-even at 15%")
-  QF.db.house = "auto"
-  typePrice("3", "50", "00")
-  eq(#violations, 0, table.concat(violations, "; "))
-end)
-
-T("pricing: vendor floor, the break-even line, duration choice, copper", function()
-  typePrice("1", "57", "89") -- 15789: one below ceil(15000 / 0.95)
-  eq(text("|cffff4a3aBelow"), "|cffff4a3aBelow break-even (1g 57s 90c)|r", "red")
-  typePrice("1", "57", "90")
-  eq(text("|cffff4a3aBelow"), nil, "at break-even: no line")
-  typePrice("1", "57", "9") -- 15709
-  eq(card("You receive if sold"), ex(15709 - 785 + 300), "the cut rounds down")
-  click(find(function(f) return f.__text == "2 h" and f.__parent == page end))
-  eq(card("Deposit (lost if unsold)"), "25c", "2 h deposit")
-  eq(post.__text, "Post Green Iron Leggings (2 h)", "Post names the duration")
-  local made = bareClick(post)
-  eq(made[#made].name, "C_AuctionHouse.PostItem"); eq(made[#made].args[2], 1, "and posts for 2 h")
-  click(find(function(f) return f.__text == "24 h" and f.__parent == page end))
-  -- the Bright Cloak: the lowest other listing is below its vendor price; 13 sales a day
-  click(bagRow(3))
-  results(key(9774), { row(11, 3000, { quantity = 2 }), row(12, 99000) }) -- 1500 each
-  eq(boxes[1].__text .. "|" .. boxes[2].__text .. "|" .. boxes[3].__text, "0|20|01", "never below vendor + 1c")
-  eq(text("Duration"), "Duration (suggested: 2 h)", "sells within 2 h")
-  eq(post.__text, "Post Bright Cloak (24 h)", "a new post lasts the Options duration, whatever the suggestion")
-  QF.db.opt.sellDur = 2
-  click(bagRow(1)); click(bagRow(3))
-  eq(post.__text, "Post Bright Cloak (8 h)", "the Options default, 8 h")
-  QF.db.opt.sellDur = 3
-  typePrice("12", "", "") -- edited: a later result keeps the typed price
-  results(key(9774), { row(11, 1400) })
-  eq(boxes[1].__text, "12", "typed price kept")
-  click(bagRow(1)) -- back to the leggings: their own suggestion and duration
-  eq(post.__text, "Post Green Iron Leggings (24 h)")
-  eq(boxes[1].__text .. "|" .. boxes[2].__text, "3|50")
-  local b, s = boxes[1].__scripts.OnTabPressed, nil
-  b(boxes[1]); eq(lastCall("EditBox:SetFocus").self, boxes[2], "Tab: gold -> silver")
-  boxes[3].__scripts.OnTabPressed(boxes[3]); eq(lastCall("EditBox:SetFocus").self, boxes[1], "copper -> gold")
-  W.shift = true; boxes[1].__scripts.OnTabPressed(boxes[1]); W.shift = nil
-  eq(lastCall("EditBox:SetFocus").self, boxes[3], "Shift-Tab wraps back")
-  s = boxes[3].__shown
-  eq(s, true, "copper box shown where the AH takes copper")
-end)
-
-T("Post: OnClick is one PostItem call, nothing before it but pure reads; PostClick does the bookkeeping", function()
-  eq(post.__enabled, true, "armed: item, price, duration, AH open, nothing pending")
-  eq(post.__text, "Post Green Iron Leggings (24 h)")
-  eq(lastCall("C_AuctionHouse.IsSellItemValid").args[2], false, "IsSellItemValid without Blizzard's error text")
-  local made, same = bareClick(post)
-  eq(#made, 4, "the reads and the call: " .. namesSince(#calls - #made))
-  for k = 1, 3 do ok(READS[made[k].name], "a pure read: " .. made[k].name) end
-  local c = made[4]
-  eq(c.name, "C_AuctionHouse.PostItem", "then PostItem, last")
-  eq(c.n, 5, "five arguments"); eq(c.args[1].bagID, 0); eq(c.args[1].slotIndex, 1, "the selected slot")
-  eq(c.args[2], 3, "24 h"); eq(c.args[3], 1, "quantity 1"); eq(c.args[4], nil, "no bid"); eq(c.args[5], 35000, "the buyout")
-  ok(same, "OnClick changed no state")
-  eq(post.__enabled, true, "OnClick does not disable")
-  postClick(post)
-  local pp = QF.pendingPost
-  ok(pp, "PostClick sets QF.pendingPost")
-  eq(pp.link, GIL); eq(pp.key, "3842"); eq(pp.name, "Green Iron Leggings"); eq(pp.amt, 35000); eq(pp.dep, 300); eq(pp.dur, 3); eq(pp.qty, 1)
-  eq(post.__enabled, false, "PostClick disables"); eq(post.__text, "Posting...")
-  eq(S.ready, nil, "disarmed")
-  local again = bareClick(post)
-  eq(#again, 0, "a second click (double-click) posts nothing")
-  local n = #QF.db.log
-  local fair, fairEv = QF.market("3842")
-  fire("AUCTION_HOUSE_AUCTION_CREATED", 701)
-  eq(#QF.db.log, n + 1, "one post logged")
-  local e = QF.db.log[#QF.db.log]
-  eq(e.e, "post"); eq(e.id, 701); eq(e.amt, 35000); eq(e.dep, 300, "with its deposit"); eq(e.name, "Green Iron Leggings"); eq(e.dur, 3)
-  eq(e.fair, fair, "the fair value at the post"); eq(e.fairEv, fairEv); ok(fair and fairEv, "a value and its evidence")
-  eq(QF.pendingPost, nil, "consumed")
-  eq(text("Posted"), "Posted " .. GIL .. ": Refresh lists it below")
-  eq(post.__enabled, false, "the posted selection is dropped while the item is still in its slot")
-  eq(#bareClick(post), 0, "so a late second click posts nothing")
-  W.bags[0][1] = nil -- the item leaves the bags
-  fire("BAG_UPDATE_DELAYED")
-  eq(rowNames(bagList), "Green Iron Leggings,Bright Cloak", "the posted lot left the list")
-  eq(post.__enabled, false, "nothing selected"); eq(post.__text, "Post")
-  advance(10)
-  eq(text("Posted"), "Posted " .. GIL .. ": Refresh lists it below", "the 10 s fallback is cancelled by the event")
-  eq(#violations, 0, table.concat(violations, "; "))
-end)
-
-T("Post stays disabled without a price, without gold for the deposit, while the throttle is busy", function()
-  click(bagRow(1))
-  click(find(function(f) return f.__text == "8 h" and f.__parent == page end)) -- picked before the prices came
-  results(key(3842), { row(4, 30000, { containsOwnerItem = true }) }) -- only our own listing
-  eq(text("Buyout"), "Buyout (suggested: fair value)", "no other listing: the fair value")
-  eq(boxes[1].__text .. "|" .. boxes[2].__text, "4|00")
-  eq(post.__text, "Post Green Iron Leggings (8 h)", "the picked duration survives the new suggestion")
-  click(find(function(f) return f.__text == "24 h" and f.__parent == page end))
-  results(key(3842), { row(4, 35000) })
-  eq(post.__enabled, true, "armed")
-  local it = W.bags[S.sel.loc.bagID][S.sel.loc.slotIndex]
-  it.status = 0; typePrice("3", "50", "00")
-  eq(post.__enabled, false, "commodity status unknown: not armed"); eq(S.ready, nil)
-  it.status = nil; typePrice("3", "50", "00")
-  eq(post.__enabled, true, "armed again")
-  typePrice("", "", "")
-  eq(post.__enabled, false, "no price"); eq(S.ready, nil, "no armed post")
-  typePrice("3", "50", "00")
-  W.money = 299; runTickers()
-  eq(post.__enabled, false, "gold below the deposit"); eq(post.tooltipText, "Not enough gold for the deposit")
-  W.money = 10 ^ 9; W.ready = false; runTickers()
-  eq(post.__enabled, false, "throttle busy")
-  W.ready = true; runTickers()
-  eq(post.__enabled, true, "ready again"); eq(post.tooltipText, nil)
-end)
-
-T("the GUID guard: an item moved between arming and the click is never posted; the 10 s fallback frees Post", function()
-  local was, n = W.bags[0][2], count("C_AuctionHouse.PostItem")
-  W.bags[0][2] = bagItem(5000) -- the slot now holds another item (no BAG_UPDATE_DELAYED yet)
-  local made = bareClick(post)
-  for _, c in ipairs(made) do ok(READS[c.name], "only reads: " .. c.name) end
-  eq(count("C_AuctionHouse.PostItem"), n, "no PostItem for the other item")
-  postClick(post) -- the same reads: no call went out, so nothing is booked
-  eq(QF.pendingPost, nil, "no pendingPost"); eq(S.pending, nil); eq(post.__enabled, true, "still armed")
-  W.bags[0][2] = was
-  click(post) -- this one goes out, and no answer comes
-  eq(post.__enabled, false, "pending")
-  local pp = QF.pendingPost
-  ok(pp, "pendingPost set")
-  advance(9.5)
-  eq(post.__text, "Posting...", "still waiting at 9.5 s")
-  advance(0.5)
-  eq(QF.pendingPost, nil, "no post came: pendingPost dropped, so Data.lua won't log the next post with it")
-  eq(S.pending, nil)
-  eq(text("no answer"), "no answer from the server: check Your auctions")
-  eq(post.__enabled, true, "Post is free again for the still-selected item")
-end)
-
-T("POST_WARNING shows Confirm post, whose OnClick is one ConfirmPostItem with the post's arguments; never automatic", function()
-  eq(confirm.__shown, false, "no Confirm before a warning")
-  click(post)
-  local posted = lastCall("C_AuctionHouse.PostItem")
-  fire("AUCTION_HOUSE_POST_WARNING")
-  eq(count("C_AuctionHouse.ConfirmPostItem"), 0, "the event confirms nothing")
-  eq(confirm.__shown, true, "Confirm shown")
-  eq(text("Confirm the post"), "Confirm the post here: Blizzard's own Accept does not post it", "and why ours")
-  eq(post.__text, "Waiting for your confirm"); eq(post.__enabled, false, "Post waits")
-  advance(30); runTickers()
-  eq(confirm.__shown, true, "the 10 s fallback waits for the player")
-  eq(count("C_AuctionHouse.ConfirmPostItem"), 0, "and never confirms by itself")
-  local made, same = bareClick(confirm)
-  eq(#made, 4, "the reads and the call")
-  for k = 1, 3 do ok(READS[made[k].name], "a pure read: " .. made[k].name) end
-  local c = made[4]
-  eq(c.name, "C_AuctionHouse.ConfirmPostItem", "then ConfirmPostItem, last")
-  eq(c.n, 5, "five arguments")
-  for k = 1, 5 do eq(c.args[k], posted.args[k], "argument " .. k .. " as posted") end
-  ok(same, "OnClick changed no state")
-  postClick(confirm)
-  eq(confirm.__shown, false, "PostClick hides it"); eq(text("posting"), "posting...")
-  eq(#bareClick(confirm), 0, "a second click confirms nothing")
-  local n = #QF.db.log
-  fire("AUCTION_HOUSE_AUCTION_CREATED", 702)
-  eq(#QF.db.log, n + 1, "the post logged")
-  eq(QF.db.log[#QF.db.log].dep, 300, "with its deposit")
-  eq(rowNames(bagList), "Bright Cloak", "both leggings lots are listed now")
-  eq(#violations, 0, table.concat(violations, "; "))
-end)
-
-T("a warning while nothing of ours is pending is not ours; one during our Post's own call is; errors end a post", function()
-  QF.logEvent({ e = "buy", name = "Green Iron Leggings", link = GIL, key = "3842", amt = 17000 }) -- a third lot
-  eq(rowNames(bagList), "Green Iron Leggings,Bright Cloak", "listed again")
-  fire("AUCTION_HOUSE_POST_WARNING") -- a post from Blizzard's own Sell tab
-  eq(confirm.__shown, false, "no Confirm")
-  advance(1)
-  click(bagRow(1))
-  results(key(3842), { row(4, 35000) })
-  click(post)
-  eq(confirm.__shown, false, "an older warning is not taken for this post")
-  fire("AUCTION_HOUSE_POST_ERROR")
-  eq(QF.pendingPost, nil, "POST_ERROR drops pendingPost"); eq(post.__enabled, true, "Post free again")
-  eq(text("Blizzard refused"), "Blizzard refused the post")
-  W.warnDuring = true
-  click(post)
-  W.warnDuring = false
-  eq(confirm.__shown, true, "warned inside PostItem, before PostClick ran: Confirm shown")
-  eq(count("C_AuctionHouse.ConfirmPostItem"), 1, "still only the one confirm click so far")
-  advance(59)
-  eq(confirm.__shown, true, "waits a minute")
-  advance(1)
-  eq(confirm.__shown, false, "unconfirmed: dropped"); eq(QF.pendingPost, nil); eq(post.__enabled, true)
-  eq(text("not confirmed"), "not confirmed: post again to list it")
-  click(post)
-  fire("AUCTION_HOUSE_SHOW_ERROR", 2)
-  eq(QF.pendingPost, nil, "SHOW_ERROR drops it too"); eq(text("the post failed"), "the post failed: see Blizzard's message")
-  eq(post.__enabled, true)
-  for _, e in ipairs({ "AUCTION_HOUSE_SHOW_ERROR", "AUCTION_HOUSE_POST_ERROR" }) do
-    advance(1); S.status = nil
-    W.errDuring = e
-    click(post) -- refused inside PostItem, before PostClick ran
-    W.errDuring = nil
-    eq(QF.pendingPost, nil, e .. " during the call: nothing booked"); eq(S.pending, nil); eq(post.__enabled, true)
-    eq(text("the post failed"), "the post failed: see Blizzard's message")
-  end
-  advance(1)
-  click(post)
-  fire("AUCTION_HOUSE_CLOSED")
-  eq(QF.pendingPost, nil, "closing the AH too"); eq(S.pending, nil)
-  eq(post.__enabled, false, "and Post needs the AH"); eq(post.tooltipText, "Open the auction house")
-  fire("AUCTION_HOUSE_SHOW")
-  eq(page.__shown, true, "still on Sell")
-  eq(#violations, 0, table.concat(violations, "; "))
-end)
-
-T("Refresh: one QueryOwnedAuctions per click; showing the tab, events and ticks send none", function()
-  local q = count("C_AuctionHouse.QueryOwnedAuctions")
-  eq(text("Your auctions"), "Your auctions|cff808080 (0)|r")
-  eq(ownedList.empty.__text, "Press Refresh, or open Blizzard's Auctions tab, to list them", "never read yet")
-  click(tab("Ledger")); click(tab("Sell"))
-  fire("BAG_UPDATE_DELAYED"); runTickers(); advance(60)
-  eq(count("C_AuctionHouse.QueryOwnedAuctions"), q, "nothing without a Refresh click")
-  eq(refreshBtn.__enabled, true, "enabled at the AH"); eq(refreshBtn.tooltipText, nil)
-  click(refreshBtn)
-  eq(count("C_AuctionHouse.QueryOwnedAuctions"), q + 1, "one query")
-  eq(lastCall("C_AuctionHouse.QueryOwnedAuctions").args[1][1].sortOrder, 0, "by price")
-  W.ready = false
-  click(refreshBtn)
-  eq(count("C_AuctionHouse.QueryOwnedAuctions"), q + 1, "busy: none")
-  eq(text("busy"), "busy, press again")
-  W.ready = true
-  fire("OWNED_AUCTIONS_UPDATED")
-  eq(ownedList.empty.__text, "No auctions up", "read, and empty")
-  eq(count("C_AuctionHouse.QueryOwnedAuctions"), q + 1, "the event sends nothing")
-  eq(#violations, 0, table.concat(violations, "; "))
-end)
-
-local function ownedRow(id)
-  for _, r in ipairs(ownedList.rows) do if r.__shown and r.item and r.item.auctionID == id then return r end end
-end
-
-T("Your auctions: SOLD, LOWEST, UNDERCUT and unchecked; a search counts for 15 min; a relist that loses is flagged", function()
-  W.owned = {
-    { auctionID = 801, itemKey = key(4000), itemLink = link(4000, "Gone Hat"), status = 1, quantity = 1, buyoutAmount = 36000 },
-    { auctionID = 802, itemKey = key(3842), itemLink = GIL, status = 0, quantity = 1, buyoutAmount = 35000, timeLeftSeconds = 19 * 3600 },
-    { auctionID = 803, itemKey = key(9774), itemLink = CLOAK, status = 0, quantity = 1, buyoutAmount = 150000, timeLeftSeconds = 7000 },
-    { auctionID = 804, itemKey = key(9000), itemLink = link(9000, "Posted Belt"), status = 0, quantity = 1, buyoutAmount = 3000, timeLeft = 3 },
-    { auctionID = 805, itemKey = key(5000), itemLink = link(5000, "Junk Armor"), status = 0, quantity = 2, buyoutAmount = 2600 }, -- 1300 each
-  }
-  results(key(3842), { row(1, 35000) })
-  results(key(9774), { row(2, 141000), row(3, 140000, { containsOwnerItem = true }) })
-  results(key(5000), { row(4, 2400, { quantity = 2 }) }) -- 1200 each
-  fire("OWNED_AUCTIONS_UPDATED")
-  eq(text("Your auctions"), "Your auctions|cff808080 (5)|r")
-  local function tag(id) return ownedRow(id).tags.__text end
-  local function meta(id) return ownedRow(id).meta.__text end
-  eq(tag(801), "|cff7ab4ffSOLD|r"); eq(meta(801), "Sold for 3g 60s · gold arrives by mail in ~60 min")
-  eq(tag(802), "|cff1eff00LOWEST|r", "equal to the lowest other listing"); eq(meta(802), "Yours 3g 50s · lowest 3g 50s · 19 h left")
-  eq(tag(803), "|cffffb84aUNDERCUT|r", "our own 140000 doesn't count"); eq(meta(803), "Yours 15g 00s · lowest 14g 10s · 2 h left")
-  eq(tag(804), "|cff808080unchecked|r", "never searched"); eq(meta(804), "Yours 30s 00c · 12 h left", "the band's top when no seconds")
-  for _, id in ipairs({ 801, 802, 804 }) do eq(ownedRow(id).cancel.__shown, false, "no Cancel on " .. id) end
-  eq(ownedRow(803).cancel.__shown, true, "Cancel on an undercut row"); eq(ownedRow(803).cancel.__text, "Cancel 0c", "its cost")
-  ownedList.__scripts.OnMouseWheel(ownedList, -1)
-  eq(tag(805), "|cffffb84aUNDERCUT|r")
-  eq(meta(805), "Yours 13s 00c · lowest 12s 00c · |cffff8000relisting costs more than it gains|r",
-    "100 x 0.95 = 95 is less than the 180 deposit to relist")
-  ownedList.__scripts.OnMouseWheel(ownedList, 1)
-  W.cancelCost[803] = 8000 -- now the cancel cost tips 9000 x 0.95 = 8550 under 8000 + 1200
-  fire("OWNED_AUCTIONS_UPDATED")
-  eq(meta(803), "Yours 15g 00s · lowest 14g 10s · |cffff8000relisting costs more than it gains|r")
-  eq(ownedRow(803).cancel.__text, "Cancel 80s 00c")
-  W.cancelCost[803] = 7349 -- 8550 > 7349 + 1200 = 8549
-  fire("OWNED_AUCTIONS_UPDATED")
-  eq(meta(803), "Yours 15g 00s · lowest 14g 10s · 2 h left", "worth relisting")
-  W.cancelCost[803] = 2000
-  fire("OWNED_AUCTIONS_UPDATED")
-  eq(meta(803), "Yours 15g 00s · lowest 14g 10s · 2 h left", "8550 > 2000 + 1200")
-  QF.db.house = "G" -- 9000 x 0.85 = 7650 < 2000 + 6000 (the goblin deposit)
-  fire("OWNED_AUCTIONS_UPDATED")
-  eq(meta(803), "Yours 15g 00s · lowest 14g 10s · |cffff8000relisting costs more than it gains|r", "the goblin cut")
-  QF.db.house = "auto"
-  W.cancelCost[803] = nil
-  advance(900)
-  fire("OWNED_AUCTIONS_UPDATED")
-  eq(tag(802), "|cff1eff00LOWEST|r", "15 min: still known")
-  advance(1)
-  fire("OWNED_AUCTIONS_UPDATED")
-  eq(tag(802), "|cff808080unchecked|r", "past 15 min: unchecked"); eq(tag(803), "|cff808080unchecked|r")
-  eq(tag(801), "|cff7ab4ffSOLD|r", "sold stays sold")
-  eq(ownedRow(803).cancel.__shown, false, "no Cancel without a known lower listing")
-  advance(3600); fire("BAG_UPDATE_DELAYED") -- no new read
-  eq(meta(802), "Yours 3g 50s · 18 h left", "time left counts down from the read")
-end)
-
-T("Check next: one search per press, never-checked first, then the oldest check; k of N; busy sends nothing", function()
-  W.keyInfo[7000] = { isCommodity = true }
-  W.owned[#W.owned + 1] = { auctionID = 806, itemKey = key(7000), status = 0, quantity = 5, buyoutAmount = 500 } -- a commodity
-  fire("OWNED_AUCTIONS_UPDATED")
-  eq(checkBtn.__text, "Check next (3 of 4)", "4 items (not the sold one, not the commodity); the never-checked belt next")
-  eq(checkBtn.__enabled, true)
-  local n = count("C_AuctionHouse.SendSearchQuery")
-  click(checkBtn)
-  eq(count("C_AuctionHouse.SendSearchQuery"), n + 1, "one search")
-  eq(Core.itemKeyString(lastCall("C_AuctionHouse.SendSearchQuery").args[1]), "9000:31:0:0", "for the belt")
-  eq(lastCall("C_AuctionHouse.SendSearchQuery").args[3], true, "own listings kept apart")
-  advance(5)
-  results(key(9000), { row(9, 2900) })
-  eq(ownedRow(804).tags.__text, "|cffffb84aUNDERCUT|r", "checked")
-  eq(checkBtn.__text, "Check next (1 of 4)", "then the oldest check, in list order")
-  click(checkBtn)
-  eq(Core.itemKeyString(lastCall("C_AuctionHouse.SendSearchQuery").args[1]), "3842:31:0:0")
-  results(key(3842), { row(1, 35000) })
-  eq(checkBtn.__text, "Check next (2 of 4)")
-  results(key(9000), { row(9, 2500, { containsOwnerItem = true }) }) -- only our own listing is left
-  eq(ownedRow(804).tags.__text, "|cff1eff00LOWEST|r", "no other listing: lowest")
-  W.ready = false
-  click(checkBtn)
-  eq(count("C_AuctionHouse.SendSearchQuery"), n + 2, "busy: nothing")
-  eq(text("busy"), "busy, press again")
-  W.ready = true
-  eq(#violations, 0, table.concat(violations, "; "))
-end)
-
-T("Cancel: OnClick is one CancelAuction call; AUCTION_CANCELED for our ID logs a fee, another ID does nothing", function()
-  results(key(9774), { row(2, 141000) })
-  results(key(9000), { row(9, 2900) }) -- the belt below it is undercut too
-  W.cancelCost[803] = 500
-  W.money = 499
-  fire("OWNED_AUCTIONS_UPDATED")
-  local slot = ownedRow(803)
-  local b = slot.cancel
-  eq(b.__enabled, false, "gold below the cost"); eq(rawget(b, "auctionID"), nil, "disarmed")
-  W.money = 10 ^ 9; W.noCancel = true
-  fire("OWNED_AUCTIONS_UPDATED")
-  eq(b.__enabled, false, "CanCancelAuction says no"); eq(rawget(b, "auctionID"), nil, "disarmed")
-  W.noCancel = nil
-  fire("OWNED_AUCTIONS_UPDATED")
-  eq(b.__text, "Cancel 5s 00c"); eq(b.__enabled, true)
-  local made, same = bareClick(b)
-  eq(#made, 1, "one call: " .. namesSince(#calls - #made))
-  eq(made[1].name, "C_AuctionHouse.CancelAuction"); eq(made[1].args[1], 803, "the row's auction"); eq(made[1].n, 1)
-  ok(same, "OnClick changed no state")
-  postClick(b)
-  eq(S.cancel.auctionID, 803, "pending cancel"); eq(S.cancel.cost, 500); eq(S.cancel.name, "Bright Cloak")
-  eq(b.__enabled, false, "disabled"); eq(text("cancelling"), "cancelling...")
-  eq(#bareClick(b), 0, "a second click cancels nothing")
-  local junk = ownedRow(805) or (ownedList.__scripts.OnMouseWheel(ownedList, -1) or ownedRow(805))
-  eq(#bareClick(junk.cancel), 0, "no other cancel while one is pending")
-  ownedList.__scripts.OnMouseWheel(ownedList, 1)
-  local n = #QF.db.log
-  fire("AUCTION_CANCELED", 999) -- an auction someone bought
-  eq(#QF.db.log, n, "another ID logs nothing"); eq(S.cancel.auctionID, 803, "still pending")
-  fire("AUCTION_CANCELED", 803)
-  eq(#QF.db.log, n + 1, "one entry")
-  local e = QF.db.log[#QF.db.log]
-  eq(e.e, "fee"); eq(e.name, "Bright Cloak"); eq(e.cost, 500); eq(e.id, 803)
-  eq(text("Cancelled"), "Cancelled " .. CLOAK .. ": it comes back by mail")
-  eq(ownedRow(803), nil, "gone from Your auctions")
-  eq(slot.item.auctionID, 804, "the belt moved up under the pointer"); eq(slot.cancel.__shown, true)
-  eq(#bareClick(slot.cancel), 0, "a double-click's second click cancels nothing")
-  advance(0.9)
-  eq(#bareClick(slot.cancel), 0, "a double-click's second click 0.9 s later cancels nothing")
-  eq(slot.cancel.__enabled, false, "still off at 0.9 s")
-  fire("AUCTION_CANCELED", 803); fire("AUCTION_HOUSE_SHOW_ERROR", 1)
-  eq(#QF.db.log, n + 1, "a repeat logs nothing")
-  advance(0.1)
-  eq(S.cancel, nil, "1 s later"); eq(text("Cancelled"), "Cancelled " .. CLOAK .. ": it comes back by mail")
-  eq(slot.cancel.__enabled, true, "the belt's Cancel works again"); eq(rawget(slot.cancel, "auctionID"), 804)
-  eq(QF.ledger().byName["Bright Cloak"].open[1].sunk, 500, "the fee is the lot's cost now")
-  for _, x in ipairs(QF.db.log) do ok(x.e ~= "cancel", "our Cancel logs no cancel: the mail does") end
-  -- no answer in 10 s, or an error, frees Cancel
-  results(key(5000), { row(4, 1200) }) -- the junk armor undercut again (its last check is stale)
-  local j = ownedRow(805) or (ownedList.__scripts.OnMouseWheel(ownedList, -1) or ownedRow(805))
-  click(j.cancel)
-  eq(S.cancel and S.cancel.auctionID, 805)
-  advance(10)
-  eq(S.cancel, nil, "10 s: no longer pending"); eq(text("no answer"), "no answer to the cancel: Refresh to check")
-  click(j.cancel)
-  fire("AUCTION_HOUSE_SHOW_ERROR", 1)
-  eq(S.cancel, nil, "an error ends it"); eq(#QF.db.log, n + 1, "no fee")
-  click(j.cancel)
-  eq(S.cancel and S.cancel.auctionID, 805)
-  fire("AUCTION_HOUSE_CLOSED")
-  eq(S.cancel, nil, "closing the AH ends it")
-  fire("AUCTION_HOUSE_SHOW")
-  eq(#violations, 0, table.concat(violations, "; "))
-end)
-
-T("Sell > on an Unsold row in bags puts that item on top of In your bags; no right-click anywhere", function()
-  click(tab("Ledger"))
-  local ledgerPage = find(function(f) return f.__text == "Export CSV" end).__parent
-  click(find(function(f) return f.__text == "Unsold" and f.__type == "Button" end))
-  local list = find(function(f) return rawget(f, "rows") and f.__parent == ledgerPage and f.__shown end)
-  local function holding(name)
-    for _, r in ipairs(list.rows) do if r.__shown and r.item and r.item.name == name then return r end end
-  end
-  local function sell(name) -- open the row, then its Sell > link
-    local r = holding(name)
-    if not r.open then click(r) end
-    r = holding(name) -- an opened bottom row scrolls into view: its item may sit in another row now
-    eq(r.sell.__shown, true, name .. ": Sell > on an in-bags lot")
-    click(r.sell)
-  end
-  for _, r in ipairs(list.rows) do eq(table.concat(r.__clicks or {}, ","), "LeftButtonUp", "rows: the left button only") end
-  local sent = count("C_AuctionHouse.SendSearchQuery")
-  sell("Bright Cloak")
-  eq(page.__shown, true, "the Sell tab")
-  eq(bagRow(1).item.name, "Bright Cloak", "on top")
-  eq(count("C_AuctionHouse.SendSearchQuery"), sent, "Sell > sends nothing")
-  click(bagRow(1))
-  results(key(9774), { row(2, 141000) })
-  typePrice("6", "00", "00") -- 60000
-  eq(card("Profit on this lot"), sg(60000 - 3000 - 50000 - 500), "the cost and the 500 fee")
-  typePrice("5", "31", "57") -- ceil(50500 / 0.95) = 53158
-  eq(text("|cffff4a3aBelow"), "|cffff4a3aBelow break-even (5g 31s 58c)|r", "break-even counts the fee")
-  click(tab("Ledger"))
-  local belt = holding("Posted Belt")
-  click(belt)
-  eq(belt.sell.__shown, false, "a listed lot has no Sell >")
-  click(belt)
-  sell("Gone Hat")
-  eq(text("Gone Hat"), "Gone Hat is not in your bags")
-end)
-
-T("floating with auctions listed: no Cancel, Refresh or Check next; nothing sent", function()
-  results(key(5000), { row(4, 1200) })
-  results(key(9000), { row(9, 2900) })
-  fire("OWNED_AUCTIONS_UPDATED")
-  ok(ownedRow(805) or ownedRow(804), "undercut rows listed")
-  fire("AUCTION_HOUSE_CLOSED")
-  eq(page.__shown, true, "the floating panel stays")
-  local q, s = count("C_AuctionHouse.QueryOwnedAuctions"), count("C_AuctionHouse.SendSearchQuery")
-  for _, r in ipairs(ownedList.rows) do
-    if r.__shown and r.cancel.__shown then
-      eq(r.cancel.__enabled, false, "Cancel disabled"); eq(rawget(r.cancel, "auctionID"), nil, "and disarmed")
-      eq(r.cancel.tooltipText, "Open the auction house")
-      eq(#bareClick(r.cancel), 0, "a click cancels nothing")
-    end
-  end
-  eq(count("C_AuctionHouse.GetCancelCost") > 0 and lastCall("C_AuctionHouse.GetCancelCost") ~= nil, true)
-  local costs = count("C_AuctionHouse.GetCancelCost")
-  fire("OWNED_AUCTIONS_UPDATED") -- a refresh while closed
-  eq(count("C_AuctionHouse.GetCancelCost"), costs, "no cancel cost read away from the AH")
-  eq(checkBtn.__enabled, false); eq(checkBtn.tooltipText, "Open the auction house")
-  click(refreshBtn); click(checkBtn)
-  eq(count("C_AuctionHouse.QueryOwnedAuctions"), q, "no query"); eq(count("C_AuctionHouse.SendSearchQuery"), s, "no search")
-  fire("AUCTION_HOUSE_SHOW")
-  eq(#violations, 0, table.concat(violations, "; "))
-end)
-
-T("no frames, font strings or textures are created by a refresh", function()
-  local before = created()
-  click(tab("Snipe")); click(tab("Sell"))
-  click(bagRow(1))
-  results(key(9774), { row(2, 141000) })
-  typePrice("9", "", "")
-  fire("OWNED_AUCTIONS_UPDATED"); fire("BAG_UPDATE_DELAYED"); runTickers()
-  click(checkBtn)
-  click(post); fire("AUCTION_HOUSE_POST_WARNING"); click(confirm); fire("AUCTION_HOUSE_POST_ERROR")
-  QF.fire(QF.onLog, {})
-  ok(checkBtn.next, "Your auctions listed")
-  fire("AUCTION_HOUSE_AUCTION_CREATED", 799) -- a post from Blizzard's own Sell tab
-  eq(created(), before, "built once")
-  eq(#violations, 0, table.concat(violations, "; "))
-end)
-
-T("source: each restricted button's OnClick is exactly its one call, set once, with no other click script", function()
-  local src = readFile(ADDON .. "SellUI.lua")
-  for _, l in ipairs({
-    'post:SetScript("OnClick", function() local p = QF.sell.ready; if p and p.loc:IsValid() and C_Item.GetItemGUID(p.loc) == p.guid then C_AuctionHouse.PostItem(p.loc, p.dur, p.qty, nil, p.buyout) end end)',
-    'confirm:SetScript("OnClick", function() local p = QF.sell.warn; if p and p.loc:IsValid() and C_Item.GetItemGUID(p.loc) == p.guid then C_AuctionHouse.ConfirmPostItem(p.loc, p.dur, p.qty, nil, p.buyout) end end)',
-    'b:SetScript("OnClick", function(self) local id = self.auctionID; if id then C_AuctionHouse.CancelAuction(id) end end)',
-  }) do ok(src:find(l, 1, true), "exact OnClick: " .. l) end
-  for _, fn in ipairs({ "PostItem", "ConfirmPostItem", "CancelAuction" }) do
-    eq(select(2, src:gsub("C_AuctionHouse%." .. fn .. "%(", "")), 1, fn .. " appears once")
-  end
-  for _, bad in ipairs({ "pcall", "securecall", "HookScript", "PreClick", "OnMouseDown", "OnMouseUp", "hooksecurefunc", "AuctionHouseFrame" }) do
-    ok(not src:find(bad, 1, true), "SellUI.lua contains " .. bad)
-  end
-  local buttons = { post, confirm }
-  for _, r in ipairs(ownedList.rows) do buttons[#buttons + 1] = r.cancel end
-  for _, b in ipairs(buttons) do
-    eq(b.__type, "Button"); eq(b.__template, "UIPanelButtonTemplate"); eq(b.__name, nil, "no global name")
-    eq(table.concat(b.__clicks, ","), "LeftButtonUp", "left clicks only")
-    for k in pairs(b.__scripts) do ok(k == "OnClick" or k == "PostClick", "a " .. k .. " script") end
-    local sets = 0
-    for _, c in ipairs(calls) do
-      if c.self == b then
-        if c.name:find(":SetScript$") and c.args[1] == "OnClick" then sets = sets + 1 end
-        ok(not c.name:find(":HookScript$"), "hooked")
-        ok(not (c.name:find(":SetScript$") and (c.args[1] == "PreClick" or c.args[1] == "OnMouseDown")), "a " .. tostring(c.args[1]))
-      end
-    end
-    eq(sets, 1, "OnClick set once")
-  end
-end)
-
--- Ideas tab (docs/PHASE6_SPEC.md B) -------------------------------------------------------------------
-local QUERIES = { "SendBrowseQuery", "SendSearchQuery", "QueryOwnedAuctions", "ReplicateItems", "PlaceBid", "PostItem",
-  "ConfirmPostItem", "CancelAuction" }
+local QUERIES = { "SendBrowseQuery", "SendSearchQuery", "QueryOwnedAuctions", "ReplicateItems", "RequestMoreBrowseResults", "PlaceBid",
+  "PostItem", "ConfirmPostItem", "CancelAuction" }
 local function sent()
   local n = 0
   for _, q in ipairs(QUERIES) do n = n + count("C_AuctionHouse." .. q) end
   return n
 end
+
+-- the Sell page and its parts, as UI.lua names them
+local page, bagList, D, RU, A, top
+local function row(i) return bagList.rows[i] end
+local function names()
+  local t = {}
+  for _, r in ipairs(bagList.rows) do if r.__shown and r.item then t[#t + 1] = r.item.name end end
+  return t
+end
+local function rowNamed(name) for _, r in ipairs(bagList.rows) do if r.__shown and r.item and r.item.name == name then return r end end end
+local function bags() fire("BAG_UPDATE_DELAYED") end
+local function noticeText() return page.notice.__shown and (page.notice.__text or "") end
+local function barText()
+  local t = {}
+  for _, f in ipairs(frames) do if f.__parent == page.notice and f.__type == "FontString" and f.__shown then t[#t + 1] = f.__text or "" end end
+  return table.concat(t, "")
+end
+local function reset()
+  S.pend, S.warn, S.late, S.note, S.cancel, S.check, S.trace = nil, nil, {}, nil, nil, nil, nil
+  S.rowMode, S.custom, S.dur, S.x, S.same, S.posted, S.released, S.live, S.liveItem = {}, {}, {}, {}, {}, {}, {}, {}, {}
+  S.mode, S.sort, S.order, S.view, S.sel = "suggested", "bag", nil, "bags", nil
+  W.timers, W.posts, W.focus = {}, {}, nil
+  W.ready, W.manual, W.errDuring, W.warnDuring, W.money = true, nil, nil, nil, 10 ^ 9
+  QF.db.opt.sellDetails, QF.db.opt.sellDur = true, 2
+  QF.db.log = {}
+  for i, r in ipairs(LOG0) do QF.db.log[i] = r end
+  QF.db.snap.F.t = W.time - 35 * 60
+  QF.fairChanged()
+  fillBags()
+  bagList.offset = 0
+  bags()
+end
+local function link(id, name) return "|cnIQ2:|Hitem:" .. id .. "::::::::::::|h[" .. name .. "]|h|r" end
+local function postsLogged(from)
+  local t = {}
+  for i = from + 1, #QF.db.log do if QF.db.log[i].e == "post" then t[#t + 1] = QF.db.log[i] end end
+  return t
+end
+
+-- tests ------------------------------------------------------------------------------------------
+local LOFTY, CMD, EMERALD, GLORIOUS = F.name(9301, "of the Defender"), F.name(9302, "of the Champion"), F.name(9303, "of the Defender"),
+  F.name(9304, "of the Defender")
+local GAUNT, VAMB, ORE, BOOTS, LEGS = F.name(9305, "of the Knight"), F.name(9306, "of the Champion"), F.name(9307), F.name(9308, "of the Champion"),
+  F.name(9309, "of the Champion")
+local STEP1, STEP3 = F.name(9322, "of the Bear"), F.name(9324)
+
+T("floating: the Sell tab shows and prices, sends nothing and arms no post", function()
+  slash("ledger") -- the AH has never been opened: the panel floats
+  local sell = tab("Sell")
+  eq(sell.__points[1][2], tab("Market"), "the fourth tab, after Market")
+  click(sell)
+  page = QF.ui.pages.sell
+  bagList, D, RU, A, top = page.bagList, page.D, page.RU, page.A, page.top
+  eq(page.__shown, true, "Sell works floating")
+  local at = page.__points[1]
+  eq(at[1] .. " " .. at[2] .. " " .. at[3], "TOPLEFT 0 0", "Sell is v2 (7.1): at the panel's top, not re-hosted 16 px lower")
+  eq(QF.db.opt.sellDetails, true, "a new install shows the details"); eq(D.frame.__shown, true)
+  eq(row(1).item.name, LOFTY, "priced from scan data")
+  eq(row(1).pb.__enabled, false, "Post disabled"); eq(row(1).pb.tooltipText, "Open the Auction House", "and says why")
+  eq(row(1).pb.post, nil, "no prepared post")
+  eq(D.checkNow.__enabled, false, "Check now needs the AH"); eq(D.checkItem.__enabled, false, "Check this item now too")
+  eq(sent(), 0, "nothing sent")
+  QF.panel:Hide()
+end)
+
+T("the bag list (178): every sellable item in bag order, bound hidden, a stack greyed; lots flagged; no request", function()
+  fire("AUCTION_HOUSE_SHOW")
+  click(tab("Sell"))
+  reset()
+  QF.db.opt.sellDetails = false -- 11 rows in view
+  bags()
+  eq(table.concat(names(), "|"), table.concat({ LOFTY, CMD, EMERALD, GLORIOUS, GAUNT, VAMB, ORE, BOOTS, LEGS, STEP1, STEP3 }, "|"),
+    "bag order; the bound ring hidden")
+  eq(top.view.parts[1].__text, "In your bags 12", "the count: items and the stack (Junk Armor is the 12th)")
+  local ore = rowNamed(ORE)
+  eq(ore.item.kind, "stack"); eq(ore.name.__text, "|cff1eff00Iron Ore ×35|r", "its count")
+  eq(ore.meta.__text, "Stackable: sell it in Blizzard's Sell tab"); eq(ore.__alpha, 0.7, "greyed")
+  eq(ore.pb.__shown, false, "no Post"); eq(ore.at.__text, "-", "no price"); eq(ore.rank.__text, "-")
+  eq(row(1).item.lot.cost, 26969, "a ledger lot: its cost"); eq(rowNamed(ORE).item.lot, nil, "no lot")
+  -- each stackable test alone: a stack of 2 of an item that stacks to 1, and a single item that stacks to 20
+  local two, one = bagItem(9311, nil, { count = 2 }), bagItem(9307)
+  W.bags[0][10], W.bags[0][11] = two, one -- rows 10 and 11, in view
+  bags()
+  local function rowOf(g) for _, r in ipairs(bagList.rows) do if r.__shown and r.item.guid == g then return r end end end
+  eq(rowOf(two.guid).item.kind, "stack", "a stack count above 1"); eq(rowOf(one.guid).item.kind, "stack", "a stack size above 1")
+  W.bags[0][10], W.bags[0][11] = nil, nil
+  bags()
+  local n = 0
+  for _, c in ipairs(calls) do
+    if c.name == "C_AuctionHouse.IsSellItemValid" then
+      n = n + 1
+      ok(c.n == 2 and c.args[2] == false, "IsSellItemValid without Blizzard's error message")
+    end
+  end
+  ok(n > 0, "IsSellItemValid read at the AH")
+  eq(sent(), 0, "no request")
+  QF.db.opt.sellDetails = true
+  bags()
+end)
+
+T("6.4 on screen: price, rank, from and You make of every mockup row (acceptance 6: the Lofty rank)", function()
+  reset()
+  QF.db.opt.sellDetails = false
+  bags()
+  local want = { -- List at, Among similar, from, You make
+    [LOFTY] = { "7g 98s", "12th of 16", "from 1g 87s", "+4g 88s" }, [CMD] = { "12g 99s", "4th of 5", "from 2g 75s", "+6g 74s" },
+    [EMERALD] = { "5g 99s", "6th of 13", "from 2g 66s", "+2g 44s" }, [GLORIOUS] = { "4g 21s 06c", "29th of 32", "from 1g 15s", "+0s" },
+    [GAUNT] = { "4g 49s", "Cheapest of 3", "from 4g 50s", "+1g 16s" }, [VAMB] = { "5g 14s", "19th of 20", "from 2g 10s", "+2g 88s" },
+  }
+  for name, w in pairs(want) do
+    local r = rowNamed(name)
+    eq(r.boxText.__text, w[1], name .. " List at"); eq(r.rank.__text, w[2], name .. " rank"); eq(r.from.__text, w[3], name .. " from")
+    eq(r.make.__text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""), w[4], name .. " You make")
+  end
+  ok(rowNamed(LOFTY).make.__text:find("4g 88s", 1, true), "You make = floor(79,800 x 0.95) - 26,969")
+  eq(rowNamed(GAUNT).rank.__font, "GameFontHighlight", "Cheapest of 3 drops to 12 px (wider than 98 px at 14)")
+  eq(rowNamed(LOFTY).rank.__font, "GameFontHighlightMedium", "12th of 16 stays 14 px")
+  ok(rowNamed(LOFTY).rankTip.tipText:find("the 12th cheapest of 16 similar listings at your last scan (yours included, any suffix). Cheapest: 1g 87s. 3 under 3g 49s count here but not in the suggestion.", 1, true),
+    "the rank's tooltip: " .. tostring(rowNamed(LOFTY).rankTip.tipText))
+  eq(sent(), 0, "every row priced from scan data, no request")
+  -- your own listing is left out of L: a Templar Legplates posted at 7g 00s takes one 7g 00s listing out
+  QF.logEvent({ e = "post", name = "Templar Legplates", key = "9311", link = F.link(9311), amt = 70000, dep = 1 }) -- wipes the memos
+  eq(rowNamed(LOFTY).rank.__text, "11th of 15", "one of the three 7g 00s is yours")
+end)
+
+T("the meta line's drop order, history's cases, the deposit without a basis, the posted row's sentence", function()
+  reset()
+  QF.db.opt.sellDetails = false
+  bags()
+  local lofty = rowNamed(LOFTY)
+  eq(lofty.meta.__text, "Legs · paid 2g 69s 69c · 3 cheap skipped", "Req. dropped first")
+  eq(lofty.metaFull, "Legs · Req. 50 · paid 2g 69s 69c · 3 cheap skipped", "the tooltip's full line")
+  eq(rowNamed(EMERALD).meta.__text, "Chest · paid 3g 25s · same suffix: 1 listed")
+  eq(rowNamed(LEGS).meta.__text, "Legs · paid 1g 25s · same suffix: none")
+  QF.db.opt.sellDetails = true
+  -- history: another suffix sold; sales seen; your own sales (Commander's, in the detail test)
+  QF.db.log[#QF.db.log + 1] = lg(3 * 86400, "buy", 9303, "of the Champion", { amt = 1000 })
+  QF.db.log[#QF.db.log + 1] = lg(3 * 86400 - 10, "post", 9303, "of the Champion", { amt = 129900, dep = 1 })
+  QF.db.log[#QF.db.log + 1] = lg(2 * 86400, "sold", 9303, "of the Champion", { amt = 123405 })
+  bags()
+  QF.showSell(EMERALD)
+  eq(D.hist.__text, "Listed per scan day: 3g 11s-5g 60s · another suffix sold at 12g 99s")
+  QF.db.sales.F["9305"] = Core.salesPush(nil, today, { { p = 50000 }, { p = 52000 } })
+  QF.showSell(GAUNT)
+  eq(D.hist.__text, "Listed per scan day: 4g 50s-5g 25s · 2 sales seen, last 5g 20s")
+  QF.db.sales.F["9305"] = nil
+  QF.showSell(LOFTY)
+  eq(D.hist.__text, "Listed per scan day: 6g 21s-6g 45s · no sales seen yet")
+  -- no basis: "-" for You make, the vendor price on the deposit line, the floor at vendor + 1c
+  W.bags[1][5] = bagItem(9301, "of the Defender")
+  bags()
+  QF.showSell(LOFTY)
+  local guidB = W.bags[1][5].guid
+  S.sel = guidB
+  bags()
+  eq(D.dep.__text, "8 h deposit 25s 34c, back if sold · vendor pays 1g 26s")
+  eq(D.meta.__text, "Legs · Req. 50 · ilvl 55", "nothing paid")
+  F.fair[9301] = 10000 -- a fair value under what a vendor pays, and no basis: held at the vendor price + 1c
+  bags()
+  eq(D.why.__text, "Fair value 1g 00s is under what a vendor pays, so the price is held at the vendor price + 1c, 1g 26s 71c.")
+  eq(D.boxes[1].__text .. ":" .. D.boxes[2].__text .. ":" .. D.boxes[3].__text, "1:26:71", "12,670 + 1c")
+  F.fair[9301] = 69900
+  W.bags[1][5] = nil
+  -- the posted row's sentence
+  reset()
+  click(row(1).pb)
+  advance(0.2)
+  click(row(1))
+  eq(D.why.__text, "Posted for 8 h at 7g 98s. The row stays where it was, so the rows below never move.")
+  eq(row(1).meta.__text, "Posted for 8 h at 7g 98s")
+  eq(row(1).make.__text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""), "+4g 88s", "its You make from its own basis")
+end)
+
+T("You make and the floor with sunk deposits (17.5 #4); same item on a row without a suffix is its own ID only", function()
+  reset()
+  QF.db.opt.sellDetails = false
+  -- Lofty posted once at a 25s 34c deposit that expired: its lot has 2,534 sunk, so its basis is 29,503
+  QF.db.log[#QF.db.log + 1] = lg(5000, "post", 9301, "of the Defender", { amt = 79800, dep = 2534, dur = 2 })
+  QF.db.log[#QF.db.log + 1] = lg(4000, "expired", 9301, "of the Defender")
+  bags()
+  local r = row(1)
+  eq(r.item.lot.sunk, 2534); eq(r.boxText.__text, "7g 98s")
+  eq(r.make.__text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""), "+4g 63s", "floor(79,800 x 0.95) - (26,969 + 2,534)")
+  S.custom[r.item.guid] = 30000 -- over the cost's break-even (2g 83s 89c), under the basis's
+  bags()
+  eq(r.meta.__text, "Below break-even (" .. ex(Core.breakEven(29503, 0.05)) .. "): loses money", "the floor counts the sunk deposit")
+  S.custom = {}
+  QF.db.opt.sellDetails = true
+  QF.showSell(LOFTY)
+  eq(D.meta.__text, "Legs · Req. 50 · ilvl 55 · you paid 2g 95s 03c")
+  -- a gear item without a suffix: its "same item" listings are its own ID's, not every unsuffixed similar one
+  F.fair[9311] = 60000
+  W.bags[0][10] = bagItem(9311)
+  QF.db.opt.sellDetails = false
+  bags()
+  local same, base = 0, 0
+  local t = rowNamed("Templar Legplates")
+  for _, e in ipairs(t.item.m.L) do
+    if e.same then same = same + 1 end
+    if e.id == 9311 then base = base + 1 end
+  end
+  eq(same, 6, "its own six"); eq(base, 6); ok(#t.item.m.L > 6, "other unsuffixed legs are listed too")
+  eq(t.meta.__text, "Legs · Req. 52 · same item: 6 listed")
+  F.fair[9311], W.bags[0][10] = nil, nil
+  QF.db.opt.sellDetails = true
+end)
+
+T("acceptance 5: every bag row has a price, no-price items through each fallback step with its words", function()
+  reset()
+  QF.db.opt.sellDetails = false
+  bags()
+  local g, s1, s3 = rowNamed(GAUNT), rowNamed(STEP1), rowNamed(STEP3)
+  eq(s1.boxText.__text, "2g 99s", "step 1: p75 of the 3 similar listings - 1s"); eq(s1.meta.__text, "No price: under 3 in 4 similar listings")
+  eq(g.boxText.__text, "4g 49s", "step 2: 1s under its cheapest"); eq(g.meta.__text, "No price: 1s under its cheapest, 4g 50s")
+  eq(s3.boxText.__text, "3g 26s 32c", "step 3: break-even"); eq(s3.meta.__text, "No price: set it yourself")
+  eq(s3.boxEdge.t.__color[1], 1, "step 3: the box outlined gold"); eq(g.boxEdge.t.__color[1], 0x6b / 255, "step 2: the frame edge")
+  for _, n in ipairs({ GAUNT, STEP1, STEP3 }) do
+    eq(rowNamed(n).meta.__tc[1], 0xe8 / 255, n .. ": the meta in warn")
+    ok(rowNamed(n).pb.post, n .. ": armed with its price")
+  end
+  for _, r in ipairs(bagList.rows) do
+    if r.__shown and r.item.kind == "item" then ok(r.pb.post and r.pb.post.buyout > 0, r.item.name .. " has a price") end
+  end
+  QF.showSell(STEP3)
+  eq(D.why.__text, "No fair value and nothing similar listed: set the price yourself. It starts at break-even, 3g 26s 32c.")
+  eq(D.boxes[1].edge.t.__shown, true, "its boxes outlined")
+  QF.showSell(GAUNT)
+  eq(D.why.__text, "No fair value yet (no similar items, 2 listings): 1s under its cheapest listing at your last scan (4g 50s): 4g 49s. Check this item now for live prices.")
+  QF.showSell(STEP1)
+  eq(D.why.__text, "No fair value yet (no similar items, 2 listings). Kept under 3 in 4 of the 3 similar listings: 2g 99s.")
+end)
+
+T("acceptance 1: 6 posts in 6 clicks give 6 auctions at the shown prices and 6 log posts for the right items", function()
+  reset()
+  QF.db.opt.sellDetails = false
+  bags()
+  local before, logged, shown = count("C_AuctionHouse.PostItem"), #QF.db.log, names()
+  local want = {}
+  for k = 1, 6 do
+    local r = row(k)
+    local p = r.pb.post
+    ok(p, "row " .. k .. " armed: " .. tostring(r.pb.tooltipText))
+    want[k] = { name = r.item.name, key = r.item.key, loc = p.loc, price = p.buyout, dep = p.dep }
+    click(r.pb)
+    local c = lastCall("C_AuctionHouse.PostItem")
+    eq(c.args[1], want[k].loc, "row k's location"); eq(c.args[2], 2, "8 h"); eq(c.args[3], 1, "one item"); eq(c.args[4], nil, "no bid")
+    eq(c.args[5], want[k].price, "its shown price")
+    eq(row(k).posting.__shown, true, "Posting..."); eq(row(k).pb.__shown, false, "its Post hidden")
+    eq(row(k + 1).item.name, shown[k + 1], "the next row's item, before CREATED")
+    advance(0.2) -- CREATED, the item gone first, then BAG_UPDATE_DELAYED
+    eq(row(k).item.kind, "posted", "row " .. k .. " is its placeholder"); eq(row(k).item.name, shown[k], "in its own position")
+    eq(row(k).postedText.__text, "Posted 8 h"); eq(row(k).check.__shown, true, "the tick")
+    eq(row(k + 1).item.name, shown[k + 1], "the next row's item never changes")
+  end
+  eq(count("C_AuctionHouse.PostItem") - before, 6, "exactly 6 PostItem calls")
+  local p = postsLogged(logged)
+  eq(#p, 6, "6 post entries")
+  for k = 1, 6 do
+    eq(p[k].name, want[k].name, "post " .. k .. " name"); eq(p[k].key, want[k].key, "key"); eq(p[k].amt, want[k].price, "amt")
+    eq(p[k].dep, want[k].dep, "dep"); eq(p[k].dur, 2, "dur"); ok(p[k].id, "the auction ID")
+  end
+  eq(want[1].price, 79800); eq(want[2].price, 129900); eq(want[3].price, 59900); eq(want[4].price, 42106); eq(want[5].price, 44900)
+  eq(want[6].price, 51400, "6.4's prices")
+  eq(p[1].fair, 69900, "the post's fair value (Your usual's markup)")
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("acceptance 2: a UI_ERROR_MESSAGE during post 2 never books post 3 as item 2, nor 2 as 3", function()
+  -- (a) the error was real: no CREATED for 2
+  reset()
+  W.manual = true
+  local logged = #QF.db.log
+  click(row(2).pb)
+  fire("UI_ERROR_MESSAGE", 1, "Something went wrong")
+  eq(S.pend, nil, "post 2 released"); eq(barText(), "The post failed: see Blizzard's message", "the notice")
+  eq(#postsLogged(logged), 0, "nothing logged")
+  ok(row(3).pb.post, "Post re-enabled")
+  click(row(3).pb)
+  serve(W.posts[#W.posts])
+  local p = postsLogged(logged)
+  eq(#p, 1); eq(p[1].name, EMERALD, "post 3's CREATED books item 3")
+  eq(row(2).item.kind, "item", "item 2 stays an item row"); eq(row(2).item.name, CMD)
+  -- (b) it was unrelated: post 2's CREATED comes after post 3's
+  reset()
+  W.manual = true
+  logged = #QF.db.log
+  click(row(2).pb)
+  local p2 = W.posts[#W.posts]
+  fire("UI_ERROR_MESSAGE", 1, "Not enough rage")
+  click(row(3).pb)
+  local p3 = W.posts[#W.posts]
+  serve(p3)
+  serve(p2)
+  p = postsLogged(logged)
+  eq(#p, 2); eq(p[1].name, EMERALD, "post 3's CREATED: item 3"); eq(p[1].id, p3.auctionID)
+  eq(p[2].name, CMD, "post 2's late CREATED: item 2, not 3"); eq(p[2].id, p2.auctionID); eq(p[2].amt, 129900)
+  eq(row(2).item.kind, "posted"); eq(row(3).item.kind, "posted")
+end)
+
+T("acceptance 2c: a failed post retried on the same item leaves no stale post to claim a later CREATED", function()
+  reset()
+  W.manual = true
+  local logged = #QF.db.log
+  click(row(2).pb)
+  fire("UI_ERROR_MESSAGE", 1, "Something went wrong")
+  advance(1) -- the retry a second later (oldest-first would pick the failed one)
+  ok(row(2).pb.post, "item 2 still in the bags: its Post re-armed")
+  click(row(2))
+  D.boxes[1].__text, D.boxes[2].__text, D.boxes[3].__text = "12", "00", "00"
+  D.boxes[1].__scripts.OnTextChanged(D.boxes[1], true) -- a new price for the retry
+  eq(row(2).pb.post.buyout, 120000)
+  click(row(2).pb) -- the retry: same item
+  serve(W.posts[#W.posts])
+  eq(S.pend, nil, "the retry's CREATED resolves it"); eq(#S.late, 0, "the failed post of the same item dropped too")
+  advance(5)
+  eq(barText() == "No answer from the server: check Your auctions", false, "no false No answer")
+  click(row(3).pb)
+  serve(W.posts[#W.posts])
+  local p = postsLogged(logged)
+  eq(#p, 2); eq(p[1].name, CMD, "the retry books item 2"); eq(p[1].amt, 120000, "at the retry's price")
+  eq(p[2].name, EMERALD, "post 3 booked as item 3")
+  eq(#S.late, 0)
+  -- the error was unrelated and the retry waits for a confirm: the first post's CREATED also ends the retry
+  reset()
+  W.manual = true
+  logged = #QF.db.log
+  click(row(2).pb)
+  fire("UI_ERROR_MESSAGE", 1, "Not enough rage")
+  W.warnDuring = true
+  click(row(2).pb)
+  W.warnDuring = nil
+  ok(S.warn, "the retry waits for Confirm post")
+  serve(W.posts[#W.posts]) -- the first post went through
+  eq(S.pend, nil, "the item's auction exists: the retry dropped"); eq(S.warn, nil, "Confirm post has nothing to confirm")
+  eq(#S.late, 0); p = postsLogged(logged)
+  eq(#p, 1); eq(p[1].name, CMD)
+end)
+
+T("acceptance 3: a CREATED after the 5 s timeout books its own item; a late one with both still in the bags books nothing", function()
+  reset()
+  W.manual = true
+  local logged = #QF.db.log
+  click(row(2).pb)
+  local p2 = W.posts[#W.posts]
+  advance(5)
+  eq(S.pend, nil, "released after 5 s"); eq(barText(), "No answer from the server: check Your auctions")
+  eq(#S.late, 1, "kept for a late CREATED")
+  click(row(3).pb)
+  local p3 = W.posts[#W.posts]
+  serve(p2) -- item 2 removed first
+  local p = postsLogged(logged)
+  eq(#p, 1); eq(p[1].name, CMD, "the late CREATED books item 2"); eq(p[1].id, p2.auctionID)
+  ok(S.pend, "post 3 still the unresolved one")
+  serve(p3)
+  p = postsLogged(logged)
+  eq(#p, 2); eq(p[2].name, EMERALD, "post 3's CREATED books item 3")
+  -- both still in the bags: not ours, logged unfilled
+  click(row(4).pb)
+  advance(5)
+  click(row(5).pb)
+  local n = #QF.db.log
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 99001) -- nothing has left the bags
+  local e = QF.db.log[#QF.db.log]
+  eq(#QF.db.log, n + 1); eq(e.e, "post"); eq(e.id, 99001); eq(e.name, nil, "unfilled: no item named"); eq(e.amt, nil)
+  ok(S.pend, "post 5 still pending"); eq(#S.late, 1, "post 4 still late")
+  local four = S.late[1]
+  advance(61) -- post 5 times out on the way (5 s), post 4 is 61 s late
+  eq(QF.claimPost(99002), nil, "nothing has left the bags")
+  for _, x in ipairs(S.late) do ok(x ~= four, "late entries expire after 60 s") end
+  eq(#S.late, 1, "post 5 (released after 5 s) is still kept")
+end)
+
+T("acceptance 4 and 7: a click while a post is unresolved does nothing; a double-click never posts the next row", function()
+  reset()
+  W.manual = true
+  local before = count("C_AuctionHouse.PostItem")
+  click(row(1).pb)
+  ok(S.pend, "unresolved")
+  for i = 1, 5 do
+    local pb = row(i).pb
+    eq(pb.post, nil, "row " .. i .. ": no prepared post")
+    if i > 1 then eq(pb.__enabled, false, "disabled"); eq(pb.tooltipText, "Waiting for the last post to be confirmed") end
+    click(pb) -- OnClick reads nil: no call
+  end
+  eq(count("C_AuctionHouse.PostItem"), before + 1, "no other PostItem"); eq(count("C_AuctionHouse.ConfirmPostItem"), 0)
+  -- a double-click: two clicks on row 2's Post in one frame
+  reset()
+  before = count("C_AuctionHouse.PostItem")
+  local second = row(2)
+  click(row(1).pb)
+  click(row(1).pb)
+  eq(count("C_AuctionHouse.PostItem"), before + 1, "one PostItem for two clicks")
+  advance(0.2)
+  eq(row(1).item.kind, "posted", "row 1 a placeholder, not moved")
+  eq(row(1).pb.__shown, false, "no Post under the pointer")
+  local n = sent()
+  click(row(1)) -- the second click lands on row 1 itself
+  eq(sent(), n, "it selects; nothing sent"); eq(S.sel, row(1).item.guid)
+  eq(row(2), second); eq(row(2).item.kind, "item", "row 2 unposted"); eq(row(2).item.name, CMD)
+end)
+
+T("acceptance 7 on the release paths: a released post whose item has left keeps its row; the next row never slides under the pointer", function()
+  -- an unrelated UI error releases post 2, then its item leaves before the double-click's second click
+  reset()
+  W.manual = true
+  local before, second = count("C_AuctionHouse.PostItem"), row(2)
+  click(row(2).pb)
+  fire("UI_ERROR_MESSAGE", 1, "Not enough rage")
+  eq(S.pend, nil, "released"); eq(#S.late, 1)
+  W.bags[0][2] = nil -- the server took it: the post went through, its CREATED not here yet
+  bags()
+  eq(row(2), second); eq(row(2).item.kind, "posting", "its row stays, a placeholder"); eq(row(2).item.name, CMD)
+  eq(row(2).posting.__shown, true, "Posting..."); eq(row(2).pb.__shown, false, "no Post under the pointer"); eq(row(2).pb.post, nil)
+  eq(row(2).make.__text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""), "+6g 74s", "its You make from its post's model")
+  eq(row(3).item.name, EMERALD, "the next row has not moved up"); ok(row(3).pb.post, "the others armed again")
+  click(row(2).pb)
+  eq(count("C_AuctionHouse.PostItem"), before + 1, "the second click posts nothing")
+  local logged = #QF.db.log
+  serve(W.posts[#W.posts])
+  eq(postsLogged(logged)[1].name, CMD, "its late CREATED books item 2")
+  eq(row(2).item.kind, "posted", "the posted placeholder, same row"); eq(row(3).item.name, EMERALD)
+  -- the 5 s timeout with the item already gone
+  reset()
+  W.manual = true
+  click(row(2).pb)
+  W.bags[0][2] = nil
+  bags()
+  eq(row(2).item.kind, "posting")
+  advance(5)
+  eq(barText(), "No answer from the server: check Your auctions")
+  bags()
+  eq(row(2).item.kind, "posting", "still its row after the timeout"); eq(row(2).pb.post, nil); eq(row(3).item.name, EMERALD)
+  click(row(2))
+  eq(D.why.__text, "Posting for 8 h at 12g 99s: waiting for the server. The row stays where it was.")
+  S.dur[row(3).item.guid] = 3
+  bags()
+  click(row(3).pb) -- another post now pending, for 24 h
+  ok(S.pend and S.pend.dur == 3)
+  click(row(2))
+  eq(D.why.__text, "Posting for 8 h at 12g 99s: waiting for the server. The row stays where it was.", "its own duration, not the pending one's")
+  -- released placeholders go with the page, as the posted ones
+  click(tab("Ledger")); click(tab("Sell"))
+  eq(next(S.released), nil); eq(row(2).item.name, EMERALD, "gone with the page")
+end)
+
+T("the other release paths: AUCTION_HOUSE_POST_ERROR, the AH closing and Confirm post's own 5 s", function()
+  reset()
+  W.manual = true
+  click(row(1).pb)
+  fire("AUCTION_HOUSE_POST_ERROR")
+  eq(S.pend, nil, "POST_ERROR releases it"); eq(#S.late, 1, "kept for a late CREATED")
+  eq(barText(), "The post failed: see Blizzard's message"); ok(row(2).pb.post, "Post on again")
+  reset()
+  W.errDuring = "AUCTION_HOUSE_POST_ERROR"
+  click(row(1).pb)
+  W.errDuring = nil
+  eq(S.pend, nil, "a POST_ERROR during the call: nothing pending"); eq(barText(), "The post failed: see Blizzard's message")
+  -- the AH closes with a post pending and a posted placeholder: the post released, the placeholders cleared
+  reset()
+  click(row(1).pb)
+  advance(0.2)
+  eq(row(1).item.kind, "posted")
+  W.manual = true
+  click(row(2).pb)
+  W.bags[0][2] = nil -- its item already gone: a posting placeholder
+  bags()
+  eq(row(2).item.kind, "posting")
+  fire("AUCTION_HOUSE_CLOSED")
+  eq(S.pend, nil, "released when the AH closes"); eq(#S.late, 1, "kept for a late CREATED")
+  eq(next(S.posted), nil, "the placeholders cleared"); eq(next(S.released), nil)
+  eq(row(1).item.name, EMERALD, "the posted and the posting rows both gone")
+  fire("AUCTION_HOUSE_SHOW")
+  click(tab("Sell"))
+  ok(row(1).pb.post, "armed again")
+  -- Confirm post and no CREATED: released after 5 s, so the Post buttons never stay off until the AH closes
+  reset()
+  W.manual = true
+  click(row(1).pb)
+  fire("AUCTION_HOUSE_POST_WARNING")
+  click(page.confirm)
+  ok(S.pend, "still the unresolved post"); eq(row(2).pb.post, nil)
+  advance(5)
+  eq(S.pend, nil, "released 5 s after Confirm"); eq(#S.late, 1)
+  eq(barText(), "No answer from the server: check Your auctions"); ok(row(2).pb.post, "Post on again")
+end)
+
+T("acceptance 8: no request on selection, tab open or any control that sends nothing", function()
+  reset()
+  local n, v = sent(), #violations
+  click(tab("Snipe")); click(tab("Sell")) -- showing the tab
+  click(top.view.parts[2]); click(top.view.parts[1]) -- the views
+  click(row(3)); click(row(2).box); click(row(1).rankTip) -- rows, List at, the rank
+  for _, name in ipairs({ "quick", "fair", "usual", "suggested" }) do click(RU.pts[name]) end -- ruler points
+  click(D.minus); click(D.plus); click(D.sameBox); click(D.sameBox)
+  for i = 1, 4 do click(top.mode.parts[i]) end
+  click(top.sort); click(top.sort); click(top.details); click(top.details)
+  click(top.dur.parts[3]); click(top.dur.parts[2]); click(D.dur.parts[1]); click(D.dur.parts[2])
+  D.boxes[1].__text = "9"
+  D.boxes[1].__scripts.OnTextChanged(D.boxes[1], true) -- typing
+  D.boxes[1].__scripts.OnEnterPressed(D.boxes[1]) -- Enter: the next row, never a post
+  bagList.__scripts.OnMouseWheel(bagList, -1); bagList.__scripts.OnMouseWheel(bagList, 1)
+  runTickers()
+  eq(sent(), n, "nothing sent"); eq(#violations, v, table.concat(violations, "; "))
+end)
+
+T("acceptance 9: the restricted lines exact and set once; every Post, Confirm and Cancel button as rule 1", function()
+  local src = readFile(ADDON .. "SellUI.lua")
+  local POST = 'local function postOnClick(self) local p = self.post; if p and p.loc:IsValid() and C_Item.GetItemGUID(p.loc) == p.guid then C_AuctionHouse.PostItem(p.loc, p.dur, p.qty, nil, p.buyout) end end'
+  for _, l in ipairs({ POST, 'pb:SetScript("OnClick", postOnClick)',
+    'confirm:SetScript("OnClick", function() local p = QF.sell.warn; if p and p.loc:IsValid() and C_Item.GetItemGUID(p.loc) == p.guid then C_AuctionHouse.ConfirmPostItem(p.loc, p.dur, p.qty, nil, p.buyout) end end)',
+    'b:SetScript("OnClick", function(self) local id = self.auctionID; if id then C_AuctionHouse.CancelAuction(id) end end)',
+  }) do
+    local _, n = src:gsub(l:gsub("%p", "%%%0"), "")
+    eq(n, 1, "exactly once: " .. l)
+  end
+  for _, fn in ipairs({ "PostItem", "ConfirmPostItem", "CancelAuction" }) do
+    eq(select(2, src:gsub("C_AuctionHouse%." .. fn .. "%(", "")), 1, fn .. " appears once")
+  end
+  for _, bad in ipairs({ "pcall", "securecall", "HookScript", "PreClick", "OnMouseDown", "OnMouseUp", "hooksecurefunc" }) do
+    ok(not src:find(bad, 1, true), "SellUI.lua contains " .. bad)
+  end
+  -- Blizzard's AH frame is only read, in one place: its Sell slot's item (ledger 189)
+  eq(select(2, src:gsub("AuctionHouseFrame", "")), 1, "AuctionHouseFrame named once")
+  ok(src:find("  local ah = AuctionHouseFrame\n  local sf = ah and ah.ItemSellFrame\n  local loc = sf and sf.GetItem and sf:GetItem()\n", 1, true),
+    "only ItemSellFrame:GetItem() is read")
+  local ui = readFile(ADDON .. "UI.lua")
+  ok(ui:find('buy:SetScript("OnClick", function() local t = QF.snipe.target; if t then C_AuctionHouse.PlaceBid(t.auctionID, t.buyout) end end)', 1, true), "Buy's line")
+  local buttons, postFn = { page.confirm }, nil
+  for _, r in ipairs(bagList.rows) do buttons[#buttons + 1] = r.pb end
+  for _, r in ipairs(page.aucList.rows) do buttons[#buttons + 1] = r.cancel end
+  eq(#buttons, 1 + 11 + 10, "11 Post, 1 Confirm, 10 Cancel buttons")
+  for i, b in ipairs(buttons) do
+    eq(b.__type, "Button"); eq(b.__template, "UIPanelButtonTemplate"); eq(b.__name, nil, "no global name")
+    eq(table.concat(b.__clicks, ","), "LeftButtonUp", "left clicks only")
+    for k in pairs(b.__scripts) do ok(k == "OnClick" or k == "PostClick", "a " .. k .. " script") end
+    local sets = 0
+    for _, c in ipairs(calls) do
+      if c.self == b and c.name:find(":SetScript$") then
+        if c.args[1] == "OnClick" then sets = sets + 1 end
+        ok(c.args[1] == "OnClick" or c.args[1] == "PostClick", "a " .. tostring(c.args[1]))
+      end
+      ok(not (c.self == b and c.name:find(":HookScript$")), "hooked")
+    end
+    eq(sets, 1, "OnClick set exactly once")
+    if i > 1 and i <= 12 then
+      postFn = postFn or b.__scripts.OnClick
+      eq(b.__scripts.OnClick, postFn, "every row's Post shares the one OnClick")
+    end
+  end
+end)
+
+T("PostClick paths: nothing armed, the item moved, an error or a warning during the call; every Post off before the guard", function()
+  reset()
+  W.manual = true
+  local r1 = row(1)
+  local armed = r1.pb.post
+  r1.pb.post = nil
+  local n = #calls
+  postClick(r1.pb) -- OnClick read nil: no call, nothing booked or disabled
+  eq(S.pend, nil); for k = n + 1, #calls do ok(calls[k].name ~= "Button:Disable", "nothing disabled") end
+  -- the item moved to another slot before the click: OnClick's guard fails, so no call
+  r1.pb.post = armed
+  local it = W.bags[0][1]
+  W.bags[0][1], W.bags[0][12] = nil, it
+  n = #calls
+  click(r1.pb)
+  local off = 0
+  for k = n + 1, #calls do if calls[k].name == "Button:Disable" then off = off + 1 end end
+  eq(off, 11, "every row's Post disabled first, even here")
+  eq(S.pend, nil, "no pending post"); eq(barText(), "It moved in your bags: click Post again")
+  eq(#W.posts, 0, "no PostItem reached the server")
+  -- another item in its slot: the slot is valid, the GUID is not the row's, so OnClick makes no call
+  W.bags[0][1] = bagItem(9308, "of the Champion")
+  r1.pb.post = armed
+  local before = count("C_AuctionHouse.PostItem")
+  click(r1.pb)
+  eq(count("C_AuctionHouse.PostItem"), before, "the GUID guard: no PostItem for another item"); eq(S.pend, nil)
+  eq(barText(), "It moved in your bags: click Post again")
+  -- an error during the call itself
+  reset()
+  W.errDuring = "AUCTION_HOUSE_SHOW_ERROR"
+  click(row(1).pb)
+  eq(S.pend, nil, "not pending"); eq(barText(), "The post failed: see Blizzard's message")
+  ok(row(1).pb.post, "Post on again")
+  -- a warning during the call: straight to Confirm
+  reset()
+  W.warnDuring = true
+  click(row(1).pb)
+  ok(S.pend and S.warn == S.pend, "pending and waiting for the confirm")
+  eq(page.confirm.__shown, true, "Confirm post shown")
+  ok(barText():find("^Blizzard asks you to confirm: "), barText())
+  W.warnDuring = nil
+end)
+
+T("the claim rule: one pending post claimed with its item in the bags; with late ones, the oldest that left; Blizzard's posts unfilled", function()
+  reset()
+  W.manual = true
+  click(row(1).pb)
+  local p = QF.claimPost(80001) -- the item is still in the bags (no bag read needed)
+  ok(p, "claimed"); eq(p.name, LOFTY); eq(p.amt, 79800); eq(p.qty, 1); eq(p.dur, 2)
+  eq(S.trace.here, true, "in its slot after the click"); eq(S.trace.gone, false, "still in the bags at CREATED")
+  ok(S.trace.after, "the CREATED delay")
+  bags()
+  eq(row(1).item.kind, "posted", "the placeholder (the item still in the bag is not listed twice)")
+  eq(row(2).item.name, CMD, "the posted item still in its slot is not a second row")
+  W.bags[0][1] = nil -- now it leaves
+  bags()
+  eq(row(1).item.kind, "posted"); eq(row(2).item.name, CMD, "nothing slides up when it leaves")
+  eq(QF.claimPost(80002), nil, "no candidate: not ours (a post from Blizzard's own Sell tab)")
+  -- with a late post, only an item that left is claimed, oldest first
+  reset()
+  W.manual = true
+  click(row(2).pb); advance(5)
+  click(row(3).pb); advance(5)
+  click(row(4).pb)
+  eq(#S.late, 2)
+  eq(QF.claimPost(80003), nil, "none has left the bags: not by order alone")
+  W.bags[0][3], W.bags[0][2] = nil, nil
+  eq(QF.claimPost(80004).name, CMD, "the oldest that left: item 2")
+  eq(QF.claimPost(80005).name, EMERALD, "then item 3")
+  eq(#S.late, 0, "both claimed")
+  eq(QF.claimPost(80006).name, GLORIOUS, "now the one unresolved post's (no bag read)")
+  -- the call took the item before PostClick ran (open check 12): still booked as pending, and /qf stats says so
+  reset()
+  W.manual = true
+  local pb = row(1).pb
+  onClick(pb)
+  W.bags[0][1] = nil
+  postClick(pb)
+  ok(S.pend, "pending: the call took it"); eq(S.trace.here, false, "not in its slot after the click")
+  serve(W.posts[#W.posts])
+  eq(S.trace.gone, true); eq(row(1).item.kind, "posted"); eq(row(2).item.name, CMD)
+  local said = #W.printed
+  slash("stats")
+  local line
+  for i = said + 1, #W.printed do if W.printed[i]:find("last Sell post", 1, true) then line = W.printed[i] end end
+  ok(line and line:find("in its slot after the click: no · gone from the bags at CREATED: yes", 1, true), tostring(line))
+end)
+
+T("the enable rule (11.2): each condition alone disables Post with its reason; THROTTLED_SYSTEM_READY re-enables", function()
+  reset()
+  local function why() bags(); return row(1).pb.post == nil and row(1).pb.tooltipText end
+  eq(why(), false, "armed")
+  eq(row(1).pb.tooltipText, "Posts this one item for 8 h at 7g 98s. AH action: 1 auction.")
+  W.ready = false
+  eq(why(), "Busy: the Auction House needs a moment")
+  W.ready = true
+  fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+  ok(row(1).pb.post, "re-enabled at once"); eq(row(1).pb.__enabled, true)
+  W.money = 2533
+  eq(why(), "Not enough gold for the 25s 34c deposit")
+  W.money = 10 ^ 9
+  S.custom[row(1).item.guid] = 0
+  eq(why(), "Enter a price")
+  S.custom = {}
+  W.bags[0][1].refused = true
+  bags()
+  eq(row(1).item.name, CMD, "an item the AH refuses is hidden at the AH")
+  W.bags[0][1].refused = nil
+  W.bags[0][1].commodity = true
+  bags()
+  eq(row(1).item.kind, "stack", "a commodity is a stack row"); eq(row(1).pb.__shown, false, "no Post at all")
+  W.bags[0][1].commodity = nil
+  bags()
+  local it = W.bags[0][1]
+  local was = it.guid
+  it.guid = "Item-elsewhere" -- the slot holds another item (GUID) since the last rebuild
+  runTickers() -- the 1 s tick re-arms from the rows it has
+  eq(row(1).pb.post, nil); eq(row(1).pb.tooltipText, "It moved in your bags: click Post again")
+  it.guid = was
+  -- the AH stops taking the item, or calls it a commodity, after the last rebuild: the tick's re-arm says so
+  it.refused = true
+  runTickers()
+  eq(row(1).pb.post, nil); eq(row(1).pb.tooltipText, "Blizzard won't take this item")
+  it.refused, it.commodity = nil, true
+  runTickers()
+  eq(row(1).pb.post, nil); eq(row(1).pb.tooltipText, "Blizzard won't take this item", "not an Item for the AH")
+  it.commodity = nil
+  reset()
+  S.warn = { loc = row(1).item.loc, guid = "x", name = "X", buyout = 1 }
+  bags()
+  eq(row(1).pb.tooltipText, "Waiting for the last post to be confirmed")
+  S.warn = nil
+  fire("AUCTION_HOUSE_CLOSED")
+  eq(row(1).pb.tooltipText, "Open the Auction House")
+  fire("AUCTION_HOUSE_SHOW")
+  click(tab("Sell"))
+  ok(row(1).pb.post, "armed again")
+end)
+
+T("Blizzard's Sell slot (ledger 189): its item gets no prepared post and says why; re-checked on bag and cursor events and show; only GetItem read", function()
+  reset()
+  local seen, held, sf = {}, nil, nil
+  local function strict(name, fields) -- every read and write of Blizzard's frames recorded
+    return setmetatable({}, { __index = function(_, k) seen[#seen + 1] = name .. "." .. tostring(k); return fields[k] end,
+      __newindex = function(_, k) seen[#seen + 1] = name .. "." .. tostring(k) .. "=" end })
+  end
+  sf = strict("ItemSellFrame", { GetItem = function(self) seen[#seen + 1] = "GetItem(" .. tostring(self == sf) .. ")"; return held end })
+  G.AuctionHouseFrame = strict("AuctionHouseFrame", { ItemSellFrame = sf })
+  bags()
+  ok(row(2).pb.post, "nothing in Blizzard's slot: armed")
+  held = { bagID = 0, slotIndex = 2 } -- the Commander's Leggings dropped into Blizzard's Sell slot (it stays in its bag slot)
+  fire("CURSOR_CHANGED")
+  local why = "In Blizzard's Sell tab: post it there, or take it out"
+  local r = row(2)
+  eq(r.item.name, CMD); eq(r.pb.post, nil, "no prepared post"); eq(r.pb.__enabled, false); eq(r.pb.tooltipText, why)
+  eq(r.meta.__text, "In Blizzard's Sell tab: post or take it out", "the row says why, in the line's room")
+  eq(r.metaFull, why, "its tooltip in full"); eq(r.meta.__tc[1], 0xe8 / 255, "in warn")
+  ok(row(1).pb.post and row(3).pb.post, "the other rows armed")
+  local n = count("C_AuctionHouse.PostItem")
+  click(r.pb)
+  eq(count("C_AuctionHouse.PostItem"), n, "the unchanged OnClick reads nil: nothing posted"); eq(S.pend, nil)
+  held = nil
+  fire("CURSOR_CHANGED")
+  ok(row(2).pb.post, "taken out: armed again"); eq(row(2).meta.__text, "Legs · paid 5g 60s · 2 cheap skipped", "its own meta again")
+  held = { bagID = 0, slotIndex = 2 }
+  bags()
+  eq(row(2).pb.post, nil, "re-checked on BAG_UPDATE_DELAYED")
+  held = nil
+  bags()
+  ok(row(2).pb.post)
+  click(tab("Ledger"))
+  held = { bagID = 0, slotIndex = 3 }
+  click(tab("Sell"))
+  eq(row(3).pb.tooltipText, why, "re-checked when the page shows"); ok(row(2).pb.post)
+  held = { bagID = 1, slotIndex = 3 } -- the same slot number in another bag is not it
+  bags()
+  ok(row(3).pb.post, "bag and slot both compared")
+  QF.db.opt.sellDetails = false
+  held = { bagID = 0, slotIndex = 7 } -- the Iron Ore stack: a stack row has no Post and keeps its own line
+  bags()
+  eq(rowNamed(ORE).meta.__text, "Stackable: sell it in Blizzard's Sell tab")
+  QF.db.opt.sellDetails = true
+  for _, s in ipairs(seen) do
+    ok(s == "AuctionHouseFrame.ItemSellFrame" or s == "ItemSellFrame.GetItem" or s == "GetItem(true)", "touched Blizzard's frame: " .. s)
+  end
+  ok(#seen > 0, "it was read")
+  -- nothing read while the AH is closed; nil at every step is no item
+  local k = #seen
+  fire("AUCTION_HOUSE_CLOSED")
+  eq(#seen, k, "not read away from the AH")
+  G.AuctionHouseFrame = nil -- before the AH opens again, so the harness panel keeps floating
+  fire("AUCTION_HOUSE_SHOW")
+  click(tab("Sell"))
+  for _, ah in ipairs({ false, strict("AuctionHouseFrame", {}), strict("AuctionHouseFrame", { ItemSellFrame = strict("ItemSellFrame", {}) }) }) do
+    G.AuctionHouseFrame = ah or nil
+    bags()
+    ok(row(2).pb.post and row(3).pb.post, "no AH frame, no ItemSellFrame or no GetItem: every row armed")
+  end
+  G.AuctionHouseFrame = nil
+  bags()
+end)
+
+T("an error or a warning from an earlier frame is not this click's (11.3: the same frame only)", function()
+  reset()
+  W.manual = true
+  local logged = #QF.db.log
+  fire("UI_ERROR_MESSAGE", 1, "Not enough rage") -- nothing pending
+  advance(10)
+  click(row(2).pb)
+  ok(S.pend and S.pend.guid == row(2).item.guid, "row 2's post is pending")
+  ok(barText() ~= "The post failed: see Blizzard's message", "no failure notice")
+  serve(W.posts[#W.posts])
+  eq(row(2).item.kind, "posted", "a placeholder in place"); eq(row(3).item.name, EMERALD, "the next row has not slid up")
+  local p = postsLogged(logged)
+  eq(#p, 1); eq(p[1].name, CMD, "booked as the clicked item")
+  local n = count("C_AuctionHouse.PostItem")
+  click(row(2).pb)
+  eq(count("C_AuctionHouse.PostItem"), n, "the same spot clicked again posts nothing")
+  reset()
+  W.manual = true
+  fire("AUCTION_HOUSE_POST_WARNING") -- nothing pending
+  advance(10)
+  click(row(3).pb)
+  ok(S.pend, "pending"); eq(S.warn, nil, "no Confirm post for an old warning"); eq(page.confirm.__shown, false)
+end)
+
+T("bag 4 counts for the claim: a released post's item dragged to the fourth bag is not the next post's auction", function()
+  reset()
+  W.manual = true
+  local logged = #QF.db.log
+  click(row(2).pb)
+  fire("UI_ERROR_MESSAGE", 1, "Not enough rage") -- post 2 released, kept for a late CREATED
+  local it = W.bags[0][2]
+  W.bags[0][2], W.bags[4] = nil, { n = 2, [1] = it } -- still in the bags
+  bags()
+  advance(1)
+  local r = rowNamed(EMERALD)
+  local price = r.pb.post.buyout
+  click(r.pb)
+  serve(W.posts[#W.posts])
+  local p = postsLogged(logged)
+  eq(#p, 1); eq(p[1].name, EMERALD, "the clicked item, not the one in bag 4"); eq(p[1].amt, price)
+  eq(#S.late, 1, "post 2 still waits for its own CREATED")
+  W.bags[4] = nil
+  bags()
+end)
+
+T("rows never move: two placeholders in one slot keep their order; nothing selected selects the first item row", function()
+  reset()
+  click(row(1).pb)
+  advance(0.2)
+  W.bags[0][1], W.bags[0][8] = W.bags[0][8], nil -- the Revenant Boots moved into the posted Lofty Legguards' slot
+  bags()
+  eq(row(1).item.kind, "posted"); eq(row(2).item.name, BOOTS, "the boots after the placeholder")
+  advance(1)
+  click(row(2).pb)
+  advance(0.2)
+  eq(row(1).item.name, LOFTY, "the older placeholder first"); eq(row(2).item.name, BOOTS); eq(row(2).item.kind, "posted")
+  eq(row(3).item.name, CMD, "the rows below never moved")
+  reset()
+  W.bags[0][1], W.bags[0][7] = W.bags[0][7], W.bags[0][1] -- the Iron Ore stack first
+  S.sel = nil
+  bags()
+  eq(row(1).item.kind, "stack"); eq(S.sel, row(2).item.guid, "the first item row, not the stack")
+end)
+
+T("Your usual's markup (6.3): the median ask / fair of the flips once 10 record a fair, on screen", function()
+  reset()
+  for k = 1, 10 do -- ten Templar Legplates flips listed at 1.5x their fair; with the two Commander's at 1.10 the median is 1.50
+    QF.db.log[#QF.db.log + 1] = lg(6000 - k * 30, "buy", 9311, nil, { amt = 40000 })
+    QF.db.log[#QF.db.log + 1] = lg(6000 - k * 30 - 10, "post", 9311, nil, { amt = 75000, dep = 1, dur = 2, fair = 50000 })
+    QF.db.log[#QF.db.log + 1] = lg(6000 - k * 30 - 20, "sold", 9311, nil, { amt = 71250 })
+  end
+  bags()
+  click(top.mode.parts[4])
+  eq(top.caption.__text, "Your last sale, else 1.50x fair")
+  eq(row(1).boxText.__text, "10g 48s", "Lofty: 6g 99s x 1.50, to the silver")
+  click(row(1))
+  eq(D.why.__text:match("^Your usual: 1%.50x fair, 10g 48s%.") ~= nil, true, D.why.__text)
+  click(top.mode.parts[1])
+end)
+
+T("POST_WARNING: the bar and Confirm post, its one ConfirmPostItem; the 60 s timeout drops it; Confirm's CREATED books it", function()
+  reset()
+  W.manual = true
+  local logged, confirms = #QF.db.log, count("C_AuctionHouse.ConfirmPostItem")
+  click(row(1).pb)
+  fire("AUCTION_HOUSE_POST_WARNING")
+  eq(barText(), "Blizzard asks you to confirm: |cff1eff00" .. LOFTY .. "|r at 7g 98s 00c")
+  eq(page.confirm.__shown, true); eq(page.confirm.__text, "Confirm post")
+  eq(page.confirm.tooltipText, "Posts it as Blizzard asked. AH action: 1 auction.")
+  advance(30)
+  ok(S.warn, "still waiting (no automatic confirm)"); eq(count("C_AuctionHouse.ConfirmPostItem"), confirms)
+  eq(QF.claimPost(81000), nil, "a CREATED while it waits for the confirm is not it")
+  click(page.confirm)
+  local c = lastCall("C_AuctionHouse.ConfirmPostItem")
+  local p = W.posts[1]
+  eq(c.args[1], p.loc); eq(c.args[2], 2); eq(c.args[3], 1); eq(c.args[4], nil); eq(c.args[5], 79800)
+  eq(S.warn, nil); ok(S.pend, "still the unresolved post"); eq(page.confirm.__shown, false)
+  serve(W.posts[#W.posts])
+  local posts = postsLogged(logged)
+  eq(#posts, 1); eq(posts[1].name, LOFTY, "Confirm's CREATED books it")
+  -- not confirmed in 60 s: dropped, not kept for a late CREATED
+  reset()
+  W.manual = true
+  click(row(2).pb)
+  fire("AUCTION_HOUSE_POST_WARNING")
+  advance(61)
+  eq(S.pend, nil); eq(S.warn, nil); eq(#S.late, 0, "dropped"); eq(barText(), "Not confirmed: post it again to list it")
+  eq(count("C_AuctionHouse.ConfirmPostItem"), confirms + 1, "never automatic")
+end)
+
+T("rows stay in place: a placeholder keeps its index across bag updates; Most profit is fixed; the page hiding clears them", function()
+  reset()
+  click(row(1).pb)
+  advance(0.2)
+  eq(row(1).item.kind, "posted")
+  W.bags[0][1] = bagItem(9308, "of the Champion") -- a new item in the posted one's slot
+  bags()
+  eq(row(1).item.kind, "posted", "the placeholder first"); eq(row(2).item.name, BOOTS, "the new item after it"); eq(row(3).item.name, CMD)
+  W.bags[0][1] = nil
+  bags()
+  eq(row(1).item.kind, "posted"); eq(row(2).item.name, CMD, "nothing slides up")
+  -- Most profit: fixed when chosen, kept by refreshes and a typed price
+  click(top.sort)
+  eq(top.sort.__text, "Sort: Most profit")
+  local order = names()
+  eq(order[1], CMD, "the most profit first: +6g 74s"); eq(S.order[#S.order], W.bags[0][7].guid, "the stack last")
+  eq(S.order[#S.order - 1], W.bags[1][4].guid, "Junk Armor (no basis) before it")
+  S.custom[W.bags[0][9].guid] = 999999
+  bags()
+  eq(table.concat(names(), "|"), table.concat(order, "|"), "a typed price and a refresh never re-sort")
+  W.bags[1][5] = bagItem(9301, "of the Defender")
+  bags()
+  eq(S.order[#S.order], W.bags[1][5].guid, "a new item goes to the end")
+  click(tab("Ledger")); click(tab("Sell")) -- shown again: the order is fixed again (4.4)
+  eq(names()[1], LEGS, "the 99g typed on the Overlord's Legplates now first")
+  click(top.sort)
+  eq(top.sort.__text, "Sort: Bag order")
+  click(tab("Ledger")); click(tab("Sell"))
+  eq(next(S.posted), nil, "placeholders cleared when the page hid")
+  eq(row(1).item.name, CMD, "the posted item is gone for good")
+  W.bags[1][5] = nil
+end)
+
+T("selection, a typed price, a mode, a duration and a range follow the item's GUID; BAG_UPDATE_DELAYED only while visible", function()
+  reset()
+  click(row(3))
+  local g = row(3).item.guid
+  S.custom[g], S.rowMode[g], S.dur[g], S.x[g] = 65000, "quick", 3, 5
+  local it = W.bags[0][3]
+  QF.db.opt.sellDetails = false
+  W.bags[0][3], W.bags[0][12] = nil, it -- moved further down the backpack
+  bags()
+  local r = rowNamed(EMERALD)
+  eq(S.sel, g, "still selected"); eq(r.item.guid, g)
+  eq(r.boxText.__text, "6g 50s", "its typed price"); eq(D.within.__text, "within 5", "its range")
+  ok(r.pb.tooltipText:find("for 24 h", 1, true), "its Post says 24 h")
+  QF.db.opt.sellDetails = true
+  bags()
+  eq(D.dur.i, 3, "its duration")
+  local n = 0
+  click(tab("Ledger"))
+  local before = count("C_Container.GetContainerNumSlots")
+  bags()
+  eq(count("C_Container.GetContainerNumSlots"), before, "no rescan while hidden")
+  click(tab("Sell"))
+  ok(count("C_Container.GetContainerNumSlots") > before, "rescanned on show")
+  eq(n, 0)
+  -- the other rebuilds (4.3): item info arriving (one for a burst, 0.2 s later, none while hidden) and a scan's end
+  reset()
+  QF.db.opt.sellDetails = false
+  bags()
+  W.bags[0][10] = bagItem(9311) -- no bag event
+  local t0 = #W.timers
+  fire("GET_ITEM_INFO_RECEIVED"); fire("GET_ITEM_INFO_RECEIVED")
+  eq(#W.timers, t0 + 1, "one refresh for a burst"); eq(rowNamed("Templar Legplates"), nil, "not at once")
+  advance(0.2)
+  ok(rowNamed("Templar Legplates"), "rebuilt 0.2 s later")
+  W.bags[0][10] = nil
+  QF.fire(QF.onScanDone)
+  eq(rowNamed("Templar Legplates"), nil, "rebuilt after a scan")
+  click(tab("Ledger"))
+  t0 = #W.timers
+  fire("GET_ITEM_INFO_RECEIVED")
+  eq(#W.timers, t0, "nothing while hidden")
+  click(tab("Sell"))
+  QF.db.opt.sellDetails = true
+end)
+
+T("lots: matched by name and link key, oldest first, one per item in bag order; another link key not matched", function()
+  reset()
+  local led = QF.ledger()
+  eq(row(1).item.lot.cost, 26969)
+  QF.showSell(STEP1)
+  eq(rowNamed(STEP1).item.lot.cost, 15000)
+  -- a Lofty of another suffix whose name has a lot logged with the Defender's link: another link key, no lot
+  QF.db.opt.sellDetails = false
+  local champ = bagItem(9301, "of the Defender")
+  champ.link = F.link(9301, "of the Champion"):gsub("of the Champion%]", "of the Defender]") -- the name, another key
+  W.bags[0][10] = champ
+  bagList.offset = 0
+  bags()
+  local two = {}
+  for _, r in ipairs(bagList.rows) do if r.__shown and r.item.name == LOFTY then two[#two + 1] = r end end
+  eq(#two, 2, "both listed"); eq(two[2].item.key, "9301:b902"); eq(two[2].item.lot, nil, "no lot of its key")
+  eq(two[1].item.lot.cost, 26969)
+  -- the other key first in bag order: it still takes no lot, and the Defender after it keeps its own
+  local own = W.bags[0][1]
+  W.bags[0][1], W.bags[0][10] = champ, own
+  bags()
+  eq(row(1).item.guid, champ.guid); eq(row(1).item.lot, nil, "another link key, even first")
+  local mine
+  for _, r in ipairs(bagList.rows) do if r.__shown and r.item.guid == own.guid then mine = r end end
+  eq(mine.item.lot and mine.item.lot.cost, 26969, "the lot goes to its own key")
+  W.bags[0][1] = own
+  -- two Loftys of the Defender, one lot: the first in bag order gets it
+  W.bags[0][10] = bagItem(9301, "of the Defender")
+  bags()
+  local first, second
+  for _, r in ipairs(bagList.rows) do
+    if r.__shown and r.item.name == LOFTY then if first then second = r else first = r end end
+  end
+  eq(first.item.lot and first.item.lot.cost, 26969, "the first in bag order"); eq(second.item.lot, nil, "the second: no lot left")
+  eq(second.make.__text, "|cffc2bcb2-|r", "You make: - without a basis")
+  -- two lots of that name: the oldest to the first in bag order, the newer to the next
+  QF.db.log[#QF.db.log + 1] = lg(3000, "buy", 9301, "of the Defender", { amt = 50000 })
+  bags()
+  eq(first.item.lot and first.item.lot.cost, 26969, "the oldest lot first"); eq(second.item.lot and second.item.lot.cost, 50000, "then the newer")
+  W.bags[0][10] = nil
+  -- the fourth bag is read too (the backpack and four bags)
+  W.bags[4] = { n = 2, [2] = bagItem(9311) }
+  bags()
+  QF.showSell("Templar Legplates")
+  eq(S.sel, W.bags[4][2].guid, "an item in bag 4 is listed")
+  W.bags[4], bagList.offset = nil, 0
+  bags()
+  -- a posted lot is on the AH, not in the bags: a newer buy (above), then a post (of the oldest lot): the bag item gets the newer
+  QF.db.log[#QF.db.log + 1] = lg(2000, "post", 9301, "of the Defender", { amt = 79800, dep = 2534, dur = 2 })
+  bags()
+  eq(row(1).item.lot.cost, 50000, "the posted lot (26,969) is skipped")
+  QF.db.opt.sellDetails = true
+  bags()
+  eq(led ~= nil, true)
+end)
+
+T("the detail (9): meta, the row's duration, the ruler's ticks and points, the reasoning for each case, history and deposit", function()
+  reset()
+  click(row(1))
+  eq(D.name.__text, "|cff1eff00" .. LOFTY .. "|r")
+  eq(D.meta.__text, "Legs · Req. 50 · ilvl 55 · you paid 2g 69s 69c")
+  eq(D.boxes[1].__text, "7"); eq(D.boxes[2].__text, "98"); eq(D.boxes[3].__text, "00")
+  eq(D.why.__text, 'Your usual 8g 73s is above 10 of 12 similar plate legs: kept under the top quarter, 7g 98s. Skipped 3 under 3g 49s (likely sniped). No other "of the Defender" is listed.')
+  eq(D.hist.__text, "Listed per scan day: 6g 21s-6g 45s · no sales seen yet")
+  eq(D.dep.__text, "8 h deposit 25s 34c, back if sold · break-even 2g 83s 89c")
+  -- the ruler: 9.3's Lofty positions
+  local u = RU.u
+  eq(u.lo, 15000); eq(u.hi, 105000); eq(u.price, 288); eq(u.fair, 244); eq(#u.ticks, 12, "15 listings, 12 distinct ticks")
+  eq(RU.mark.__text, "Suggested 7g 98s · 114%"); eq(RU.lo.__text, "1g 50s"); eq(RU.hi.__text, "10g 50s")
+  eq(RU.bandLabel.__text, "listed 6g 21s-6g 45s")
+  eq(RU.labels.suggested.__shown, false, "the chosen point's label is the marker's")
+  eq(RU.labels.quick.__shown, true); eq(RU.labels.fair.__shown, true); eq(RU.labels.usual.__shown, true)
+  eq(RU.pts.suggested.dot.__color[1], 1, "the chosen point gold"); eq(RU.pts.quick.dot.__color[1], 0x0d / 255, "the others off")
+  -- the points: Quick, Fair, Your usual and back; the row's own mode, its typed price cleared
+  click(RU.pts.quick)
+  eq(row(1).boxText.__text, "6g 20s", "Quick: 1s under 6g 21s"); eq(D.why.__text, "Quick: 1s under the cheapest similar listing at 80% of fair or more (6g 21s). Sells fastest, makes least.")
+  eq(row(2).boxText.__text, "12g 99s", "the other rows keep Suggested")
+  click(RU.pts.fair)
+  eq(row(1).boxText.__text, "6g 99s"); eq(D.why.__text, "Fair value 6g 99s, Some evidence: 4 similar items, 3 listings.")
+  click(RU.pts.usual)
+  eq(row(1).boxText.__text, "8g 73s")
+  eq(D.why.__text, "Your usual: 1.25x fair (a default until 10 sales record fair), 8g 73s. It would be the 14th cheapest of 16.")
+  click(RU.pts.suggested)
+  -- a typed price below break-even
+  D.boxes[1].__text, D.boxes[2].__text, D.boxes[3].__text = "2", "00", "00"
+  D.boxes[1].__scripts.OnTextChanged(D.boxes[1], true)
+  eq(row(1).boxText.__text, "2g 00s", "at once in its row"); eq(row(1).meta.__text, "Below break-even (2g 83s 89c): loses money")
+  eq(D.why.__text, "Your own price: 29% of fair value, 2nd of 16 similar listings. Click a point on the ruler to go back to a suggestion.")
+  eq(row(1).pb.post.buyout, 20000, "a click on Post now posts the typed price")
+  click(RU.pts.suggested)
+  eq(row(1).boxText.__text, "7g 98s", "back to the suggestion")
+  -- the other cases
+  click(row(2))
+  eq(D.why.__text, 'Only 2 similar listings counted, too few to compare: your usual 12g 99s (your last sale). Skipped 2 under 5g 89s (likely sniped). No other "of the Champion" is listed.')
+  eq(D.hist.__text, "Listed per scan day: 7g 09s-12g 50s · you sold 2 at 12g 99s")
+  click(RU.pts.usual)
+  eq(D.why.__text, "Your usual: your last sale, 12g 99s. It would be the 4th cheapest of 5.")
+  click(RU.pts.suggested)
+  click(row(3))
+  eq(D.why.__text, 'Your usual 7g 92s is above 9 of 10 similar plate chests: kept under the top quarter, 6g 99s. 1s under the other "of the Defender" at 6g 00s: 5g 99s.',
+    "the rival tail always; the cheap one only while 3 lines hold it")
+  click(row(4))
+  eq(D.why.__text, "Fair value 2g 86s is under what you paid (4g 00s), so the price is held at break-even, 4g 21s 06c. Listing lower loses money.")
+  eq(row(4).meta.__text, "Paid 4g 00s, fair 2g 86s: at break-even")
+  eq(RU.all.__shown, true, "every choice under the marker: said once"); eq(RU.all.__text, "All choices are at break-even")
+  QF.showSell(STEP3)
+  for _, k in ipairs({ "minus", "within", "plus", "sameBox" }) do eq(D[k].__shown, false, "other goods: no " .. k) end
+  ok(D.scope.__text:find("any level", 1, true), "other goods: any level: " .. D.scope.__text)
+  eq(D.list.empty.__text, "None of this item was listed at your last scan. Check this item now for live prices.")
+  QF.showSell(VAMB)
+  eq(RU.all.__shown, false, "choices apart")
+  for _, k in ipairs({ "minus", "within", "plus", "sameBox" }) do eq(D[k].__shown, true, "gear: " .. k) end
+  ok(D.why.__text:find("^Your usual 6g 42s is over the top quarter of 14 similar plate bracers, but a cheap market never pushes it below fair: 5g 14s%."), D.why.__text)
+  eq(rowNamed(VAMB).meta.__text, "Held at fair 5g 14s: above most similar", "held at fair: said in warn on its row")
+  eq(rowNamed(VAMB).meta.__tc[1], 0xe8 / 255, "in warn")
+  click(RU.pts.fair)
+  ok(not rowNamed(VAMB).meta.__text:find("Held", 1, true), "only the Suggested choice is held")
+  click(RU.pts.suggested)
+  QF.showSell(ORE)
+  eq(D.meta.__text, "Stackable: sell it in Blizzard's Sell tab"); eq(D.stackL.__shown, true); eq(D.stackR.__shown, true)
+  eq(D.checkNow.__shown, false, "nothing to compare")
+  -- the row's duration: its Post, deposit and placeholder say it; New posts last unchanged
+  QF.showSell(LOFTY)
+  click(D.dur.parts[3])
+  eq(D.dep.__text, "24 h deposit 76s 02c, back if sold · break-even 2g 83s 89c"); ok(row(1).pb.tooltipText:find("for 24 h"))
+  eq(row(2).pb.tooltipText:find("for 8 h", 1, true) ~= nil, true, "the others 8 h"); eq(QF.db.opt.sellDur, 2)
+  click(row(1).pb)
+  advance(0.2)
+  eq(row(1).postedText.__text, "Posted 24 h"); eq(QF.db.log[#QF.db.log].dur, 3, "logged with its duration")
+  local dep = QF.db.log[#QF.db.log].dep
+  eq(dep, 7602, "and its deposit")
+end)
+
+T("the Suggest row and New posts last: one mode for every row (its own points cleared); 8 h by default, Blizzard's never touched", function()
+  reset()
+  eq(QF.db.opt.sellDur, 2, "8 h"); eq(top.dur.i, 2)
+  S.rowMode[row(1).item.guid] = "fair"
+  click(top.mode.parts[2]) -- Quick
+  eq(S.mode, "quick"); eq(next(S.rowMode), nil, "every row's own mode cleared")
+  eq(row(1).boxText.__text, "6g 20s"); eq(rowNamed(GAUNT).boxText.__text, "4g 49s", "no fair value: its fallback price")
+  eq(top.caption.__text, "1s under the cheapest near fair")
+  click(top.mode.parts[4])
+  eq(top.caption.__text, "Your last sale, else 1.25x fair"); eq(row(2).boxText.__text, "12g 99s")
+  click(top.mode.parts[1])
+  S.dur[row(2).item.guid] = 1 -- row 2's own 2 h (the detail's duration)
+  click(top.dur.parts[3])
+  eq(QF.db.opt.sellDur, 3, "QuickFlips' own setting"); ok(row(1).pb.tooltipText:find("for 24 h"))
+  eq(S.dur[row(2).item.guid], 1, "a row's own duration is kept (10)"); ok(row(2).pb.tooltipText:find("for 2 h", 1, true), row(2).pb.tooltipText)
+  S.dur = {}
+  click(top.dur.parts[2])
+  for _, c in ipairs(calls) do ok(not c.name:find("SetCVar"), "a CVar written: " .. c.name) end
+  click(top.details)
+  eq(QF.db.opt.sellDetails, false, "saved"); eq(D.frame.__shown, false); eq(top.details.__text, "Show details")
+  eq(bagList.__h, 26 + 11 * 38 + 3, "11 rows"); eq(row(11).__shown, true)
+  click(top.details)
+  eq(bagList.__h, 26 + 5 * 38 + 3, "5 rows with details"); eq(row(6).__shown, false)
+end)
+
+T("Similar listed now: most expensive first, yours slotted in; the stepper; Same suffix only; the empty texts and captions", function()
+  reset()
+  click(row(1))
+  local list = D.list
+  local t = {}
+  for _, r in ipairs(list.rows) do if r.__shown then t[#t + 1] = (r.name.__text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) .. "=" .. r.price.__text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") end end
+  eq(table.concat(t, ";"), "High Chief's Legguards=10g 00s;Revenant Leggings=9g 50s;Revenant Leggings=7g 99s;Revenant Leggings=7g 99s;> Yours at this price=7g 98s",
+    "most expensive first, yours after the last at or above it")
+  D.boxes[1].__text, D.boxes[2].__text, D.boxes[3].__text = "7", "99", "00" -- the same price as two listings: yours after them
+  D.boxes[1].__scripts.OnTextChanged(D.boxes[1], true)
+  t = {}
+  for _, r in ipairs(list.rows) do if r.__shown then t[#t + 1] = (r.name.__text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) .. "=" .. r.price.__text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") end end
+  eq(table.concat(t, ";"), "High Chief's Legguards=10g 00s;Revenant Leggings=9g 50s;Revenant Leggings=7g 99s;Revenant Leggings=7g 99s;> Yours at this price=7g 99s",
+    "yours after the listings at your price (9.6)")
+  click(RU.pts.suggested)
+  eq(D.scope.__text, "Uncommon plate legs, req. 47-53, any suffix")
+  eq(D.cap.__text, "From your last scan, 35 min ago: every similar listing, as a buyer sees them.")
+  click(D.minus)
+  eq(D.within.__text, "within 2"); eq(row(1).rank.__text, "9th of 12", "Revenant Leggings (req. 47) out of range: 7g 49s now")
+  eq(D.scope.__text, "Uncommon plate legs, req. 48-52, any suffix")
+  click(D.plus)
+  eq(row(1).rank.__text, "12th of 16")
+  click(D.sameBox)
+  eq(list.empty.__text, 'None ends in "of the Defender" in req. 47-53, so nothing to undercut.')
+  eq(row(1).rank.__text, "12th of 16", "the rank still uses every listing")
+  bags()
+  eq(row(1).rank.__text, "12th of 16", "after a rebuild too"); eq(row(1).boxText.__text, "7g 98s", "and the price")
+  click(D.sameBox)
+  for _ = 1, 3 do click(D.minus) end
+  for _ = 1, 3 do click(D.minus) end
+  eq(D.minus.__enabled, false, "0 at the narrowest")
+  S.x = {}
+  QF.db.snap.F.t = W.time - 4 * 86400 -- no scan in the last 3 days
+  QF.fairChanged()
+  bags()
+  eq(list.empty.__text, "No scan in the last 3 days: press Scan, or Check now for live prices.")
+  eq(row(1).rank.__text, "None similar"); eq(row(1).from.__text, "listed now")
+  QF.db.snap.F.t = W.time - 35 * 60
+  QF.fairChanged()
+  bags()
+end)
+
+T("Check now: one browse for the type, slot, quality and range; none closed or busy; the live set for that row and range only", function()
+  reset()
+  click(row(1))
+  local n = count("C_AuctionHouse.SendBrowseQuery")
+  W.ready = false
+  click(D.checkNow)
+  eq(count("C_AuctionHouse.SendBrowseQuery"), n, "busy: nothing sent"); eq(barText(), "Busy: press again")
+  W.ready = true
+  click(D.checkNow)
+  eq(count("C_AuctionHouse.SendBrowseQuery"), n + 1, "one browse")
+  local q = lastCall("C_AuctionHouse.SendBrowseQuery").args[1]
+  eq(q.minLevel, 47); eq(q.maxLevel, 53); eq(q.filters[1], 8, "Uncommon")
+  eq(#q.itemClassFilters, 1); eq(q.itemClassFilters[1].classID, 4); eq(q.itemClassFilters[1].subClassID, 4); eq(q.itemClassFilters[1].inventoryType, 7)
+  eq(QF.snipe.owned, false, "Snipe no longer owns the browse"); eq(QF.snipe.sellWait, true)
+  W.browse = { { itemKey = { itemID = 9311, itemLevel = 57, itemSuffix = 0 }, minPrice = 70000, totalQuantity = 2, containsOwnerItem = false },
+    { itemKey = { itemID = 9301, itemLevel = 55, itemSuffix = 901 }, minPrice = 90000, totalQuantity = 1, containsOwnerItem = false } }
+  W.full = false
+  QF.db.sfxId[901] = nil
+  W.keyInfo[9301] = { itemName = LOFTY, quality = 2, isCommodity = false, isEquipment = true }
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  W.keyInfo[9301] = nil
+  eq(QF.db.sfxId[901], "of the Defender", "the suffix learned from the row's name (the live list shows it)")
+  eq(row(1).rank.__text, "2nd of 3", "the live set replaces L"); eq(row(1).from.__text, "from 7g 00s")
+  eq(row(1).boxText.__text, "8g 73s", "2 counted: your usual; the same-suffix 9g 00s is over it: no rival")
+  local same = 0
+  for _, e in ipairs(row(1).item.m.L) do if e.same then same = same + 1 end end
+  eq(same, 1, "a live row is the same suffix by its suffix name (a browse has no link)")
+  eq(D.cap.__text, "Live, just now: the lowest per item and suffix. First 500 only.", "the short form fits 2 lines")
+  eq(rowNamed(CMD).rank.__text, "4th of 5", "only that row")
+  click(D.minus)
+  eq(row(1).rank.__text, "9th of 12", "another range: the scan's set again")
+  click(D.plus)
+  eq(row(1).rank.__text, "2nd of 3")
+  advance(901)
+  bags()
+  eq(row(1).rank.__text, "12th of 16", "after 15 min: the scan's set")
+  -- a foreign browse: refused with the notice
+  click(D.checkNow)
+  W.browse = { { itemKey = { itemID = 9315, itemLevel = 59, itemSuffix = 0 }, minPrice = 70000, totalQuantity = 1, containsOwnerItem = false } }
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  eq(barText(), "Replaced by another search: press Check now again"); eq(row(1).rank.__text, "12th of 16")
+  click(D.checkNow)
+  fire("AUCTION_HOUSE_BROWSE_FAILURE")
+  eq(barText(), "The search failed: press Check now again")
+  -- Robe with Chest; other goods and unknown levels disabled
+  click(row(3))
+  click(D.checkNow)
+  q = lastCall("C_AuctionHouse.SendBrowseQuery").args[1]
+  eq(#q.itemClassFilters, 2, "Chest brings Robe"); eq(q.itemClassFilters[2].inventoryType, 20)
+  QF.db.items[9303] = (F.facts(9303):gsub("^4:4:5:", "4:4:20:")) -- the same item as a Robe: it searches as a Chest
+  QF.loadItems()
+  bags()
+  click(row(3))
+  click(D.checkNow)
+  q = lastCall("C_AuctionHouse.SendBrowseQuery").args[1]
+  eq(#q.itemClassFilters, 2, "Robe is counted as Chest"); eq(q.itemClassFilters[1].inventoryType, 5); eq(q.itemClassFilters[2].inventoryType, 20)
+  QF.db.items[9303] = F.facts(9303)
+  QF.loadItems()
+  QF.showSell(STEP3)
+  eq(D.checkNow.__shown, true); eq(D.checkNow.__enabled, false); eq(D.checkNow.tipText, "Only for armor and weapons: use Check this item now")
+  local f = W.items[9301]
+  QF.db.items[9301] = "4:4:7:2::55::12670"
+  f.req = nil
+  QF.loadItems()
+  QF.showSell(LOFTY)
+  eq(D.checkNow.__enabled, false); eq(D.checkNow.tipText, "Its required level isn't known yet")
+  QF.db.items[9301], f.req = F.facts(9301), 50
+  QF.loadItems()
+  fire("AUCTION_HOUSE_CLOSED")
+  eq(D.checkNow.__enabled, false); eq(D.checkNow.tipText, "Open the Auction House")
+  fire("AUCTION_HOUSE_SHOW")
+  click(tab("Sell"))
+  -- a browse row holding your own listing at its lowest price (your ask) is left out of the live set
+  reset()
+  QF.logEvent({ e = "post", name = "Templar Legplates", key = "9311", link = F.link(9311), amt = 70000, dep = 1 })
+  click(row(1))
+  click(D.checkNow)
+  W.browse = { { itemKey = { itemID = 9311, itemLevel = 57, itemSuffix = 0 }, minPrice = 70000, totalQuantity = 2, containsOwnerItem = true },
+    { itemKey = { itemID = 9301, itemLevel = 55, itemSuffix = 901 }, minPrice = 90000, totalQuantity = 1, containsOwnerItem = false } }
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  eq(#row(1).item.m.L, 1, "only the other listing"); eq(row(1).rank.__text, "Cheapest of 2")
+  W.browse, W.full = {}, true
+end)
+
+T("Check now and Snipe: the next F6 re-runs Snipe's search from page 1; Snipe judges nothing from Sell's rows", function()
+  reset()
+  QF.db.searches = { { name = "Plate", text = "", classes = { 4 }, qualities = { 2 }, minLevel = 45, maxLevel = 60, ilvlMin = 0, ilvlMax = 0,
+    maxPct = 0.6, minProfit = 0, suffixes = {}, uncollected = false, vendor = true, sound = true, rotate = true } }
+  local st = QF.snipe
+  st.current, st.owned, st.full, st.page, st.replaced = QF.db.searches[1], true, false, 1, nil -- Snipe owns an incomplete browse
+  click(row(1))
+  click(D.checkNow)
+  eq(st.owned, false, "Load more hides")
+  local rows = #st.all
+  W.browse = { { itemKey = { itemID = 9311, itemLevel = 57, itemSuffix = 0 }, minPrice = 70000, totalQuantity = 1, containsOwnerItem = false } }
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  eq(#st.all, rows, "Snipe judged nothing"); eq(st.sellWait, nil)
+  local more, browse = count("C_AuctionHouse.RequestMoreBrowseResults"), count("C_AuctionHouse.SendBrowseQuery")
+  within("binding", nil, G.QuickFlips_Next)
+  eq(count("C_AuctionHouse.RequestMoreBrowseResults"), more, "never a page 2 of Sell's check")
+  eq(count("C_AuctionHouse.SendBrowseQuery"), browse + 1, "Snipe's search again, from page 1")
+  -- F6 before Sell's answer (9.6): Snipe's own search takes the browse back, so its results are judged, not thrown away
+  click(D.checkNow)
+  eq(st.sellWait, true)
+  within("binding", nil, G.QuickFlips_Next)
+  eq(st.sellWait, nil, "send clears it")
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED") -- Snipe's rows (the plate legs above)
+  eq(#st.all, 1, "Snipe judged its own results"); ok(st.status ~= "replaced" and not st.replaced, "not replaced")
+  W.browse = {}
+  QF.db.searches = {}
+end)
+
+T("Check now's answer: for the row that asked, once, of its quality only; under half of fair is not counted; step 2 from the item's own listing", function()
+  local function browseRow(id, lvl, sfx, p) return { itemKey = { itemID = id, itemLevel = lvl, itemSuffix = sfx }, minPrice = p, totalQuantity = 1,
+    containsOwnerItem = false } end
+  reset()
+  click(row(1))
+  click(D.checkNow)
+  click(row(2)) -- another row selected before the answer comes
+  W.browse = { browseRow(9311, 57, 0, 34950), browseRow(9312, 52, 0, 34900) } -- exactly half of Lofty's 6g 99s fair, and 50c under it
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  eq(row(1).rank.__text, "Top of 3", "the Lofty Legguards' own live set"); eq(row(2).rank.__text, "4th of 5", "not the selected row's")
+  click(row(1))
+  local notes = {}
+  for _, r in ipairs(D.list.rows) do if r.__shown then notes[#notes + 1] = r.note.__text end end
+  eq(table.concat(notes, "|"), "||not counted", "yours, then the one at exactly half of fair (counted), then the one under it")
+  -- a later browse (Snipe's), even one that fits: Check now already has its answer
+  W.browse = { browseRow(9314, 54, 0, 50000) }
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  eq(row(1).rank.__text, "Top of 3", "the live set kept"); eq(page.notice.__shown, false, "no notice")
+  -- an answer with another quality in it is someone else's
+  click(D.checkNow)
+  W.keyInfo[9312] = { quality = 3, isCommodity = false, isEquipment = true } -- Rare: not this query's Uncommon
+  W.browse = { browseRow(9312, 52, 0, 20000) }
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  W.keyInfo[9312] = nil
+  eq(barText(), "Replaced by another search: press Check now again"); eq(row(1).rank.__text, "Top of 3", "the live set kept")
+  -- no fair value and 2 similar listings: step 2 is 1s under the item's own cheapest, not another item's
+  QF.showSell(STEP1)
+  click(D.checkNow)
+  W.browse = { browseRow(9322, 50, 906, 45000), browseRow(9323, 49, 0, 20000) }
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  local s1 = rowNamed(STEP1)
+  eq(s1.boxText.__text, "4g 49s", "1s under its own 4g 50s"); eq(s1.meta.__text, "No price: 1s under its cheapest, 4g 50s")
+  W.browse = {}
+end)
+
+T("Check this item now: one item search for the generic key; its listings replace the base item's in L", function()
+  reset()
+  QF.showSell(GAUNT)
+  local n = count("C_AuctionHouse.SendSearchQuery")
+  W.ready = false
+  click(D.checkItem)
+  eq(count("C_AuctionHouse.SendSearchQuery"), n, "busy: nothing sent"); eq(barText(), "Busy: press again")
+  W.ready = true
+  -- a search for one level or suffix of it (Your auctions' Check next, Blizzard's list) is not every listing
+  W.search = { { auctionID = 4, buyoutAmount = 30000, quantity = 1, itemLink = F.link(9305, "of the Bear") } }
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 9305, itemLevel = 60, itemSuffix = 0, battlePetSpeciesID = 0 })
+  eq(S.liveItem[9305], nil); eq(rowNamed(GAUNT).boxText.__text, "4g 49s", "still the scan's cheapest")
+  click(D.checkItem)
+  eq(count("C_AuctionHouse.SendSearchQuery"), n + 1)
+  local k = lastCall("C_AuctionHouse.SendSearchQuery").args[1]
+  eq(k.itemID, 9305); eq(k.itemLevel, 0); eq(k.itemSuffix, 0, "the generic key: every suffix")
+  W.search = { { auctionID = 1, buyoutAmount = 41000, quantity = 1, itemLink = F.link(9305, "of the Knight") },
+    { auctionID = 2, buyoutAmount = 47000, quantity = 1, itemLink = F.link(9305, "of the Bear") },
+    { auctionID = 3, buyoutAmount = 30000, quantity = 1, itemLink = F.link(9305, "of the Bear"), containsOwnerItem = true } }
+  fire("ITEM_SEARCH_RESULTS_UPDATED", k)
+  local r = rowNamed(GAUNT)
+  eq(r.boxText.__text, "4g 09s", "step 2 from the live cheapest: 4g 10s - 1s"); eq(r.rank.__text, "Cheapest of 3")
+  eq(r.meta.__text, "No price: 1s under its cheapest, 4g 10s")
+  ok(D.checkItem.tipText:find("Last checked just now", 1, true), "the tooltip says when")
+  local same = 0
+  for _, x in ipairs(r.item.m.L) do if x.same then same = same + 1 end end
+  eq(same, 1, "the live Knight listing is the same suffix")
+  advance(901)
+  bags()
+  eq(rowNamed(GAUNT).boxText.__text, "4g 49s", "after 15 min: the scan's cheapest again"); eq(rowNamed(GAUNT).rank.__text, "Cheapest of 3")
+  W.search = {}
+end)
+
+T("Your auctions (184): every status and chip, the relist words with fees at the default duration, Refresh and Check next", function()
+  reset()
+  click(top.view.parts[2])
+  eq(page.auctions.__shown, true); eq(page.bags.__shown, false); eq(top.details.__shown, false, "Hide details is bags only")
+  local n = sent()
+  eq(A.list.empty.__text, "Press Refresh to list your auctions (1 request), or open Blizzard's Auctions tab.")
+  eq(sent(), n, "nothing queried on opening")
+  W.ready = false
+  click(A.refresh)
+  eq(sent(), n, "busy: nothing"); eq(A.status.__text, "Busy: press again")
+  W.ready = true
+  click(A.refresh)
+  eq(count("C_AuctionHouse.QueryOwnedAuctions"), 1, "one query")
+  W.owned, W.cancelCost = {}, {}
+  for i, a in ipairs(F.owned) do
+    local id = 9400 + i
+    W.items[id] = { name = a[1], vendor = a[7] * 5, inv = a[2] }
+    W.owned[i] = { auctionID = 7000 + i, itemKey = { itemID = id, itemLevel = 55, itemSuffix = 0, battlePetSpeciesID = 0 },
+      itemLink = "|cnIQ2:|Hitem:" .. id .. "::::::::::::|h[" .. a[1] .. "]|h|r", status = a[8] and 1 or 0, quantity = 1, buyoutAmount = a[3],
+      timeLeftSeconds = a[6] }
+    W.cancelCost[7000 + i] = a[7]
+    if not a[8] then QF.db.log[#QF.db.log + 1] = { t = W.time - 100, e = "buy", name = a[1], amt = a[4], house = "F" } end
+  end
+  for i = 1, #F.owned do
+    if not F.owned[i][8] then
+      for k = 1, F.owned[i][5] do
+        QF.db.log[#QF.db.log + 1] = { t = W.time - 90 + k, e = "post", name = F.owned[i][1], amt = F.owned[i][3], dep = 1, house = "F" }
+        if k < F.owned[i][5] then QF.db.log[#QF.db.log + 1] = { t = W.time - 90 + k, e = "expired", name = F.owned[i][1], house = "F" } end
+      end
+    end
+  end
+  fire("OWNED_AUCTIONS_UPDATED")
+  for i, c in pairs(F.checked) do S.lows[Core.itemKeyString(W.owned[i].itemKey)] = { low = c[1] or nil, n = 1, t = W.time - c[2] * 60 } end
+  bags()
+  eq(top.view.parts[2].__text, "Your auctions 23")
+  local r = page.aucList.rows
+  eq(r[1].chip.label.__text, "Lowest"); eq(r[1].chip.check.__shown, true); eq(r[1].cells[3].__text, "3g 99s"); eq(r[1].when.__text, "5 min ago")
+  eq(r[2].chip.label.__text, "Undercut"); eq(r[2].by.__text, "by 1s"); eq(r[2].meta.__text, "Relisting doesn't pay: 1s gap, 20s fees")
+  eq(r[2].meta.__tc[1], 0xe8 / 255, "amber")
+  eq(r[3].chip.label.__text, "Sold"); eq(r[3].meta.__text, "Sold for 4g 48s · mail in about 1 h"); eq(r[3].left.__text, "sold")
+  eq(r[3].cancel.__shown, false, "no Cancel on a sold one")
+  eq(r[3].cells[2].__text, pr(44800), "a sold one keeps its price (12.2)"); eq(r[3].cells[2].__tc[1], 0xc2 / 255, "in sec")
+  eq(r[1].cells[2].__tc[1], 1, "an active one's in white")
+  eq(r[4].meta.__text, "Relisting pays: 50s gap, 10s fees"); eq(r[4].by.__text, "by 50s")
+  eq(r[5].chip.label.__text, "Not checked"); eq(r[5].when.__text, "|cffffd100next to check|r", "the one Check next checks")
+  eq(r[5].meta.__text, "Shoulder · paid 2g 00s · posted 5×"); eq(r[1].left.__text, "18 h left")
+  eq(r[6].when.__text, "not checked")
+  eq(A.checked.__text, "Checked 6 of 22", "the sold one needs no check")
+  eq(A.status.__text, "Read just now: 23 auctions (1 sold).")
+  -- the relist fees follow New posts last: a new deposit at 24 h costs more
+  QF.db.opt.sellDur = 3
+  bags()
+  eq(r[4].meta.__text, "Relisting pays: 50s gap, 20s fees", "5s cancel + the 24 h deposit 15s")
+  QF.db.opt.sellDur = 2
+  bags()
+  -- the strip
+  click(r[2])
+  eq(A.sText.__text, "Undercut by 1s: relisting at 3g 98s costs 20s in fees, more than the 1s gap. Not worth it.")
+  eq(A.sMeta.__text, " · Shoulder · paid 92s 88c · posted once · 19 h left")
+  click(r[4])
+  eq(A.sText.__text, "Undercut by 50s: relisting at 4g 49s costs 10s in fees, less than the 50s gap. Worth relisting: Cancel, then post it from In your bags.")
+  click(r[1])
+  eq(A.sText.__text, "Yours is the cheapest listing of this item; the next one is 3g 99s (checked 5 min ago).")
+  click(r[5])
+  eq(A.sText.__text, "Not checked in the last 15 min. Check next checks your auctions one at a time, never-checked first (1 search each).")
+  click(r[3])
+  eq(A.sText.__text, "Sold for 4g 48s. The gold comes by mail in about an hour; the Ledger books it when you read the mail.")
+  -- Check next: the first unchecked in list order, one search per press
+  n = count("C_AuctionHouse.SendSearchQuery")
+  click(A.checkBtn)
+  eq(count("C_AuctionHouse.SendSearchQuery"), n + 1)
+  eq(lastCall("C_AuctionHouse.SendSearchQuery").args[1].itemID, 9405, "High Chief's Pauldrons, never checked")
+  eq(A.status.__text, "Checking " .. F.owned[5][1] .. "...")
+  W.search = { { auctionID = 99, buyoutAmount = 52500, quantity = 1, itemLink = "x" } }
+  fire("ITEM_SEARCH_RESULTS_UPDATED", W.owned[5].itemKey)
+  eq(r[5].chip.label.__text, "Lowest"); eq(r[6].when.__text, "|cffffd100next to check|r"); eq(A.checked.__text, "Checked 7 of 22")
+  eq(A.status.__text, "Read just now: 23 auctions (1 sold).", "its answer ends Checking...")
+  -- a dropped Check next says Busy instead of Checking... for ever
+  click(A.checkBtn)
+  eq(lastCall("C_AuctionHouse.SendSearchQuery").args[1].itemID, 9406)
+  fire("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+  eq(S.waiting, nil); eq(A.status.__text, "Busy: press again")
+  -- the rows Blizzard's list loads as it scrolls count as well (ITEM_SEARCH_RESULTS_ADDED)
+  W.search = { { auctionID = 98, buyoutAmount = 60000, quantity = 1, itemLink = "x" } }
+  fire("ITEM_SEARCH_RESULTS_ADDED", W.owned[6].itemKey)
+  eq(r[6].chip.label.__text, "Lowest"); eq(A.checked.__text, "Checked 8 of 22")
+  W.search = {}
+  -- another listing at exactly your price: yours is still the lowest
+  local ks = Core.itemKeyString(W.owned[6].itemKey)
+  S.lows[ks] = { low = 49900, n = 1, t = W.time }
+  bags()
+  eq(r[6].chip.label.__text, "Lowest", "an equal price is Lowest")
+  S.lows[ks] = nil
+  bags()
+  -- Refresh and Check next stay enabled (12.5): their clicks refuse while busy or closed, and send nothing
+  local q, s, v = count("C_AuctionHouse.QueryOwnedAuctions"), count("C_AuctionHouse.SendSearchQuery"), #violations
+  W.ready, S.status = false, nil
+  click(A.checkBtn)
+  eq(A.status.__text, "Busy: press again", "Check next busy")
+  W.ready = true
+  fire("AUCTION_HOUSE_CLOSED")
+  click(A.refresh)
+  eq(A.status.__text, "Open the Auction House", "Refresh closed")
+  S.status = nil
+  ok(A.next, "Check next has an auction to check")
+  click(A.checkBtn)
+  eq(A.status.__text, "Open the Auction House", "Check next closed")
+  eq(count("C_AuctionHouse.QueryOwnedAuctions"), q, "no query"); eq(count("C_AuctionHouse.SendSearchQuery"), s, "no search")
+  eq(#violations, v, table.concat(violations, "; "))
+  fire("AUCTION_HOUSE_SHOW")
+  click(tab("Sell"))
+  eq(page.auctions.__shown, true, "still Your auctions")
+end)
+
+T("Cancel (P13, the label fix): its cost on a button that fits; one call; the row stays greyed; the 1 s disarm", function()
+  local r = page.aucList.rows
+  eq(r[1].cancel.__text, "Cancel 5s", "no zero copper"); ok(r[1].cancel.__w < 106, "fits its button")
+  local letters = G.C_CVar.GetCVarBool
+  G.C_CVar.GetCVarBool = function() return false end -- the game's default: coins, not colour-blind letters
+  bags()
+  eq(r[1].cancel.__text, "Cancel 5|A:coin-silver:10:10|a", "no zero copper in coins either")
+  W.cancelCost[7001] = 9288
+  bags()
+  eq(r[1].cancel.__text, "Cancel 92|A:coin-silver:10:10|a 88|A:coin-copper:10:10|a", "a copper that is not zero stays")
+  W.cancelCost[7001] = 12000
+  bags()
+  eq(r[1].cancel.__text, "Cancel 1|A:coin-gold:10:10|a 20|A:coin-silver:10:10|a")
+  G.C_CVar.GetCVarBool = letters
+  W.cancelCost[7001] = 9288
+  bags()
+  eq(r[1].cancel.__text, "Cancel 92s 88c"); eq(r[1].cancel.__w, 106, "capped at 106")
+  W.cancelCost[7001] = 12000
+  bags()
+  eq(r[1].cancel.__text, "Cancel 1g 20s", "no copper at 1g and over"); ok(r[1].cancel.__w <= 106, "fits its button")
+  eq(r[1].cancel.tooltipText, "Cancels this one auction for 1g 20s; the item comes back by mail. AH action: 1 cancel.", "the tooltip as the label")
+  W.cancelCost[7001] = 0
+  bags()
+  eq(r[1].cancel.__text, "Cancel"); eq(r[1].cancel.__w, 72, "the 72 minimum")
+  W.cancelCost[7001] = 500
+  bags()
+  eq(r[2].cancel.tooltipText, "Cancels this one auction for 10s; the item comes back by mail. AH action: 1 cancel.", "12.6's short form")
+  local before = count("C_AuctionHouse.CancelAuction")
+  click(r[2].cancel)
+  eq(count("C_AuctionHouse.CancelAuction"), before + 1); eq(lastCall("C_AuctionHouse.CancelAuction").args[1], 7002)
+  eq(A.status.__text, "Cancelling..."); eq(r[2].cancel.__text, "Cancelling...")
+  for i = 1, 10 do if r[i].cancel.__shown then eq(r[i].cancel.auctionID, nil, "every Cancel off while it waits") end end
+  eq(r[1].cancel.tooltipText, "Waiting for the last cancel")
+  local logN = #QF.db.log
+  fire("AUCTION_CANCELED", 7099) -- someone bought another auction
+  eq(#QF.db.log, logN, "another auction's AUCTION_CANCELED does nothing"); ok(S.cancel, "still waiting")
+  fire("AUCTION_CANCELED", 7002)
+  local e = QF.db.log[#QF.db.log]
+  eq(e.e, "fee"); eq(e.cost, 1000); eq(e.id, 7002)
+  eq(r[2].item.auctionID, 7002, "the row stays in place"); eq(r[2].__alpha, 0.6); eq(r[2].chip.label.__text, "Cancelled")
+  eq(r[2].cancel.__shown, false); eq(r[2].meta.__text, "Cancelled: it comes back by mail")
+  eq(r[2].left.__text, "-", "no time left on a cancelled one"); eq(r[2].cells[2].__tc[1], 0xc2 / 255, "its price in sec")
+  click(r[2])
+  ok(A.sMeta.__text:find("posted once", 1, true) and not A.sMeta.__text:find("left", 1, true), "the strip leaves the time out: " .. A.sMeta.__text)
+  eq(A.sText.__text, "Cancelled. It comes back by mail; post it again from In your bags. Refresh drops it from this list.")
+  eq(r[1].cancel.auctionID, nil, "disarmed"); eq(r[1].cancel.tooltipText, "Off for 1 s after a cancel, so a double-click cannot cancel the next one")
+  click(r[1].cancel)
+  eq(count("C_AuctionHouse.CancelAuction"), before + 1, "a double-click's second click cancels nothing")
+  advance(1)
+  eq(r[1].cancel.auctionID, 7001, "armed again after 1 s")
+  -- an owned list whose IDs changed: off 1 s too
+  table.remove(W.owned, 2)
+  fire("OWNED_AUCTIONS_UPDATED")
+  eq(r[2].item.auctionID, 7003, "the cancelled one gone at the next read"); eq(r[1].cancel.auctionID, nil, "the rows moved: off 1 s")
+  advance(1)
+  eq(r[1].cancel.auctionID, 7001)
+  W.money = 100
+  bags()
+  eq(r[1].cancel.tooltipText, "Not enough gold to cancel (5s)")
+  W.money = 10 ^ 9
+  bags()
+  -- a cancel with no answer
+  click(r[1].cancel)
+  advance(10)
+  eq(A.status.__text, "No answer to the cancel: Refresh to check"); eq(S.cancel, nil)
+  click(top.view.parts[1])
+end)
+
+T("Cancel's guards (12.6): an auction Blizzard won't cancel, or the AH closed: no armed Cancel, and a click sends nothing", function()
+  click(top.view.parts[2])
+  local r, before = page.aucList.rows, count("C_AuctionHouse.CancelAuction")
+  ok(r[1].cancel.auctionID, "armed at the AH: " .. tostring(r[1].cancel.tooltipText))
+  W.noCancel = true
+  bags()
+  eq(r[1].cancel.auctionID, nil); eq(r[1].cancel.__enabled, false); eq(r[1].cancel.tooltipText, "Blizzard won't cancel this one")
+  click(r[1].cancel)
+  W.noCancel = nil
+  fire("AUCTION_HOUSE_CLOSED")
+  slash("ledger") -- floating: Your auctions still listed
+  click(tab("Sell"))
+  eq(page.auctions.__shown, true, "Your auctions, floating")
+  for i = 1, 10 do
+    if r[i].cancel.__shown then eq(r[i].cancel.auctionID, nil, "row " .. i); eq(r[i].cancel.tooltipText, "Open the Auction House") end
+  end
+  click(r[1].cancel)
+  eq(count("C_AuctionHouse.CancelAuction"), before, "nothing sent")
+  fire("AUCTION_HOUSE_SHOW")
+  click(tab("Sell"))
+end)
+
+T("Your auctions: a read clears the cancelled marks; Check next with every check fresh takes the oldest; a generic-key search checks too", function()
+  click(top.view.parts[2])
+  local r = page.aucList.rows
+  -- the owned-auctions read is the truth (12.5): a cancelled one still listed is active again
+  S.cancelled[r[1].item.auctionID] = true
+  bags()
+  eq(r[1].chip.label.__text, "Cancelled")
+  fire("OWNED_AUCTIONS_UPDATED") -- the same list
+  eq(r[1].chip.label.__text == "Cancelled", false, "cleared by the read"); eq(r[1].cancel.__shown, true)
+  -- every checkable auction checked in the last 15 min: the oldest check is next
+  local lows = S.lows
+  S.lows = {}
+  for _, a in ipairs(W.owned) do S.lows[Core.itemKeyString(a.itemKey)] = { n = 0, t = W.time - 60 } end
+  local oldest, newest = W.owned[4], W.owned[6]
+  S.lows[Core.itemKeyString(oldest.itemKey)].t, S.lows[Core.itemKeyString(newest.itemKey)].t = W.time - 600, W.time - 1
+  bags()
+  eq(A.checkBtn.tipText, "Checks " .. QF.itemName(oldest.itemLink) .. ". Sends 1 search.")
+  S.lows = lows
+  -- Check this item now's generic key is an item search too: an auction of that key is checked by it (9.7)
+  local keep = W.owned
+  W.owned = { { auctionID = 7101, itemKey = { itemID = 9324, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, itemLink = F.link(9324),
+    status = 0, quantity = 1, buyoutAmount = 70000, timeLeftSeconds = 3600 } }
+  fire("OWNED_AUCTIONS_UPDATED")
+  QF.showSell(STEP3)
+  click(D.checkItem)
+  W.search = { { auctionID = 5, buyoutAmount = 65000, quantity = 1, itemLink = F.link(9324) } }
+  fire("ITEM_SEARCH_RESULTS_UPDATED", lastCall("C_AuctionHouse.SendSearchQuery").args[1])
+  W.search = {}
+  click(top.view.parts[2])
+  eq(r[1].chip.label.__text, "Undercut", "checked by Check this item now"); eq(r[1].by.__text, "by 50s")
+  W.owned = keep
+  fire("OWNED_AUCTIONS_UPDATED")
+  advance(1) -- the list changed: Cancel back after its 1 s
+  click(top.view.parts[1])
+end)
+
+T("QF.showSell: the bags view with that item selected and in view; a missing name gives the notice; no request", function()
+  reset()
+  click(top.view.parts[2])
+  local n = sent()
+  QF.showSell(STEP3)
+  eq(S.view, "bags"); eq(page.bags.__shown, true)
+  eq(S.sel, rowNamed(STEP3).item.guid, "selected"); ok(rowNamed(STEP3).__shown, "scrolled into view")
+  QF.showSell("Nothing Like It")
+  eq(barText(), "Nothing Like It is not in your bags")
+  advance(8)
+  eq(page.notice.__shown, false, "8 s, then gone")
+  eq(sent(), n, "nothing sent")
+end)
+
+T("Enter in the price boxes selects the next item row (skipping a stack) and never posts", function()
+  reset()
+  QF.db.opt.sellDetails = true
+  QF.showSell(VAMB)
+  local n = count("C_AuctionHouse.PostItem")
+  D.boxes[2].__scripts.OnEnterPressed(D.boxes[2])
+  eq(S.sel, rowNamed(BOOTS).item.guid, "Iron Ore skipped"); eq(W.focus, D.boxes[1], "its gold box focused")
+  eq(count("C_AuctionHouse.PostItem"), n, "never a post")
+end)
+
+T("frames once: no frame, font string or texture created by a refresh, a view, a selection, a notice, a post, a claim or a cancel", function()
+  reset()
+  local made = created()
+  bags(); click(top.view.parts[2]); click(top.view.parts[1]); click(top.details); click(top.details)
+  click(row(3)); click(RU.pts.quick); click(D.sameBox); click(D.sameBox); click(D.checkNow); click(D.checkItem)
+  QF.showSell("Nothing Like It")
+  click(row(1).pb); advance(0.2)
+  W.manual = true
+  click(row(2).pb); fire("AUCTION_HOUSE_POST_WARNING"); click(page.confirm); serve(W.posts[#W.posts])
+  runTickers()
+  eq(created(), made, "nothing created")
+end)
+
+T("every Sell control of the click table (13) clicked once: the requests per click match it", function()
+  reset()
+  W.manual = true
+  local function sends(label, f, want)
+    local before = {}
+    for _, q in ipairs(QUERIES) do before[q] = count("C_AuctionHouse." .. q) end
+    click(f)
+    local got = {}
+    for _, q in ipairs(QUERIES) do
+      local d = count("C_AuctionHouse." .. q) - before[q]
+      if d > 0 then got[#got + 1] = q .. "=" .. d end
+    end
+    eq(table.concat(got, ","), want or "", label)
+  end
+  for i = 1, 2 do sends("the view switch", top.view.parts[i]) end
+  sends("Hide details", top.details); sends("Show details", top.details)
+  for i = 1, 3 do sends("New posts last", top.dur.parts[i]) end
+  click(top.dur.parts[2])
+  for i = 1, 4 do sends("Suggest", top.mode.parts[i]) end
+  sends("Sort", top.sort); sends("Sort", top.sort)
+  sends("a row", row(1)); sends("List at", row(1).box)
+  for i = 1, 3 do sends("the row's duration", D.dur.parts[i]) end
+  click(D.dur.parts[2])
+  for _, name in ipairs({ "quick", "fair", "usual", "suggested" }) do sends("a ruler point", RU.pts[name]) end
+  sends("the stepper", D.minus); sends("the stepper", D.plus); sends("Same suffix only", D.sameBox); sends("Same suffix only", D.sameBox)
+  sends("Check now", D.checkNow, "SendBrowseQuery=1")
+  sends("Check this item now", D.checkItem, "SendSearchQuery=1")
+  sends("Post", row(1).pb, "PostItem=1")
+  fire("AUCTION_HOUSE_POST_WARNING")
+  sends("Confirm post", page.confirm, "ConfirmPostItem=1")
+  serve(W.posts[#W.posts])
+  click(top.view.parts[2])
+  sends("Refresh", A.refresh, "QueryOwnedAuctions=1")
+  sends("Check next", A.checkBtn, "SendSearchQuery=1")
+  advance(2)
+  sends("Cancel", page.aucList.rows[1].cancel, "CancelAuction=1")
+  click(top.view.parts[1])
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+-- Ideas tab (docs/PHASE6_SPEC.md B) -------------------------------------------------------------------
 local ideasPage, ideaCards, ideaBars = nil, {}, {}
+reset()
+S.owned, S.ownedIDs = nil, nil -- no UNDERCUT cards from the auctions above
 local function shownCards()
   local t = {}
   for _, c in ipairs(ideaCards) do if c.__shown then t[#t + 1] = c end end
@@ -1063,7 +2127,7 @@ T("Ideas is the second tab: N suggestions, cards from a pool of 6 built once, th
   local cards = QF.ideas()
   ok(#cards >= 2, "the REPEAT card and a real STALE LOT")
   local count = find(function(f) return f.__parent == ideasPage and f.__type == "FontString" and (f.__text or ""):find(" suggestion") end)
-  eq(count.__text, #cards .. " suggestions", "N suggestions")
+  eq(count.__text:match("^%d+ suggestions"), #cards .. " suggestions", "N suggestions")
   local shown = shownCards()
   for i, c in ipairs(shown) do eq(c.item.id, cards[i].id, "card " .. i .. " in the engine's order") end
   eq(shown[1].tag.__text, "|cff1eff00REPEAT WINNER|r", "the kind tag in its colour")
@@ -1117,13 +2181,13 @@ T("cap bars: only when set; spent today and gold tied up of the cap; red at or o
   eq(t.__shown, false); eq(count.__points[#count.__points][3], -56, "the count moves back up")
 end)
 
-T("Open in Sell: the Sell tab with that item selected, and no search", function()
+T("Open in Sell: the Sell tab with that item selected in bag order, and no search", function()
   local n = sent()
   click(cardOf("STALE LOT:Junk Armor").act)
   eq(page.__shown, true, "the Sell tab"); eq(ideasPage.__shown, false, "Ideas hidden")
-  eq(S.sel and S.sel.name, "Junk Armor", "the item selected")
-  eq(bagRow(1).item.name, "Junk Armor", "on top of In your bags"); eq(bagRow(1).__locked, true, "highlighted")
-  eq(sent(), n, "no search: the user clicks its row for one")
+  local r = rowNamed("Junk Armor")
+  ok(r, "in view"); eq(S.sel, r.item.guid, "the item selected"); eq(r.sel.__shown, true, "highlighted")
+  eq(sent(), n, "no search")
   eq(#violations, 0, table.concat(violations, "; "))
   click(tab("Ideas"))
 end)
@@ -1207,7 +2271,7 @@ end)
 
 T("audit: no rule 1/2 violation, AuctionHouseFrame untouched, only allowed globals, every C_ function original", function()
   eq(#violations, 0, table.concat(violations, "; "))
-  ok(count("C_AuctionHouse.PostItem") >= 5 and count("C_AuctionHouse.ConfirmPostItem") >= 2 and count("C_AuctionHouse.CancelAuction") >= 3,
+  ok(count("C_AuctionHouse.PostItem") >= 12 and count("C_AuctionHouse.ConfirmPostItem") >= 2 and count("C_AuctionHouse.CancelAuction") >= 3,
     "the flows above ran")
   for _, c in ipairs(calls) do ok(not c.name:find("^AuctionHouseFrame"), "called " .. c.name) end
   local allowed = { QuickFlipsDB = true, SLASH_QUICKFLIPS1 = true, QuickFlips_Next = true,
@@ -1216,6 +2280,7 @@ T("audit: no rule 1/2 violation, AuctionHouseFrame untouched, only allowed globa
   for nsName in pairs(API) do
     for k, fn in pairs(G[nsName]) do eq(fn, API_FNS[nsName .. "." .. k], nsName .. "." .. k .. " is the original") end
   end
+  eq(realMarket ~= nil, true)
 end)
 
 print(("glue_sell_test: %d passed, %d failed"):format(passed, failed))

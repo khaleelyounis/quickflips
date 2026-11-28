@@ -118,11 +118,13 @@ local function beginCommit(s)
   s.phase, s.j = s.old and "prevkeys" or "commit", 0
 end
 
--- Your asks of an item, consumed as snapDiff matches them: open posts and sales of the last 14 days.
-local function mine(c, id)
+-- Your asks of an item, consumed as snapDiff matches them: open posts, sales of the last 14 days, and the asks you
+-- cancelled since the old snapshot's scan (since), so your own cancel never counts as a sale.
+local function mine(c, id, since)
   local t = {}
   for _, x in ipairs(c.asks[id] or NONE) do t[#t + 1] = x end
   for _, x in ipairs(c.sales[id] or NONE) do t[#t + 1] = x end
+  for _, x in ipairs(c.cancels and c.cancels[id] or NONE) do if x.t >= since then t[#t + 1] = x.ask end end
   return t
 end
 
@@ -133,7 +135,7 @@ local function commitKey(s, k)
   local id, tok, a = Core.itemIDFromKey(k) or "pet", s.tok[k], s.agg[k]
   local d -- no pair where either scan dropped a row of this item: a missing listing proves nothing
   if s.old and not s.unread[id] and not s.oldUnread[id] then
-    d = Core.snapDiff(Core.snapDecode(s.old.i[k]), tok or NONE, s.gap, mine(s.ctx, id))
+    d = Core.snapDiff(Core.snapDecode(s.old.i[k]), tok or NONE, s.gap, mine(s.ctx, id, s.old.t))
   end
   local c = s.count and d -- early, late and new only from a pair at most 30 min apart
   local med = a and Core.median(a.list)

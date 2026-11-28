@@ -18,8 +18,9 @@ local function defaults()
             keepDays = 14, defaultMaxPct = 0.6, defaultMinProfit = 10000, sound = true,
             dailyCap = 0, itemCap = 0, tiedCap = 0, -- bankroll caps in gold, 0 = off (UI.lua, IdeasUI.lua)
             alert = 1, dealChat = 1, loginSummary = 1, -- 1 = on: the sale alert, the new-deal line, the login summary
-            size = 1, dock = true, sim = 3, sellDur = 2 }, -- the panel's Size and docking (pos: where it floats, UIParent
-            -- units, nil until dragged), similar items within sim levels (decision D3), the Sell tab's default duration
+            size = 1, dock = true, sim = 3, sellDur = 2, sellDetails = true }, -- the panel's Size and docking (pos: where it
+            -- floats, UIParent units, nil until dragged), similar items within sim levels (decision D3), the Sell tab's
+            -- default duration and its Hide / Show details
     h = { F = {}, G = {} }, -- base item (itemID or "p:<species>") -> Core history string
     snap = {}, -- house -> the last scan: { t, n, u, i = { [base item] = Core.snapEncode string } } (Scan.lua apply)
     sales = { F = {}, G = {} }, -- base item -> scan-detected sales, Core.salesPush string (Scan.lua apply)
@@ -203,13 +204,15 @@ end
 -- facts[itemID]: db.items decoded; groups[Core.simGroup key]: the itemIDs of that similar-items group.
 -- Memos, wiped by QF.fairChanged: usualMemo[house][itemID] = a similar item's usual price, or false;
 -- simMemo["house:id:req:ilvl:x"] = { prices, range }; listedMemo[house][hk] = its snapshot prices. memoDay: the
--- c.today they were filled on; gen counts the wipes.
+-- c.today they were filled on; gen counts the wipes. listMemo: QF.similarListings' results, by the same key.
 local facts, groups, usualMemo, simMemo, listedMemo, memoDay, gen = {}, {}, {}, {}, {}, nil, 0
+local listMemo = {}
 
 function QF.fairChanged()
   wipe(usualMemo)
   wipe(simMemo)
   wipe(listedMemo)
+  wipe(listMemo)
   gen = gen + 1
 end
 
@@ -452,8 +455,51 @@ function QF.ctx(simX)
   local db, house = QF.db, QF.house()
   local led = QF.ledger and QF.ledger()
   return { house = house, today = QF.today(), copperOK = C_AuctionHouse.SupportsCopperValues(), simX = simX or db.opt.sim,
-    asks = led and led.asks or NONE, sales = led and led.sales or NONE,
+    asks = led and led.asks or NONE, sales = led and led.sales or NONE, cancels = led and led.cancels or NONE,
     noScan = next(db.h[house]) == nil or next(db.items) == nil }
+end
+
+-- The Sell tab's similar listings (docs/V2_PHASE3_SPEC.md 5.1): every listing at the last scan of every item of id's
+-- similar-items group within x levels, id itself included (a buyer sees its other suffixes too), or of id alone for
+-- goods without a group; one { p, id, part, sfx } per listing (part: the snapshot group, "0" for none), your own asks
+-- left out, cheapest first. { list = {}, stale = true } without a snapshot of the last 3 days.
+function QF.similarListings(id, fx, x, c)
+  c = c or QF.ctx()
+  local snap = QF.db.snap[c.house]
+  if not Core.snapFresh(snap, c.today) then return { list = {}, stale = true } end
+  QF.needFacts()
+  memoFor(c.today)
+  local key = c.house .. ":" .. id .. ":" .. tostring(fx.req) .. ":" .. tostring(fx.ilvl) .. ":" .. x
+  if listMemo[key] then return listMemo[key] end
+  local g, mids = Core.simGroup(fx.class, fx.sub, fx.inv, fx.q), { id }
+  if g then
+    local mode, a = QF.lvlMode(), {}
+    for _, mid in ipairs(groups[g] or NONE) do
+      a.req, a.ilvl = levels(facts[mid], mode)
+      if mid ~= id and Core.near(fx, a, x) then mids[#mids + 1] = mid end
+    end
+  end
+  local list, asks = {}, c.asks or NONE
+  for _, mid in ipairs(mids) do
+    local own = {}
+    for _, p in ipairs(asks[mid] or NONE) do own[p] = (own[p] or 0) + 1 end
+    for part, toks in pairs(Core.snapDecode(snap.i[tostring(mid)])) do
+      for _, tok in ipairs(toks) do
+        local p = math.floor(tok / 4)
+        if (own[p] or 0) > 0 then
+          own[p] = own[p] - 1
+        else
+          list[#list + 1] = { p = p, id = mid, part = part, sfx = part ~= "0" and QF.sfxName(part) or nil }
+        end
+      end
+    end
+  end
+  table.sort(list, function(a, b) return a.p < b.p end)
+  local at = fx.req or fx.ilvl
+  local m = { list = list, gear = g ~= nil, at = snap.t,
+    range = at and ((fx.req and "req. " or "ilvl ") .. (at - x) .. "-" .. (at + x)) }
+  listMemo[key] = m
+  return m
 end
 
 -- Layer 2's listings: every listing of the item in this house's last snapshot, sorted unit prices ({} when it had
@@ -761,9 +807,10 @@ function ev.AUCTION_HOUSE_PURCHASE_COMPLETED(auctionID)
   QF.logEvent({ e = "buy", id = auctionID, link = c.link, key = c.key, name = QF.itemName(c.link), amt = c.buyout })
 end
 
+-- The one CREATED listener that books: SellUI.lua's QF.claimPost says which of its posts this is (nil: not ours, a
+-- Blizzard Sell tab post, logged unfilled and filled from the owned auctions below).
 function ev.AUCTION_HOUSE_AUCTION_CREATED(auctionID)
-  local e = QF.pendingPost or {}
-  QF.pendingPost = nil
+  local e = QF.claimPost and QF.claimPost(auctionID) or {}
   e.e, e.id = "post", auctionID
   QF.logEvent(e)
 end
@@ -860,6 +907,11 @@ local function stats()
   local mb = function(b) return ("%.2f"):format(b / 1e6) end
   QF.say(("saved data: about %s MB (history %s, snapshot %s, items %s, sales %s, log %s)")
     :format(mb(hB + sB + iB + saB + lB), mb(hB), mb(sB), mb(iB), mb(saB), mb(lB)))
+  -- phase 3: open check 12, from the last Sell post this session (session memory, no request)
+  local tr = QF.sell and QF.sell.trace
+  local function yn(v) return v == nil and "-" or v and "yes" or "no" end
+  QF.say(tr and ("last Sell post: in its slot after the click: %s · gone from the bags at CREATED: %s · CREATED after %s")
+    :format(yn(tr.here), yn(tr.gone), tr.after and ("%.2f s"):format(tr.after) or "-") or "last Sell post: none this session")
 end
 
 local function help()

@@ -2095,6 +2095,35 @@ T("a new search starts empty: no funnel, more-pages line, message or rows of the
   MARKET["420"] = nil
 end)
 
+T("Sell's Check now (QF.browseTaken) while Snipe owns an incomplete browse: Load more hides, Next runs it from page 1, nothing judged", function()
+  setAH(true)
+  db.searches = { search { name = "Own", classes = { 4 } } }
+  local st = QF.snipe
+  st.i, st.replaced = 0, nil
+  local load = find(function(f) return f.__text == "Load more" end)
+  S.full = false
+  S.browse = { browseRow(410, 10000) }
+  G.QuickFlips_Next(); browse()
+  eq(st.owned, true); eq(load.__shown, true, "page 1 of more: Load more")
+  QF.browseTaken() -- SellUI.lua, just before its own SendBrowseQuery
+  eq(st.owned, false); eq(st.sellWait, true); eq(load.__shown, false, "Load more hides at once")
+  S.browse = { browseRow(410, 9000), browseRow(412, 1) } -- Sell's rows, even ones that fit Snipe's query
+  local fair = count("QF.fair")
+  browse()
+  eq(count("QF.fair"), fair, "Sell's rows are not judged"); eq(rowIDs(), "410", "Snipe's rows stay"); eq(st.sellWait, nil)
+  eq(st.owned, false); eq(st.replaced, true)
+  added({ browseRow(413, 1) })
+  eq(rowIDs(), "410", "nor an ADDED")
+  local m, q = count("C_AuctionHouse.RequestMoreBrowseResults"), count("C_AuctionHouse.SendBrowseQuery")
+  G.QuickFlips_Next()
+  eq(count("C_AuctionHouse.RequestMoreBrowseResults"), m, "never a page 2 of Sell's check")
+  eq(count("C_AuctionHouse.SendBrowseQuery"), q + 1, "Snipe's search again from page 1"); eq(st.sellWait, nil, "a send clears the wait")
+  S.browse = { browseRow(410, 10000) }
+  browse()
+  eq(st.owned, true, "its own page 1 again")
+  S.full = nil
+end)
+
 T("ownership: a foreign browse is not judged and hides Load more; the next press runs the search again; ADDED ignored; AH close", function()
   setAH(true)
   db.searches = { search { name = "Own", classes = { 4 } } }

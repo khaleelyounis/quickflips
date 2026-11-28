@@ -366,12 +366,16 @@ T("rows Blizzard's list loads on scroll (ITEM_SEARCH_RESULTS_ADDED) are captured
   eq(A.QF.db.log[n + 1].amt, 6500); eq(A.QF.db.log[n + 1].key, "3842")
 end)
 
-T("post with pendingPost, and a Blizzard-UI post filled from OWNED_AUCTIONS_UPDATED", function()
-  A.QF.pendingPost = { link = KNIGHT, key = "10129:b12755", name = "Name of the Knight", amt = 7000, dep = 279, dur = 1 }
+T("a post claimed by QF.claimPost (SellUI.lua), and a Blizzard-UI post filled from OWNED_AUCTIONS_UPDATED", function()
+  local asked = {}
+  A.QF.claimPost = function(id) -- SellUI.lua's: the entry of the post this CREATED is, or nil (not ours)
+    asked[#asked + 1] = id
+    if id == 201 then return { link = KNIGHT, key = "10129:b12755", name = "Name of the Knight", amt = 7000, dep = 279, dur = 1, qty = 1 } end
+  end
   A.fire("AUCTION_HOUSE_AUCTION_CREATED", 201)
   local e = A.QF.db.log[#A.QF.db.log]
   eq(e.e, "post"); eq(e.id, 201); eq(e.amt, 7000); eq(e.dep, 279); eq(e.key, "10129:b12755"); eq(e.dur, 1)
-  eq(A.QF.pendingPost, nil, "pendingPost cleared")
+  eq(asked[1], 201, "asked with the auction ID"); eq(A.QF.pendingPost, nil, "no pendingPost any more")
   A.fire("AUCTION_HOUSE_AUCTION_CREATED", 202)
   e = A.QF.db.log[#A.QF.db.log]
   eq(e.e, "post"); eq(e.id, 202); eq(e.link, nil); eq(e.amt, nil)
@@ -380,7 +384,10 @@ T("post with pendingPost, and a Blizzard-UI post filled from OWNED_AUCTIONS_UPDA
   A.fire("OWNED_AUCTIONS_UPDATED")
   eq(e.link, link(3842, "Green Iron Leggings")); eq(e.key, "3842"); eq(e.name, "Green Iron Leggings"); eq(e.amt, 8000)
   eq(e.dep, nil, "no deposit when the time left is unknown"); eq(e.qty, nil, "no quantity given")
+  eq(#asked, 2, "every CREATED asks")
+  A.QF.claimPost = nil -- without SellUI.lua: every post is logged unfilled
   A.fire("AUCTION_HOUSE_AUCTION_CREATED", 203) -- stays unfilled for the reload test
+  eq(A.QF.db.log[#A.QF.db.log].id, 203); eq(A.QF.db.log[#A.QF.db.log].link, nil)
 end)
 
 local function tooltipLines(w, lnk, forbidden, data)
@@ -1496,6 +1503,34 @@ T("2a own listings: a vanish at an open post's ask or a recent sale's ask is you
   W.QF.ledger = nil
 end)
 
+T("phase 3 (185): your own cancel is not a sale; without the cancel it is; a cancel read before the old scan shields nothing", function()
+  local function pair(cancels, cancelT)
+    local W = login(newWorld(nil))
+    W.fire("AUCTION_HOUSE_SHOW")
+    W.rows = plus(fillers(), { row(3842, "Green Iron Leggings", nil, 39900, 3) }) -- band 3: 12 h+ left
+    W.QF.startScan(); runScan(W)
+    local t0 = W.QF.db.lastScan
+    -- the cancel mail read between the scans (cancelT after the old scan), or before it
+    W.QF.ledger = function() return { asks = {}, sales = {}, cancels = cancels and { [3842] = { { ask = 39900, t = t0 + cancelT } } } or {} } end
+    W.advance(901); W.rows = fillers()
+    W.QF.startScan(); runScan(W)
+    local got = W.QF.db.sales.F["3842"]
+    W.QF.ledger = nil
+    return got, W
+  end
+  local got, W = pair(true, 60)
+  eq(got, nil, "your cancelled listing vanished: no sale stored")
+  got, W = pair(false)
+  eq(got, W.QF.today() .. ":39900", "the same vanish without your cancel: a sale")
+  got, W = pair(true, -60)
+  eq(got, W.QF.today() .. ":39900", "a cancel read before the old scan (its listing wasn't in it) shields a stranger's")
+  -- QF.ctx carries them from QF.ledger(): Mail.lua's r.cancels by itemID
+  local X = login(newWorld(nil))
+  X.QF.ledger = function() return { asks = {}, sales = {}, cancels = { [1] = { { ask = 5, t = 1 } } } } end
+  eq(X.QF.ctx().cancels[1][1].ask, 5, "QF.ctx adds cancels")
+  X.QF.ledger = nil
+end)
+
 T("2a layers 1 and 2 from scan data: the snapshot's listings less asks and the judged one; snipes stored, not valued", function()
   local W = login(newWorld(nil))
   W.fire("AUCTION_HOUSE_SHOW")
@@ -1770,12 +1805,14 @@ T("2a migration of the real-scan fixture's history: no Lua error; every plate it
   eq(all(), before, "the phase 1 model reads base keys only")
 end)
 
-T("2a fair and its evidence on post entries (pendingPost and the OWNED_AUCTIONS_UPDATED fill); none without a key", function()
+T("2a fair and its evidence on post entries (a claimed post and the OWNED_AUCTIONS_UPDATED fill); none without a key", function()
   local W = login(newWorld(nil))
   local QF, today = W.QF, W.QF.today()
   QF.db.h.F["3842"] = W.Core.encode({ { d = today, min = 40000, med = 41000, n = 6 } })
   -- posted at the newest minimum: passing the post's price would leave one listing out (Thin)
-  QF.pendingPost = { link = link(3842, "Green Iron Leggings"), key = "3842", name = "Green Iron Leggings", amt = 40000 }
+  QF.claimPost = function(id)
+    if id == 501 then return { link = link(3842, "Green Iron Leggings"), key = "3842", name = "Green Iron Leggings", amt = 40000 } end
+  end
   local v, ev = QF.market("3842")
   W.fire("AUCTION_HOUSE_AUCTION_CREATED", 501)
   local e = QF.db.log[#QF.db.log]
@@ -1980,6 +2017,17 @@ T("2a /qf stats: snapshot, pair, sales, factors, time left and the saved data's 
   ok(W.said("time left (last scan): 1: 7, 2: 8, 3: 8, 4: 6, other: 1"), "time-left line: a value outside 1-4 is other")
   ok(W.said("saved data: about 0.00 MB (history 0.00, snapshot 0.00, items 0.00, sales 0.00, log 0.00)"), "size line")
   ok(W.said("faction AH 2 items"), "base items only")
+  -- phase 3: the last Sell post (open check 12), in its three forms
+  ok(W.said("last Sell post: none this session"), "no Sell post yet")
+  W.QF.sell = { trace = { here = true, at = 1 } }
+  W.printed = {}
+  W.env.SlashCmdList.QUICKFLIPS("stats")
+  ok(W.said("last Sell post: in its slot after the click: yes · gone from the bags at CREATED: - · CREATED after -"), "before CREATED")
+  W.QF.sell.trace = { here = false, gone = true, after = 0.214, at = 1 }
+  W.printed = {}
+  W.env.SlashCmdList.QUICKFLIPS("stats")
+  ok(W.said("last Sell post: in its slot after the click: no · gone from the bags at CREATED: yes · CREATED after 0.21 s"), "after CREATED")
+  W.QF.sell = nil
   local good, bad = allTagged(W); ok(good, "untagged: " .. tostring(bad))
   -- sizes that show: a 50,000 B snapshot (one key: 49,984 + 16) and a 30,002 B log (one record: 4 + #"e" + 29,989 + 8)
   local X = login(newWorld(nil))

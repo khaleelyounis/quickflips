@@ -89,8 +89,8 @@ Implement exactly these names; the other worker relies on them.
   - `AUCTION_HOUSE_PURCHASE_COMPLETED(auctionID)`: if `QF.auctionCache[auctionID]` exists, log `{e="buy", id, link, key, name = (link:match("%[(.-)%]")), amt = buyout}`.
     - This also catches buys made in Blizzard's own UI; the probe confirmed the event fires for them.
     - `AUCTION_CANCELED` also fires for a bought auction, so **ignore** `AUCTION_CANCELED` for buys.
-  - **Posts from our own button:** SellUI.lua's Post sets `QF.pendingPost = {link, key, name, amt = buyout, dep, dur, qty}` in its PostClick (docs/PHASE5_SPEC.md C). On `AUCTION_HOUSE_AUCTION_CREATED(auctionID)`, if `pendingPost` is set, log `{e = "post", id = auctionID, ...pendingPost}` and clear it.
-  - **Posts from Blizzard's UI** (no `pendingPost`): log `{e="post", id=auctionID}`.
+  - **Posts from our own buttons** (v2 phase 3, docs/V2_PHASE3_SPEC.md 11.4; `QF.pendingPost` is gone): on `AUCTION_HOUSE_AUCTION_CREATED(auctionID)` Data.lua asks `QF.claimPost(auctionID)` (SellUI.lua) which of the Sell tab's posts it is, and logs `{e = "post", id = auctionID, ...that entry}` (`link, key, name, amt = buyout, dep, dur, qty = 1`). The claim is never by order alone: the one unresolved post, or among it and the posts released without a CREATED (kept 60 s), the oldest whose item has left the bags.
+  - **Posts from Blizzard's UI** (no claim): log `{e="post", id=auctionID}`.
     - Fill in `link/name/key/amt` later, passively, when `OWNED_AUCTIONS_UPDATED` fires: Blizzard's Auctions tab queries this itself, and we never query for it. Read `C_AuctionHouse.GetOwnedAuctions()` and match on `auctionID`.
     - Leave `dep` as nil.
   - Cancel from our own button (docs/PHASE5_SPEC.md D, LEDGER_SPEC.md "Phase 5 addition"): SellUI.lua logs `{e="fee", id, name, link, cost}` when `AUCTION_CANCELED` arrives for its pending cancel, never a `cancel`; the "Auction canceled" mail stays the only cancel record, for our cancels and Blizzard's.
@@ -221,7 +221,7 @@ Implement exactly these names; the other worker relies on them.
   - The `if t then` is a pure read and allowed.
   - The button is enabled only when a fresh target exists (≤ 120 s), `GetMoney() >= t.buyout` and the AH is open. Its text is `"Buy " .. name .. " for " .. GetMoneyString(buyout, true)`.
   - After `AUCTION_HOUSE_PURCHASE_COMPLETED` for `t.auctionID`, print "Bought X for Y" and remove that row (`QF.snipeDrop(key)`).
-- **Post, Confirm post and Cancel** live on the Sell tab (SellUI.lua, docs/PHASE5_SPEC.md C-D), under the same rule 1 pattern as Buy.
+- **Post, Confirm post and Cancel** live on the Sell tab (SellUI.lua, docs/PHASE5_SPEC.md C-D; v2 phase 3: one Post per bag row, docs/V2_PHASE3_SPEC.md 11), under the same rule 1 pattern as Buy.
 - **Look:** use Blizzard's own templates and fonts (`GameFontNormal` is gold and `GameFontHighlight` is white) so it looks native. Money uses `GetMoneyString`. Quality colors use `ITEM_QUALITY_COLORS[q].hex` or `C_Item.GetItemQualityColor` if present.
 - Expose `QF.togglePanel()`.
 - **Phase 4** (docs/PHASE4_SPEC.md B-C, item 124):
@@ -239,7 +239,7 @@ Implement exactly these names; the other worker relies on them.
     - It holds the two cap bars, "N suggestions" and a pool of 6 cards, built once. Each card has a tag, a title, a reason of up to 3 lines, an action and an X. The mouse wheel scrolls one card at a time.
     - It refreshes on show and, while visible, on onLog, onScanDone, onAH and `QF.sell.onOwned`. SellUI.lua fires that hook after reading the owned auctions, so the order of the two event handlers does not matter.
     - "Create saved search" calls `QF.ui.addSearch(t)`: the editor defaults plus `t`, added last and opened in the editor on the Snipe tab. It is disabled away from the AH, as Snipe is.
-    - "Open in Sell" calls `QF.showSell(name, true)`: the item is selected, and no search is sent.
+    - "Open in Sell" calls `QF.showSell(name, true)`: the item is selected, and no search is sent (v2 phase 3: its row in bag order, scrolled into view).
     - The X calls `Ideas.dismiss`.
   - **Buy.** The refresh (`tick`) disables Buy and labels it:
     - "Over daily cap (Y)" when `QF.spentToday()` plus the buyout is over dailyCap;
@@ -274,13 +274,32 @@ Implement exactly these names; the other worker relies on them.
   - **Sniper.lua.** `QF.runSearch(s)`, `st.lastDeals` (the chips' pills), `st.filter`; each batch uses `QF.ctx(s.sim)`. `QF.ruleOf(s)` reads `s.minEv`.
   - **Data.lua.** `QF.money(c, mode)` builds all on-screen money; `QF.market` also returns the fair value table.
 
+- **v2 phase 3** (docs/V2_PHASE3_SPEC.md, ledger items 177-188): Sell supercharged. Where this list and the items above differ, this wins.
+  - **SellUI.lua** is rewritten on the 2b shell. *In your bags*: every sellable item in bag order (bound and AH-refused items hidden, stackables greyed), each row priced by `Core.sellPrice` over the similar listings (Suggested, Quick, Fair, Your usual), ranked among them ("12th of 16 · from 1g 87s"), with You make and its own Post; a posted row stays in place as a placeholder. The selected row's detail: the price boxes and the row's duration, the Sell ruler, the reasoning, the listed-price history and the deposit, and Similar listed now (stepper, Same suffix only). *Your auctions*: Refresh, Check next, status chips, the relist words and Cancel with its cost on a button that fits.
+  - **Rule 1 on every row's Post.** One shared OnClick, set once per row frame: `local function postOnClick(self) local p = self.post; if p and p.loc:IsValid() and C_Item.GetItemGUID(p.loc) == p.guid then C_AuctionHouse.PostItem(p.loc, p.dur, p.qty, nil, p.buyout) end end`. `self.post` is the row's prepared table, written by the refresh only while the row may post (the AH open, no unresolved post, the throttle ready, a price, gold for the deposit, Blizzard takes the item, the slot holds its GUID). PostClick disables every Post before any guard, tells an item that moved (no call) from one the call took, and starts the one unresolved post; the 5 s timeout, an AH error or `UI_ERROR_MESSAGE` releases it. Confirm post and Cancel keep their OnClick lines byte for byte.
+  - **Requests.** Check now = 1 `SendBrowseQuery` (type, slot, quality, required level +-X; `QF.browseTaken()` first, so Snipe never adopts it and its next press starts from page 1), Check this item now = 1 `SendSearchQuery` (`MakeItemKey(itemID)`, every suffix), Refresh, Check next and Cancel as before. Everything else on the tab sends nothing; showing it sends nothing.
+  - **Data.lua.** `QF.similarListings(id, fx, x, c)` (the last scan's listings of the item's similar-items group within x levels, the item itself included, your own asks left out; memoized, wiped by `QF.fairChanged`), `QF.ctx` adds `cancels`, `opt.sellDetails`, the CREATED handler asks `QF.claimPost`, and `/qf stats` adds "last Sell post: ...".
+  - **Own cancels are not sales.** `L.replay` returns `r.cancels` (`{ key, ask, t }` for each cancel mail that unposted a lot with an ask) and carries a post's `fair` to its flip; `QF.ledger()` keys the cancels by itemID; Scan.lua's pairing counts your cancelled asks since the old snapshot's scan as yours.
+  - **Sniper.lua.** `QF.browseTaken()` and `st.sellWait`. **UI.lua.** Sell is no longer re-hosted; `makeTable` gains `box.setRows(n)`; `QF.ui` exports `NOUNS` and `ago`.
+  - **Build notes** (where the build differs from the phase 3 spec's words, so that every layout preview state is clean):
+    - the reasoning keeps the rival tail always and adds the cheap and "No other ..." tails only while 3 lines of 400 px hold them (the preview's 6.6 px a character); the capped sentence reads "kept under the top quarter, 7g 98s." (the mockup's) and the cheap tail "Skipped 3 under 3g 49s (likely sniped).";
+    - "Below break-even (2g 83s 89c): loses money"; the deposit line reads "8 h deposit 25s 34c, back if sold · break-even ...";
+    - a bag row's name and meta start at x 42, 294 wide (to the Item column's end); a name too wide at 14 px drops to 12 px in Your auctions and in the detail, where Check this item now ends at x 414 (the divider);
+    - the row's duration follows "for" after the coin boxes (about x 270-390, not 232-354: the boxes and coins need the room);
+    - Similar listed now: a name too long for its row shows its suffix's own word ("Glorious Shoulder Pads · Knight"); with Same suffix only and nothing listed there is no "Yours" row, so the empty text shows; the live caption drops "(all a browse returns)" when "First 500 only." would not fit 2 lines;
+    - ruler points at the same place (within 12 px) are drawn once, the chosen one first;
+    - Your auctions' gaps, fees and "by" use short money ("1s", "20s fees"); its status after a cancel is "Cancelled: it comes back by mail" (the row and the strip name the item); Cancel shows the table money without a zero copper ("Cancel 5s", in coins and in letters; from 1g there is no copper);
+    - the notice bar sits in the HIGH strata (above the Suggest row) rather than a raised frame level;
+    - Check now's minimum level is at least 1;
+    - the click table of section 13 is audited in `tests/glue_sell_test.lua` (its mock world has bags and a server), not in the integration test.
+
 ## Tests (pure Lua, no game)
 Write one standalone test script per worker that loads the real addon files into a **mock WoW environment** and asserts the rules. Run each with `lua5.1 tests/<file>.lua` from the repo root; it exits 1 on failure.
 - **Worker A, `tests/glue_data_scan_test.lua`:**
   - defaults are applied and the house is detected;
   - the market lookup falls back to the itemID key;
   - buy capture comes from the auction cache on PURCHASE_COMPLETED, and AUCTION_CANCELED is ignored;
-  - a post is logged with `pendingPost`, and an unknown post is filled in from `OWNED_AUCTIONS_UPDATED`;
+  - a post is logged with what `QF.claimPost` returns (v2 phase 3; `pendingPost` before), and an unknown post is filled in from `OWNED_AUCTIONS_UPDATED`;
   - the scan refuses within 900 s, including after a simulated reload with the same db table;
   - the scan processes rows in slices: assert that one OnUpdate tick never exceeds the budget when the mock `debugprofilestop` advances per row;
   - the retry pass, the commit into `h` per base item, the snapshot written and read back after a /reload, sales by the band windows at any gap, and the counters only within 30 min (v2 phase 2a; the 14-day size check is `tests/glue_budget_test.lua`);

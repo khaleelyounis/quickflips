@@ -492,3 +492,34 @@ T("byItem with baseOf: suffixes of one base merged, n / profit / days summed, sf
   local plain = L.byItem(flips)
   eq(#plain, 3, "without baseOf: one row per name"); eq(plain[1].sfx, nil); eq(plain[1].days, nil)
 end)
+
+-- Phase 3 (docs/V2_PHASE3_SPEC.md 6.3, 14): the fair value of a post reaches its flip; cancels of posted lots
+T("replay: a flip carries the fair of its lot's last post; a post without fair keeps the one before", function()
+  local function post(t, fair) local e = ev(t, "post", "Legs", { dep = 10, amt = 900 }); e.fair = fair; return e end
+  local r = L.replay({
+    ev(100, "buy", "Legs", { amt = 500 }), post(200, 700), ev(300, "expired", "Legs"), post(400, 750),
+    ev(500, "sold", "Legs", { amt = 850 }),
+    ev(600, "buy", "Legs", { amt = 500 }), post(700, 800), ev(800, "expired", "Legs"), post(900, nil),
+    ev(1000, "sold", "Legs", { amt = 850 }),
+    ev(1100, "post", "Farmed", { amt = 50 }), ev(1200, "sold", "Farmed", { amt = 40 }),
+  })
+  eq(r.flips[1].fair, 750, "the last post's fair"); eq(r.flips[2].fair, 800, "kept when the last post had none")
+  eq(r.flips[3].fair, nil, "no fair recorded: none")
+  eq(#r.cancels, 0)
+end)
+
+T("replay: r.cancels gets { key, ask, t } from a cancel of a posted lot; none from a fee or a cancel with no posted lot", function()
+  local function keyed(e, key) e.key = key; return e end
+  local r = L.replay({
+    ev(100, "buy", "Belt", { amt = 500 }), keyed(ev(200, "post", "Belt", { dep = 10, amt = 39900 }), "3842:b1"),
+    ev(250, "fee", "Belt", { cost = 100 }), -- AUCTION_CANCELED's fee: the lot stays posted until the mail
+    ev(300, "cancel", "Belt"),
+    ev(400, "cancel", "Belt"), -- nothing posted any more
+    ev(500, "cancel", "Nothing"),
+  })
+  eq(#r.cancels, 1, "one cancel of a posted lot")
+  local c = r.cancels[1]
+  eq(c.key, "3842:b1"); eq(c.ask, 39900); eq(c.t, 300)
+  eq(r.open[1].posted, false, "unposted by the mail"); eq(r.open[1].ask, nil)
+  eq(r.open[1].sunk, 110, "the deposit and the fee")
+end)

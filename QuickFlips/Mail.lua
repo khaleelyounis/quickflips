@@ -63,6 +63,9 @@ function QF.ledger()
   for id, list in pairs(r.sales) do
     while #list > 10 do table.remove(list, 1) end
   end
+  local cancels = r.cancels -- your cancelled asks by itemID, for the scan's sale pairing (Scan.lua mine)
+  r.cancels = {}
+  for _, x in ipairs(cancels) do add(r.cancels, x.key, { ask = x.ask, t = x.t }) end
   r.log, r.n, r.at = log, #log, now
   cache = r
   return r

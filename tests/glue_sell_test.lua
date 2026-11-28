@@ -147,6 +147,13 @@ local function query(name)
   end
 end
 local function slotItem(loc) local b = W.bags[loc.bagID]; return b and b[loc.slotIndex] end
+-- as in game: these AH and item calls reject a location with no item in it (Usage error), so callers must check
+-- loc:IsValid() (C_Item.DoesItemExist) first
+local function held(loc, fn)
+  local it = slotItem(loc)
+  if not it then error("bad argument #1 to '?' (Usage: " .. fn .. " on an empty item location)", 2) end
+  return it
+end
 -- the mock server: a post's CREATED 0.2 s later (unless W.manual), its item taken from the slot first
 local function serve(p, keep)
   if not keep and W.bags[p.loc.bagID][p.loc.slotIndex] == p.item then W.bags[p.loc.bagID][p.loc.slotIndex] = nil end
@@ -257,10 +264,10 @@ local API = {
     GetTimeLeftBandInfo = function(band) return 0, ({ 1800, 7200, 43200, 172800 })[band] end,
     SupportsCopperValues = function() return true end,
     MakeItemKey = function(id, lvl, sfx, pet) return { itemID = id, itemLevel = lvl or 0, itemSuffix = sfx or 0, battlePetSpeciesID = pet or 0 } end,
-    GetItemKeyFromItem = function(loc) local it = slotItem(loc); return it and { itemID = it.id, itemLevel = 55, itemSuffix = 0, battlePetSpeciesID = 0 } end,
-    GetItemCommodityStatus = function(loc) local it = slotItem(loc); return it and (it.commodity and 2 or 1) or 0 end,
-    IsSellItemValid = function(loc) local it = slotItem(loc); return it ~= nil and not it.refused end,
-    CalculateItemDeposit = function(loc, dur) local it = slotItem(loc); return it and math.floor((W.items[it.id].vendor or 0) * DEP[dur]) end,
+    GetItemKeyFromItem = function(loc) local it = held(loc, "GetItemKeyFromItem"); return { itemID = it.id, itemLevel = 55, itemSuffix = 0, battlePetSpeciesID = 0 } end,
+    GetItemCommodityStatus = function(loc) local it = held(loc, "GetItemCommodityStatus"); return it.commodity and 2 or 1 end,
+    IsSellItemValid = function(loc) local it = held(loc, "IsSellItemValid"); return not it.refused end,
+    CalculateItemDeposit = function(loc, dur) local it = held(loc, "CalculateItemDeposit"); return math.floor((W.items[it.id].vendor or 0) * DEP[dur]) end,
     GetCancelCost = function(id) return W.cancelCost[id] or 0 end,
     CanCancelAuction = function() return not W.noCancel end,
     PlaceBid = restricted("PlaceBid"),
@@ -999,6 +1006,29 @@ T("acceptance 9: the restricted lines exact and set once; every Post, Confirm an
       eq(b.__scripts.OnClick, postFn, "every row's Post shares the one OnClick")
     end
   end
+end)
+
+T("a row whose item left its slot before the bag rescan: the 1 s repaint asks no AH item call about the empty slot", function()
+  -- in game (2026-11-27): SellUI's tick repainted a row whose slot had just gone empty, and CalculateItemDeposit raised
+  -- a Usage error on that location; the strict mock raises the same error, so this fails if any call skips the check
+  reset()
+  local r1 = row(1)
+  local name = r1.item.name
+  W.bags[0][1] = nil -- gone (posted elsewhere, or moved), no BAG_UPDATE_DELAYED yet
+  local n = #calls
+  runTickers()
+  eq(rowNamed(name) ~= nil, true, "the row stays until the rescan")
+  eq(rowNamed(name).pb.post, nil, "nothing prepared for an empty slot")
+  eq(rowNamed(name).pb.tooltipText, "It moved in your bags: click Post again")
+  local asked = 0
+  for k = n + 1, #calls do
+    local c, a = calls[k].name, calls[k].args and calls[k].args[1]
+    if (c == "C_AuctionHouse.CalculateItemDeposit" or c == "C_AuctionHouse.IsSellItemValid"
+      or c == "C_AuctionHouse.GetItemCommodityStatus") and type(a) == "table" and a.bagID == 0 and a.slotIndex == 1 then
+      asked = asked + 1
+    end
+  end
+  eq(asked, 0, "no AH item call on the empty slot (the other rows' items are still there and may be asked)")
 end)
 
 T("PostClick paths: nothing armed, the item moved, an error or a warning during the call; every Post off before the guard", function()

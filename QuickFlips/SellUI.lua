@@ -317,8 +317,16 @@ local function held(r, chosen)
   return raw ~= nil and raw < r.floor
 end
 
+-- The row's item is still in the slot it was read from. The AH item calls (CalculateItemDeposit, IsSellItemValid,
+-- GetItemCommodityStatus) raise a Usage error on a slot that has gone empty (posted, moved), which a repaint can
+-- meet before the bag rescan, so every such call on a stored row checks this first (scanBags builds its own
+-- location from an occupied slot in the same pass).
+local function inSlot(row)
+  return row.loc and row.loc:IsValid() and C_Item.GetItemGUID(row.loc) == row.guid
+end
+
 local function depositOf(row, dur)
-  local d = QF.ahOpen and row.loc and C_AuctionHouse.CalculateItemDeposit(row.loc, dur, 1)
+  local d = QF.ahOpen and inSlot(row) and C_AuctionHouse.CalculateItemDeposit(row.loc, dur, 1)
   return d or QF.deposit(row.m and row.m.fx.vendor or select(11, C_Item.GetItemInfo(row.link)), dur)
 end
 
@@ -516,9 +524,9 @@ local function arm(r, row, price, chosen, blizz)
   elseif not ready() then why = "Busy: the Auction House needs a moment"
   elseif not price or price < 1 then why = "Enter a price"
   elseif GetMoney() < dep then why = "Not enough gold for the " .. m(dep) .. " deposit"
+  elseif not inSlot(row) then why = "It moved in your bags: click Post again"
   elseif not (C_AuctionHouse.IsSellItemValid(row.loc, false)
-    and C_AuctionHouse.GetItemCommodityStatus(row.loc) == Enum.ItemCommodityStatus.Item) then why = "Blizzard won't take this item"
-  elseif not (row.loc:IsValid() and C_Item.GetItemGUID(row.loc) == row.guid) then why = "It moved in your bags: click Post again" end
+    and C_AuctionHouse.GetItemCommodityStatus(row.loc) == Enum.ItemCommodityStatus.Item) then why = "Blizzard won't take this item" end
   pb.post = not why and { loc = row.loc, guid = row.guid, dur = dur, qty = 1, buyout = price, dep = dep, link = row.link, key = row.key,
     name = row.name, bag = row.bag, slot = row.slot, icon = row.icon, quality = row.quality, m = row.m,
     chosen = chosen } or nil

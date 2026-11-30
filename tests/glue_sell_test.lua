@@ -1,7 +1,7 @@
 -- Sell tab test (Lua 5.1), from the repo root: lua5.1 tests/glue_sell_test.lua
 -- Loads every file listed in QuickFlips.toc into one mock WoW with bags, item locations, the AH's sell, browse,
 -- search and owned-auction API and a mock server (a post's CREATED W.cdelay s later, 0.2 by default, its item gone
--- first), fills the user's real sample (tests/fixtures/sell_nearby.lua) for In your bags and the Sell mockup's
+-- first; a post of N copies takes N and fires N CREATEDs, or one with W.oneCreated), fills the user's real sample (tests/fixtures/sell_nearby.lua) for In your bags and the Sell mockup's
 -- auctions (tests/fixtures/sell_sample.lua) for Your auctions, and drives the Sell tab one item at a time
 -- (docs/V2_SELL_FOCUS_SPEC.md 15.3): the queue, the nearby listings, the price strip, the one Post with its advance and
 -- 1 s hold (rule 1), the claim of each CREATED, Confirm post, both Checks, History, every state, Your auctions and
@@ -124,14 +124,27 @@ end
 -- Rule 1/2 guard: every dispatch into addon code runs inside a context. A query is fine only inside a press with
 -- the AH open, as the press's first query, with the throttle ready; a restricted call only inside an OnClick of a
 -- button that has a PostClick, at most one per click.
+-- The one exception (spec 21.1): a search outside a press is fine only as the one an item that has just come into view
+-- sends for itself. The mock counts arrivals on its own: the item in view (In your bags shown, the AH open) changing to
+-- an item is one; each allows one search for that item (its itemID; a browse whose level range holds its req).
 local ctx, ctxFrame, pressQueries, pressActions, violations = "load", nil, 0, 0, {}
 local PRESS = { click = true, binding = true, slash = true }
+local viewItem -- set once the addon is loaded: the bag item in view, or nil
+local seenKey, arrivals, autoAt, autos = nil, 0, 0, 0
+local function observe()
+  local it = viewItem and viewItem()
+  local k = it and it.guid
+  if k ~= seenKey then seenKey = k; if k then arrivals = arrivals + 1 end end
+  return it
+end
 local function within(c, frame, fn, ...)
+  observe()
   local oc, of = ctx, ctxFrame
   ctx, ctxFrame = c, frame
   if PRESS[c] then pressQueries, pressActions = 0, 0 end
   local fine, err = pcall(fn, ...)
   ctx, ctxFrame = oc, of
+  observe()
   if not fine then error(err, 0) end
 end
 local function fire(event, ...)
@@ -140,11 +153,25 @@ local function fire(event, ...)
     if f.__events[event] and f.__scripts.OnEvent then within("event", f, f.__scripts.OnEvent, f, event, ...) end
   end
 end
+local W_items -- W.items, below
+local function autoFits(name, arg) -- this search is the one the latest arrival may send (and it is used up)
+  local it = observe()
+  if not it or autoAt == arrivals or not arg then return false end
+  local fits
+  if name == "SendSearchQuery" then fits = arg.itemID == it.id and (arg.itemSuffix or 0) == 0 and (arg.itemLevel or 0) == 0
+  elseif name == "SendBrowseQuery" then
+    local req = it.id and W_items[it.id] and W_items[it.id].req
+    fits = req ~= nil and arg.minLevel <= req and arg.maxLevel >= req
+  end
+  if fits then autoAt, autos = arrivals, autos + 1 end
+  return fits
+end
 local function query(name)
-  return function()
+  return function(arg)
     pressQueries = pressQueries + 1
-    local why = (not PRESS[ctx] and ("from " .. ctx)) or (not W.open and "while the AH is closed")
-      or (pressQueries > 1 and "twice in one press") or (not W.ready and "while the throttle is busy") or nil
+    local auto = (name == "SendBrowseQuery" or name == "SendSearchQuery") and autoFits(name, arg)
+    local why = (not PRESS[ctx] and not auto and ("from " .. ctx)) or (not W.open and "while the AH is closed")
+      or (PRESS[ctx] and pressQueries > 1 and "twice in one press") or (not W.ready and "while the throttle is busy") or nil
     if why then violations[#violations + 1] = name .. " " .. why end
   end
 end
@@ -156,12 +183,27 @@ local function held(loc, fn)
   if not it then error("bad argument #1 to '?' (Usage: " .. fn .. " on an empty item location)", 2) end
   return it
 end
--- the mock server: a post's CREATED W.cdelay s later (0.2 by default; none with W.manual), its item taken from the slot first
+-- the mock server: a post's CREATED W.cdelay s later (0.2 by default; none with W.manual), its item taken from the slot
+-- first; a quantity N takes N - 1 more copies (the same item and suffix, bag order) and fires one CREATED per auction,
+-- or one for the whole post with W.oneCreated (spec 21.5)
 local function serve(p, keep)
-  if not keep and W.bags[p.loc.bagID][p.loc.slotIndex] == p.item then W.bags[p.loc.bagID][p.loc.slotIndex] = nil end
-  W.nextAuction = W.nextAuction + 1
-  p.auctionID = W.nextAuction
-  fire("AUCTION_HOUSE_AUCTION_CREATED", W.nextAuction)
+  local n = p.args[3] or 1
+  if not keep then
+    if W.bags[p.loc.bagID][p.loc.slotIndex] == p.item then W.bags[p.loc.bagID][p.loc.slotIndex] = nil end
+    local more = n - 1
+    for b = 0, 4 do
+      for sl = 1, W.bags[b] and W.bags[b].n or 0 do
+        local it = W.bags[b][sl]
+        if more > 0 and it and p.item and it.id == p.item.id and it.sfx == p.item.sfx then W.bags[b][sl], more = nil, more - 1 end
+      end
+    end
+  end
+  p.ids, p.auctionID = {}, nil
+  for _ = 1, W.oneCreated and 1 or n do
+    W.nextAuction = W.nextAuction + 1
+    p.ids[#p.ids + 1], p.auctionID = W.nextAuction, p.auctionID or W.nextAuction
+    fire("AUCTION_HOUSE_AUCTION_CREATED", W.nextAuction)
+  end
   fire("BAG_UPDATE_DELAYED")
 end
 local function restricted(name)
@@ -270,6 +312,15 @@ local API = {
     GetItemCommodityStatus = function(loc) local it = held(loc, "GetItemCommodityStatus"); return it.commodity and 2 or 1 end,
     IsSellItemValid = function(loc) local it = held(loc, "IsSellItemValid"); return not it.refused end,
     CalculateItemDeposit = function(loc, dur) local it = held(loc, "CalculateItemDeposit"); return math.floor((W.items[it.id].vendor or 0) * DEP[dur]) end,
+    GetAvailablePostCount = function(loc) -- copies of this item and suffix in the bags (W.postCount: what Forever says instead)
+      local it, n = held(loc, "GetAvailablePostCount"), 0
+      if W.postCount ~= nil then return W.postCount end
+      for b = 0, 4 do for sl = 1, W.bags[b] and W.bags[b].n or 0 do
+        local x = W.bags[b][sl]
+        if x and x.id == it.id and x.sfx == it.sfx then n = n + 1 end
+      end end
+      return n
+    end,
     GetCancelCost = function(id) return W.cancelCost[id] or 0 end,
     CanCancelAuction = function() return not W.noCancel end,
     PlaceBid = restricted("PlaceBid"),
@@ -377,6 +428,7 @@ for id, it in pairs(NB.items) do
   W.items[id] = { name = it[1] or nil, class = f[1], sub = f[2], inv = f[3], req = f[5], ilvl = f[6], vendor = f[8] }
 end
 W.items[8000] = { name = "Bound Ring", vendor = 100 }
+W.items[31340] = { name = "Plain Gauntlets", class = 4, sub = 4, inv = 10, req = 0, ilvl = 20, vendor = 500 } -- gear, RequiredLevel 0
 W.items[5000] = { name = "Junk Armor", vendor = 300 }
 W.items[2772] = { name = "Iron Ore", vendor = 150, class = 7, sub = 7, stack = 20 }
 local guid = 0
@@ -429,6 +481,19 @@ end
 local QF, S = ns.QF, ns.QF.sell
 Core = ns.Core
 ctx = "test"
+W_items = W.items
+viewItem = function()
+  local pg = QF.ui.pages and QF.ui.pages.sell
+  if not (pg and M.IsVisible(pg) and S.view == "bags" and W.open and S.focus) then return nil end
+  for b = 0, 4 do
+    for sl = 1, W.bags[b] and W.bags[b].n or 0 do local it = W.bags[b][sl]; if it and it.guid == S.focus then return it end end
+  end
+  return { guid = S.focus } -- in view, not in the bags (a posted tile): no search fits it
+end
+-- 21.2's 60 s rule as a test seam: quiet() makes every item "checked just now", so the tests that are not about the
+-- automatic search read as before; autoOn() is the real rule
+local function quiet() S.checked = setmetatable({}, { __index = function() return W.time end, __newindex = function() end }) end
+local function autoOn() S.checked = {} end
 local function slash(msg) within("slash", nil, G.SlashCmdList.QUICKFLIPS, msg) end
 
 fire("ADDON_LOADED", "QuickFlips")
@@ -539,8 +604,11 @@ local function reset(extra)
   S.disarmed = nil -- its timer goes with W.timers below
   S.choice, S.custom, S.showAll, S.posted, S.released, S.live, S.liveItem = {}, {}, {}, {}, {}, {}, {}
   S.sort, S.order, S.view, S.focus, S.focusAt, S.body, S.lineOffset, S.page = "bag", nil, "bags", nil, nil, "nearby", 0, 1
+  S.auto, S.seen, S.one, S.noFresh, S.moved, S.settle = {}, nil, {}, {}, nil, nil
+  quiet()
   W.timers, W.posts, W.focus = {}, {}, nil
   W.ready, W.manual, W.errDuring, W.warnDuring, W.money, W.cdelay = true, nil, nil, nil, 10 ^ 9, nil
+  W.postCount, W.oneCreated = nil, nil
   W.time = math.floor(W.time) + 2 -- a whole second: the hold's sums compare exactly
   local o = QF.db.opt
   o.sellDur, o.sellRange, o.sellFold3 = 2, 10, false
@@ -861,11 +929,12 @@ T("acceptance 8: every manual focus change holds Post 1 s: a tile, <, >, QF.show
   ok(post.post, "the same item: not held"); eq(W.time, t)
 end)
 
-T("acceptance 9: nothing sent on the tab, views, tiles, arrows, page tiles, wheels, Order, body, folds, show all, Levels, cards, typing, keys, durations", function()
+T("acceptance 9 (as 21.1 amends it): only each arrival's one search on the tab, views, tiles, arrows; nothing on page tiles, wheels, Order, body, folds, show all, Levels, cards, typing, keys, durations", function()
   local more = {}
   for k = 7, 12 do more[k] = bagItem(10208, "of the Champion") end -- 12 rows: the page tiles
   reset(more)
-  local n, v, info = sent(), #violations, #calls
+  autoOn() -- the real 60 s rule: each item that comes into view may send its one search
+  local n, v, info, a0 = sent(), #violations, #calls, autos
   click(tab("Snipe")); click(tab("Sell"))
   click(top.view.parts[2]); click(top.view.parts[1])
   for _, t in ipairs(Q.tiles) do click(t) end
@@ -910,7 +979,8 @@ T("acceptance 9: nothing sent on the tab, views, tiles, arrows, page tiles, whee
   end
   ok(table.concat(labels, "|"):find("Plate legs, req 54, item 250591", 1, true), "an uncached similar item drawn, its plain label")
   runTickers()
-  eq(sent(), n, "nothing sent"); eq(#violations, v, table.concat(violations, "; "))
+  ok(autos - a0 >= 6, "the items brought into view sent their searches: " .. (autos - a0))
+  eq(sent() - n, autos - a0, "nothing sent but 21.1's one search per arrival"); eq(#violations, v, table.concat(violations, "; "))
   -- no item-info request for a similar item that is not cached (the 7 unnamed ones: their plain labels show)
   for k = info + 1, #calls do
     local c = calls[k]
@@ -943,7 +1013,7 @@ T("acceptance 10: the restricted lines exact and set once; Post, Confirm and eve
     "only ItemSellFrame:GetItem() is read")
   local ui = readFile(ADDON .. "UI.lua")
   ok(ui:find('buy:SetScript("OnClick", function() local t = QF.snipe.target; if t then C_AuctionHouse.PlaceBid(t.auctionID, t.buyout) end end)', 1, true), "Buy's line")
-  -- the hold (9.3): S.armAt written in one place, holdPost called from three; pb.post written only by arm and disableAllPost
+  -- the hold (9.3): S.armAt written in one place, holdPost called from four; pb.post written only by arm and disableAllPost
   eq(select(2, src:gsub("S%.armAt =", "")), 1, "S.armAt = once")
   ok(src:find("local function holdPost() S.armAt = GetTime() + 1; C_Timer.After(1, function() if paint then paint() end end) end", 1, true), "holdPost as 9.3")
   local calls3 = 0
@@ -952,10 +1022,11 @@ T("acceptance 10: the restricted lines exact and set once; Post, Confirm and eve
     if line:find("local function holdPost()", 1, true) then k = k - 1 end
     calls3 = calls3 + k
   end
-  eq(calls3, 3, "holdPost() from exactly 3 places")
+  eq(calls3, 4, "holdPost() from exactly 4 places")
   ok(src:find("disableAllPost(); holdPost()", 1, true), "PostClick: the hold right after disableAllPost")
   ok(src:find("function QF.claimPost(auctionID)\n  holdPost()", 1, true), "claimPost: the hold its first statement")
   ok(src:find("  if guid == S.focus then return end\n  holdPost()\n", 1, true), "setFocus: the hold before the focus moves")
+  ok(src:find("  if mv and mv.guid == row.guid and mv.price ~= price then holdPost() end\n", 1, true), "arm: an answer that moves the price (21.3)")
   local writers = {}
   local fn
   for line in src:gmatch("[^\n]+") do
@@ -984,6 +1055,1000 @@ T("acceptance 10: the restricted lines exact and set once; Post, Confirm and eve
   local n = 0
   for _, f in ipairs(frames) do if f.__scripts.OnClick == page.post.__scripts.OnClick then n = n + 1 end end
   eq(n, 1, "one button holds postOnClick")
+end)
+
+-- 208 (spec 21.1-21.3): the one search an item that comes into view sends by itself --------------------------------
+local function searches() return count("C_AuctionHouse.SendBrowseQuery") + count("C_AuctionHouse.SendSearchQuery") end
+local function sendsOnly(label, fn, want) -- the searches fn sends, and nothing else
+  local n0, s0 = sent(), searches()
+  fn()
+  eq(searches() - s0, want, label .. ": searches"); eq(sent() - n0, want, label .. ": nothing else sent")
+end
+local function maxLevel() return lastCall("C_AuctionHouse.SendBrowseQuery").args[1].maxLevel end
+
+T("208: an item that comes into view sends one search by itself: the tab, a tile, < >, QF.showSell, the advance, the AH opening", function()
+  reset()
+  autoOn()
+  local v = #violations
+  local taken, realTaken = 0, QF.browseTaken
+  QF.browseTaken = function(...) taken = taken + 1; return realTaken(...) end
+  sendsOnly("the tab shown again", function() click(tab("Snipe")); click(tab("Sell")) end, 1)
+  QF.browseTaken = realTaken
+  eq(taken, 1, "Snipe told (QF.browseTaken), as for the button")
+  local q = lastCall("C_AuctionHouse.SendBrowseQuery").args[1]
+  eq(q.minLevel, 36); eq(q.maxLevel, 56, "Jade: Check nearby now's browse, req 46 +-10")
+  sendsOnly("the same item back in view within 60 s", function() click(top.view.parts[2]); click(top.view.parts[1]) end, 0)
+  sendsOnly("a tile", function() click(tileNamed(GAUNT)) end, 1)
+  eq(maxLevel(), 65, "the Gauntlets' own range")
+  sendsOnly(">", function() click(Q.next) end, 1)
+  eq(maxLevel(), 59, "the chestplate's")
+  sendsOnly("<, to an item checked under 60 s ago", function() click(Q.prev) end, 0)
+  sendsOnly("QF.showSell", function() QF.showSell(CROWN) end, 1)
+  sendsOnly("a repaint, the ticker, a card, typing, Levels, the body, a fold", function()
+    bags(); runTickers(); click(P.cards[2]); typePrice("8", "00", "00"); click(B.minus); click(B.plus)
+    click(B.view.parts[2]); click(B.view.parts[1]); click(lineOf("g3")); click(lineOf("g3"))
+  end, 0)
+  sendsOnly("a minute on one item: never again by itself", function()
+    for _ = 1, 7 do advance(10); runTickers() end
+  end, 0)
+  ok(post.post, "the Crown's search had no answer: Post unlocked"); eq(post.post.buyout, 80000, "at the typed price")
+  local s0 = searches()
+  click(post)
+  advance(0.2) -- its CREATED moves the focus on: the next item's one search, sent from the event
+  eq(focusName(), LEGS); eq(searches() - s0, 1, "the advance brought the leggings into view")
+  eq(post.__text, "Checking...")
+  fire("AUCTION_HOUSE_CLOSED")
+  sendsOnly("a focus change with the AH closed", function() QF.showSell(PAUL) end, 0)
+  sendsOnly("the AH opening with Sell shown", function() fire("AUCTION_HOUSE_SHOW"); click(tab("Sell")) end, 1)
+  eq(focusName(), PAUL); eq(maxLevel(), 68, "for the item in view")
+  sendsOnly("the page hidden: nothing", function()
+    click(tab("Snipe")); bags(); runTickers(); fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+  end, 0)
+  sendsOnly("shown again on an item checked under 60 s ago", function() click(tab("Sell")) end, 0)
+  advance(59.9)
+  sendsOnly("shown again 59.9 s after its check", function() click(tab("Snipe")); click(tab("Sell")) end, 0)
+  advance(0.2)
+  sendsOnly("shown again 60.1 s after its check", function() click(tab("Snipe")); click(tab("Sell")) end, 1)
+  eq(#violations, v, table.concat(violations, "; "))
+end)
+
+T("208: none for a stack or a posted tile; Check this item now's search for goods that are not gear", function()
+  reset({ [7] = ORE })
+  autoOn()
+  sendsOnly("a stack", function() QF.showSell("Iron Ore") end, 0)
+  eq(post.__text, "Stack: use Blizzard's tab")
+  reset()
+  click(post)
+  advance(0.2)
+  autoOn()
+  sendsOnly("a posted tile", function() click(tileNamed(JADE)) end, 0)
+  eq(post.__text, "Posted 8 h")
+  reset({ [7] = JUNK })
+  autoOn()
+  sendsOnly("goods", function() QF.showSell("Junk Armor") end, 1)
+  local k = lastCall("C_AuctionHouse.SendSearchQuery").args[1]
+  eq(k.itemID, 5000); eq(k.itemSuffix, 0, "the generic key")
+  advance(1)
+  eq(post.__text, "Checking..."); eq(status(), "Checking this item... Post unlocks with the answer, within seconds.", "not nearby: the item search")
+  local before = plain(P.cards[1].price.__text)
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 14920, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  eq(post.__text, "Checking...", "another item's answer never ends this wait (21.2)")
+  eq(status(), "Checking this item... Post unlocks with the answer, within seconds.")
+  W.search = { { auctionID = 650, buyoutAmount = 900, quantity = 1, itemLink = JUNK.link } }
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 5000, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  W.search = {}
+  ok(plain(P.cards[1].price.__text) ~= before, "the answer moved the price")
+  eq(post.post, nil, "a moved price: Post waits 1 s (9.3)"); eq(post.__text, "Ready in 1 s")
+  advance(1)
+  ok(post.post, "then its answer unlocks Post"); eq(H.check.__text, "Checked just now")
+  -- gear whose required level is not known (GetItemInfo's RequiredLevel 0): the item search, never the browse (21.2)
+  reset({ [7] = bagItem(31340) })
+  autoOn()
+  local b0 = count("C_AuctionHouse.SendBrowseQuery")
+  sendsOnly("gear with no required level", function() QF.showSell("Plain Gauntlets") end, 1)
+  eq(count("C_AuctionHouse.SendBrowseQuery"), b0, "no browse"); eq(lastCall("C_AuctionHouse.SendSearchQuery").args[1].itemID, 31340)
+  eq(post.__text, "Checking..."); eq(status(), "Checking this item... Post unlocks with the answer, within seconds.")
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("208: Post waits for the answer (21.3), 5 s at most; failed or replaced unlock with the scan's words; a typed price is kept", function()
+  reset()
+  autoOn()
+  click(tileNamed(GAUNT))
+  eq(post.post, nil); eq(post.__text, "Checking..."); eq(status(), "Checking nearby... Post unlocks with the answer, within seconds.")
+  eq(post.tooltipText, "Post waits for the latest listings (the one search this item sent by itself), 5 s at most once it is sent.")
+  advance(1)
+  eq(post.post, nil, "past the 1 s hold, still waiting"); eq(post.__text, "Checking...")
+  typePrice("4", "50", "00") -- typed while it waits
+  W.browse = {}
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  ok(post.post, "the answer unlocks Post"); eq(post.post.buyout, 45000, "the typed price kept through the answer")
+  eq(P.boxes[1].__text, "4"); eq(P.boxes[2].__text, "50")
+  eq(plain(B.cap.__text), "Live, just now", "the answer shown as Check nearby now's")
+  eq(status(), "1 auction for 8 h. Once it is confirmed, the next item comes up.")
+  click(tileNamed(REV))
+  advance(4.9)
+  eq(post.__text, "Checking...", "no answer yet")
+  advance(0.1)
+  ok(post.post, "5 s: Post unlocks"); eq(status(), "No fresh answer: the prices are from your last scan."); eq(P.status.__tc[1], 0xe8 / 255, "amber")
+  eq(plain(B.cap.__text), "Last scan, 4 h ago")
+  sendsOnly("away and back under 60 s", function() click(tileNamed(GAUNT)); click(tileNamed(REV)) end, 0)
+  eq(status(), "No fresh answer: the prices are from your last scan.", "back under 60 s: still the scan's prices")
+  sendsOnly("Check nearby now", function() click(B.checkNow) end, 1)
+  click(tileNamed(GAUNT))
+  W.browse = {}
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED") -- its answer, with another item in view
+  sendsOnly("back again", function() click(tileNamed(REV)) end, 0)
+  eq(status(), "1 auction for 8 h. Once it is confirmed, the next item comes up.", "a search sent since: not the scan's words")
+  click(tileNamed(CROWN))
+  fire("AUCTION_HOUSE_BROWSE_FAILURE")
+  advance(1)
+  ok(post.post, "failed: unlocked"); eq(status(), "No fresh answer: the prices are from your last scan.")
+  click(tileNamed(LEGS))
+  W.browse = { { itemKey = { itemID = 5000, itemLevel = 1, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 100, totalQuantity = 1 } }
+  W.keyInfo[5000] = { quality = 0 }
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  W.keyInfo[5000], W.browse = nil, {}
+  advance(1)
+  ok(post.post, "replaced: unlocked"); eq(status(), "No fresh answer: the prices are from your last scan.")
+  eq(plain(B.cap.__text), "Replaced: press again")
+  click(tileNamed(PAUL))
+  eq(status(), "Checking nearby... Post unlocks with the answer, within seconds.", "the next item: its own wait, not the last one's words")
+end)
+
+T("208: the throttle not ready: one search on THROTTLED_SYSTEM_READY, only while that item is in view; never a queue", function()
+  reset()
+  autoOn()
+  W.ready = false
+  sendsOnly("busy at the arrival", function() click(tileNamed(GAUNT)) end, 0)
+  eq(post.__text, "Checking...", "Post waits for it")
+  sendsOnly("the event while the throttle is still busy", function() fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY") end, 0)
+  W.ready = true
+  sendsOnly("ready: the one search", function() fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY") end, 1)
+  eq(maxLevel(), 65, "for the item in view")
+  sendsOnly("ready again: no second", function() fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY") end, 0)
+  W.ready = false
+  click(tileNamed(REV)); click(tileNamed(CROWN)) -- two arrivals while busy: only the item in view waits
+  W.ready = true
+  sendsOnly("ready: only the item in view", function()
+    fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY"); fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+  end, 1)
+  eq(maxLevel(), 61, "the Crown's req 51 +-10, never the chestplate's")
+  W.ready = false
+  click(tileNamed(LEGS)); click(tileNamed(GAUNT)) -- the leggings wait, then an item checked under 60 s ago comes into view
+  W.ready = true
+  sendsOnly("ready: the leggings are no longer in view", function() fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY") end, 0)
+  W.ready = false
+  click(tileNamed(LEGS))
+  click(tab("Snipe")) -- hidden before the throttle is ready
+  W.ready = true
+  sendsOnly("ready with the page hidden", function() fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY") end, 0)
+  W.ready = false
+  click(tab("Sell")) -- shown again: an arrival of its own, still busy
+  fire("AUCTION_HOUSE_CLOSED")
+  W.ready = true
+  sendsOnly("ready with the AH closed", function() fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY") end, 0)
+  fire("AUCTION_HOUSE_SHOW")
+  click(tab("Sell"))
+  W.ready = false
+  click(tileNamed(PAUL))
+  advance(5)
+  eq(status(), "No fresh answer: the prices are from your last scan.", "5 s waiting: the scan's prices")
+  W.ready = true
+  sendsOnly("ready after its 5 s: none", function() fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY") end, 0)
+  ok(post.post, "Post unlocked")
+  reset() -- Your auctions shown while it waits: nothing on THROTTLED_SYSTEM_READY; back in the bags it is a new arrival
+  autoOn()
+  W.ready = false
+  click(tileNamed(GAUNT))
+  click(top.view.parts[2])
+  W.ready = true
+  sendsOnly("ready with Your auctions shown", function()
+    fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY"); fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+  end, 0)
+  sendsOnly("In your bags again: the item's one search", function() click(top.view.parts[1]) end, 1)
+  eq(maxLevel(), 65)
+  reset() -- Levels changed while it waits: still the one search, at the new range
+  autoOn()
+  W.ready = false
+  click(tileNamed(GAUNT))
+  click(B.minus)
+  W.ready = true
+  sendsOnly("ready twice after a Levels change", function()
+    fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY"); fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+  end, 1)
+  eq(maxLevel(), 64, "req 55 +-9")
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("208: the throttle busy 4 s at the arrival: the 5 s runs from THROTTLED_SYSTEM_READY's send, not from the arrival", function()
+  reset()
+  autoOn()
+  W.ready = false
+  sendsOnly("busy at the arrival", function() click(tileNamed(GAUNT)) end, 0)
+  advance(4)
+  W.ready = true
+  sendsOnly("ready: the one search", function() fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY") end, 1)
+  advance(1.5)
+  eq(post.post, nil, "1.5 s after the send: still waiting"); eq(post.__text, "Checking...")
+  eq(status(), "Checking nearby... Post unlocks with the answer, within seconds.")
+  advance(3.4)
+  eq(post.post, nil, "4.9 s after the send"); eq(post.__text, "Checking...")
+  advance(0.1)
+  ok(post.post, "5 s after the send: Post unlocks"); eq(status(), "No fresh answer: the prices are from your last scan.")
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("208: Check nearby now clicked while the arrival's search waits: THROTTLED_SYSTEM_READY sends no second; its answer ends the wait", function()
+  reset()
+  autoOn()
+  W.ready = false
+  click(tileNamed(GAUNT))
+  advance(1)
+  W.ready = true -- ready before its event comes
+  sendsOnly("the click", function() click(B.checkNow) end, 1)
+  sendsOnly("ready: the click's search was this one", function() fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY") end, 0)
+  eq(post.__text, "Checking...")
+  W.browse = {}
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  eq(post.__text, "Ready in 1 s", "the answer moved the price: 1 s (9.3)"); advance(1)
+  ok(post.post, "the answer unlocks Post"); eq(status(), "1 auction for 8 h. Once it is confirmed, the next item comes up.")
+  reset({ [7] = JUNK }) -- the same for Check this item now's search
+  autoOn()
+  W.ready = false
+  QF.showSell("Junk Armor")
+  advance(1)
+  W.ready = true
+  sendsOnly("the click", function() click(H.check) end, 1)
+  sendsOnly("ready: no second", function() fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY") end, 0)
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 5000, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  advance(5)
+  ok(post.post, "unlocked"); eq(status(), "1 auction for 8 h. Once it is confirmed, the next item comes up.", "its answer, not the scan's words")
+  -- the click's answer before THROTTLED_SYSTEM_READY comes: it ends the wait at once, and that event sends nothing
+  reset({ [7] = JUNK })
+  autoOn()
+  W.ready = false
+  QF.showSell("Junk Armor")
+  advance(1)
+  W.ready = true
+  sendsOnly("the click", function() click(H.check) end, 1)
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 5000, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  ok(post.post, "the answer unlocks Post"); eq(status(), "1 auction for 8 h. Once it is confirmed, the next item comes up.")
+  sendsOnly("ready afterwards: nothing", function() fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY") end, 0)
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+-- 209 (spec 21.4-21.5): Post all copies of the item in view ------------------------------------------------------------
+local function copyOf(i) return bagItem(SIX[i].id, SIX[i].sfx) end
+local function jadeLots(n) -- n more Jade Legplates of the Champion bought, so each copy has a lot of its own
+  for _ = 1, n do QF.logEvent({ e = "buy", name = JADE, link = SIX[1].link, key = QF.keyFromLink(SIX[1].link), amt = 30000 }) end
+end
+
+T("209: Post all 3: the toggle, the totals, one PostItem of 3 at the unit price; a CREATED per auction books each copy, then the advance", function()
+  local c2, c3 = copyOf(1), copyOf(1)
+  reset({ [2] = c2, [3] = c3, [7] = bagItem(14920, "of the Knight") })
+  jadeLots(2)
+  eq(focusName(), JADE)
+  eq(post.__text, "Post all 3"); eq(P.all.__shown, true); eq(P.all.i, 2, "all by default"); eq(post.__w, 183, "Post beside the toggle")
+  eq(post.tooltipText, "Posts all 3 copies for 8 h at 6g 67s each, 20g 01s in all. AH action: 1 post of 3 auctions.")
+  eq(plain(P.dep.__text), "Deposit " .. tb(1948 * 3) .. " for all 3")
+  eq(plain(P.make.__text), plain(QF.ui.signed(37417 + 2 * (math.floor(66700 * 0.95) - 30000))), "You make: each copy over its own cost")
+  ok(plain(P.why.__text):find(" 3 copies: 20g 01s in all.", 1, true), "the reason's total: " .. plain(P.why.__text))
+  eq(status(), "3 auctions for 8 h, 20g 01s in all. Then the next item comes up.")
+  W.money = 1948 * 2 -- two deposits' worth: not enough for all 3
+  bags()
+  eq(post.__text, "Not enough gold"); eq(post.tooltipText, "Not enough gold for the " .. tb(1948 * 3) .. " deposit")
+  W.money = 10 ^ 9
+  bags()
+  local n0, logged = count("C_AuctionHouse.PostItem"), #QF.db.log
+  W.manual = true
+  click(post); click(post) -- a double-click
+  eq(count("C_AuctionHouse.PostItem") - n0, 1, "one PostItem")
+  local c = lastCall("C_AuctionHouse.PostItem")
+  eq(c.args[1].slotIndex, 1); eq(c.args[3], 3, "quantity 3"); eq(c.args[5], 66700, "the unit buyout")
+  eq(tileTexts(), "Posting|Posting|Posting|7g 57s|29g 46s|6-7 >", "every copy posting")
+  eq(post.__text, "Posting...")
+  local sp = W.posts[#W.posts]
+  serve(sp) -- the three copies leave, three CREATEDs, then the bag update
+  local p = postsLogged(logged)
+  eq(#p, 3, "3 posts")
+  for k = 1, 3 do
+    eq(p[k].name, JADE); eq(p[k].amt, 66700, "the unit price"); eq(p[k].dep, 1948, "one copy's deposit"); eq(p[k].qty, 1)
+    eq(p[k].id, sp.ids[k], "its own auction")
+  end
+  for _, g in ipairs({ SIX[1].guid, c2.guid, c3.guid }) do ok(S.posted[g], "each copy booked by its GUID") end
+  local l1, l2, l3 = S.posted[SIX[1].guid].lot, S.posted[c2.guid].lot, S.posted[c3.guid].lot
+  ok(l1 and l2 and l3 and l1 ~= l2 and l2 ~= l3 and l1 ~= l3, "each copy's record has its own lot")
+  eq(tileTexts(), "8 h|8 h|8 h|7g 57s|29g 46s|6-7 >", "each tile in its own place")
+  eq(focusName(), CROWN, "after the last copy, the next item"); eq(status(), "Posted 3 × " .. JADE .. " at 6g 67s each.")
+  local lots = 0
+  for _, lot in ipairs(QF.ledger().byName[JADE].open) do if lot.posted then lots = lots + 1 end end
+  eq(lots, 3, "three lots posted, one per copy"); eq(S.pend, nil)
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("209: each copy by its GUID, never by the count of CREATEDs; held until the last; the 1 / all toggle; Confirm passes N", function()
+  local c2, c3 = copyOf(1), copyOf(1)
+  reset({ [2] = c2, [3] = c3 })
+  W.manual = true
+  W.postCount = 2 -- Blizzard counts 2 of our 3 copies: something differs, so one at a time (21.4)
+  bags()
+  eq(post.__text, "Post · 6g 67s"); eq(P.all.__shown, false)
+  W.postCount = nil
+  bags()
+  eq(post.__text, "Post all 3")
+  click(post)
+  eq(lastCall("C_AuctionHouse.PostItem").args[3], 3, "quantity 3")
+  local logged = #QF.db.log
+  W.bags[0][3] = nil -- the third copy leaves first
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 81001)
+  eq(#postsLogged(logged), 1); ok(S.posted[c3.guid], "the copy that left is booked"); eq(S.posted[SIX[1].guid], nil, "not the first in order")
+  eq(post.__text, "Posting...", "held until the last copy"); eq(focusName(), JADE)
+  W.bags[0][1], W.bags[0][2] = nil, nil
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 81002); fire("AUCTION_HOUSE_AUCTION_CREATED", 81005)
+  bags()
+  eq(#postsLogged(logged), 3); ok(S.posted[SIX[1].guid] and S.posted[c2.guid], "each copy by its GUID")
+  eq(focusName(), CROWN, "after the last copy, the next item"); eq(S.pend, nil)
+  -- both CREATEDs before the bag update: nothing booked until the copies are seen gone, then each by its GUID with
+  -- its own auction, and the advance never lands on a copy just booked
+  reset({ [2] = copyOf(1) })
+  W.manual = true
+  logged = #QF.db.log
+  click(post)
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 81003); fire("AUCTION_HOUSE_AUCTION_CREATED", 81004)
+  eq(#postsLogged(logged), 0, "no copy gone yet: nothing logged"); eq(focusName(), JADE); eq(post.__text, "Posting...")
+  eq(tileTexts():match("^[^|]+|[^|]+"), "Posting|Posting")
+  W.bags[0][1], W.bags[0][2] = nil, nil
+  bags()
+  local p = postsLogged(logged)
+  eq(#p, 2); eq(p[1].id, 81003); eq(p[2].id, 81004); eq(p[2].name, JADE)
+  eq(focusName(), REV, "past both copies"); eq(tileTexts(), "8 h|8 h|6g 36s|7g 57s|29g 46s|9g 98s")
+  -- the toggle's 1
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  click(P.all.parts[1])
+  eq(P.all.i, 1); eq(post.__text, "Post · 6g 67s"); eq(status(), "1 auction for 8 h. Once it is confirmed, the next item comes up.")
+  eq(plain(P.dep.__text), "Deposit " .. tb(1948) .. ", back if sold")
+  click(post)
+  eq(lastCall("C_AuctionHouse.PostItem").args[3], 1, "1: quantity 1")
+  advance(0.2)
+  advance(1)
+  eq(focusName(), JADE, "the next copy comes up"); eq(post.__text, "Post all 2", "all again for it: per item")
+  -- Confirm
+  reset({ [2] = copyOf(1) })
+  W.manual = true
+  click(post); fire("AUCTION_HOUSE_POST_WARNING")
+  click(page.confirm)
+  eq(lastCall("C_AuctionHouse.ConfirmPostItem").args[3], 2, "Confirm post passes the same quantity")
+  serve(W.posts[#W.posts])
+  eq(focusName(), REV, "both booked, the advance")
+end)
+
+T("209: one CREATED for the whole post: one copy at once, the rest by GUID 60 s after the click, then the advance; a later CREATED is not ours", function()
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  W.oneCreated = true
+  local logged = #QF.db.log
+  click(post)
+  advance(0.2)
+  eq(#postsLogged(logged), 1, "one at its CREATED"); eq(post.__text, "Posting..."); eq(focusName(), JADE)
+  eq(tileTexts(), "8 h|Posting|Posting|7g 57s|29g 46s|9g 98s")
+  advance(59)
+  eq(#postsLogged(logged), 1, "still waiting for more CREATEDs at 59.2 s"); eq(post.__text, "Posting..."); eq(post.post, nil)
+  eq(tileTexts(), "8 h|Posting|Posting|7g 57s|29g 46s|9g 98s", "never an item again while it waits")
+  advance(0.8)
+  local p = postsLogged(logged)
+  eq(#p, 3, "the other two booked by GUID 60 s after the click"); eq(p[2].id, nil); eq(p[3].name, JADE); eq(p[3].dep, 1948)
+  eq(tileTexts(), "8 h|8 h|8 h|7g 57s|29g 46s|9g 98s"); eq(focusName(), CROWN, "then the advance")
+  eq(status(), "Posted 3 × " .. JADE .. " at 6g 67s each.")
+  eq(S.trace.created, 1, "/qf stats: 1 CREATED"); eq(S.trace.qty, 3)
+  local said = #W.printed
+  slash("stats")
+  local line
+  for i = said + 1, #W.printed do if W.printed[i]:find("last Sell post", 1, true) then line = W.printed[i] end end
+  ok(line and line:find(" · 1 CREATED for 3 auctions", 1, true), tostring(line))
+  local n = #QF.db.log
+  advance(10)
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 82001) -- a stack posted in Blizzard's own Sell tab
+  eq(#QF.db.log, n + 1, "not ours: logged unfilled, never taken for a copy of the post"); eq(QF.db.log[#QF.db.log].name, nil)
+  eq(S.trace.created, 2, "/qf stats counts every CREATED since the click, ours or not")
+  -- one CREATED, and a copy still in the bags at the settle: only the two that left are booked
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  W.manual = true
+  logged = #QF.db.log
+  click(post)
+  W.bags[0][1], W.bags[0][2] = nil, nil
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 83001); fire("BAG_UPDATE_DELAYED")
+  advance(60)
+  eq(#postsLogged(logged), 2, "the copy still in the bags is not booked"); eq(S.posted[W.bags[0][3].guid], nil)
+  -- one CREATED per auction, 6 s apart (slow): Post held through them, each copy booked by its own, nothing twice
+  for _, together in ipairs({ false, true }) do
+    reset({ [2] = copyOf(1), [3] = copyOf(1) })
+    W.manual = true
+    logged = #QF.db.log
+    click(post)
+    if together then W.bags[0][1], W.bags[0][2], W.bags[0][3] = nil, nil, nil else W.bags[0][1] = nil end
+    fire("AUCTION_HOUSE_AUCTION_CREATED", 83101); bags()
+    advance(6)
+    eq(S.pend ~= nil, true, "still pending at 6 s"); eq(post.__text, "Posting..."); eq(post.post, nil)
+    eq(tileTexts():match("^[^|]+|[^|]+|[^|]+"), "8 h|Posting|Posting", "the copies still posting, never Post all 2")
+    if not together then W.bags[0][2] = nil end
+    fire("AUCTION_HOUSE_AUCTION_CREATED", 83102); bags()
+    advance(6)
+    if not together then W.bags[0][3] = nil end
+    fire("AUCTION_HOUSE_AUCTION_CREATED", 83103); bags()
+    advance(60)
+    local q = postsLogged(logged)
+    eq(#q, 3, "3 auctions, 3 posts (together: " .. tostring(together) .. ")")
+    for k = 1, 3 do eq(q[k].name, JADE, "ours, none unfilled"); eq(q[k].id, 83100 + k, "its own auction") end
+    eq(focusName(), CROWN); eq(S.pend, nil)
+  end
+  -- an error releases every copy not booked, each its own post of 1
+  reset({ [2] = copyOf(1) })
+  W.manual = true
+  click(post)
+  fire("UI_ERROR_MESSAGE", 1, "Item not found")
+  eq(#S.late, 2, "two late posts of 1"); eq(S.late[1].qty, 1); eq(S.late[2].guid, W.bags[0][2].guid)
+end)
+
+T("209: a Post all's CREATEDs after its release: each copy booked once, no late post left, the next post is its own", function()
+  -- one CREATED for the whole post, 61 s after the click: held 60 s, then released; one copy at the late CREATED, the
+  -- others when its late posts end, 60 s after the release
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  W.oneCreated, W.cdelay = true, 61
+  local logged = #QF.db.log
+  click(post)
+  advance(5)
+  eq(#S.late, 0, "a post of several: still held at 5 s"); eq(post.__text, "Posting...")
+  advance(55)
+  eq(#S.late, 3, "released at 60 s: three late posts of 1"); eq(status(), "No answer from the server: check Your auctions.")
+  advance(1)
+  eq(#postsLogged(logged), 1, "the late CREATED books one copy"); eq(#S.late, 2, "the other two wait for more CREATEDs")
+  advance(58)
+  eq(#postsLogged(logged), 1, "still waiting 1 s before the late posts end")
+  advance(1)
+  local p = postsLogged(logged)
+  eq(#p, 3, "the other two booked by GUID when the late posts end")
+  for k = 1, 3 do eq(p[k].name, JADE); eq(p[k].dep, 1948) end
+  eq(#S.late, 0, "no late post left to take a later CREATED"); eq(focusName(), CROWN)
+  eq(status(), "Posted 3 × " .. JADE .. " at 6g 67s each."); eq(tileTexts(), "8 h|8 h|8 h|7g 57s|29g 46s|9g 98s")
+  W.oneCreated, W.cdelay = nil, nil
+  advance(1)
+  click(post)
+  advance(0.2)
+  p = postsLogged(logged)
+  eq(#p, 4); eq(p[4].name, CROWN, "the next post's CREATED books that post"); eq(S.pend, nil)
+  -- one CREATED per auction, all after the release: each books its own copy, with its own auction
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  W.cdelay = 61
+  logged = #QF.db.log
+  click(post)
+  advance(60)
+  eq(#S.late, 3)
+  advance(1)
+  local sp = W.posts[#W.posts]
+  advance(5)
+  p = postsLogged(logged)
+  eq(#p, 3)
+  for k = 1, 3 do eq(p[k].name, JADE); eq(p[k].id, sp.ids[k], "its own auction") end
+  eq(#S.late, 0); eq(focusName(), CROWN)
+  -- the next Post clicked before its late posts end: the other copies are booked at that click, so its CREATED is its own
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  W.oneCreated, W.cdelay = true, 61
+  logged = #QF.db.log
+  click(post)
+  advance(60); advance(1)
+  eq(#postsLogged(logged), 1); eq(#S.late, 2)
+  W.oneCreated, W.cdelay = nil, nil
+  focus(CROWN)
+  click(post)
+  eq(#postsLogged(logged), 3, "the click books the other two"); eq(#S.late, 0)
+  advance(0.2)
+  p = postsLogged(logged)
+  eq(#p, 4); eq(p[4].name, CROWN, "the Crown's CREATED books the Crown"); eq(S.pend, nil)
+  advance(60)
+  eq(#postsLogged(logged), 4, "nothing booked twice")
+  -- a copy still in the bags when they settle is not booked, and its late post goes too
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  W.manual = true
+  logged = #QF.db.log
+  local c3 = W.bags[0][3]
+  click(post)
+  advance(60)
+  W.bags[0][1], W.bags[0][2] = nil, nil
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 87001)
+  advance(60)
+  eq(#postsLogged(logged), 2, "the two that left"); eq(S.posted[c3.guid], nil); eq(#S.late, 0)
+  -- two released posts of several: a late copy of the second booked settles the first at once
+  reset({ [2] = copyOf(1), [3] = copyOf(1), [7] = copyOf(4) })
+  W.manual = true
+  logged = #QF.db.log
+  click(post)
+  fire("UI_ERROR_MESSAGE", 1, "Something went wrong")
+  focus(CROWN)
+  eq(post.__text, "Post all 2")
+  click(post)
+  fire("UI_ERROR_MESSAGE", 1, "Something went wrong")
+  eq(#S.late, 5)
+  W.bags[0][1], W.bags[0][2] = nil, nil -- two of the three Jade copies were taken, one CREATED each
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 87101); fire("AUCTION_HOUSE_AUCTION_CREATED", 87102)
+  W.bags[0][4], W.bags[0][7] = nil, nil
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 87103)
+  eq(#S.late, 1, "only the second post's other copy waits")
+  advance(60)
+  p = postsLogged(logged)
+  eq(#p, 4); eq(p[1].name, JADE); eq(p[2].name, JADE); eq(p[3].name, CROWN); eq(p[4].name, CROWN); eq(#S.late, 0)
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("209: once a copy is booked, an error or the AH closing never releases the post: the settle or the CREATEDs book the rest", function()
+  local function gone() W.bags[0][1], W.bags[0][2], W.bags[0][3] = nil, nil, nil end
+  -- one CREATED for the post, then any error: the copies that left are booked 60 s after the click, never late posts
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  W.manual = true
+  local logged = #QF.db.log
+  click(post)
+  gone()
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 85001)
+  fire("UI_ERROR_MESSAGE", 1, "You can't do that yet")
+  eq(#S.late, 0, "not released"); eq(post.__text, "Posting..."); eq(status(), "Waiting for the server to confirm. Nothing else posts meanwhile.")
+  advance(60)
+  eq(#postsLogged(logged), 3, "all three booked"); eq(focusName(), CROWN); eq(#S.late, 0); eq(S.pend, nil)
+  -- one CREATED per auction with an error between: each later CREATED books its copy, with its own auction
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  W.manual = true
+  logged = #QF.db.log
+  click(post)
+  gone()
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 85101)
+  fire("UI_ERROR_MESSAGE", 1, "You can't do that yet")
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 85102); fire("AUCTION_HOUSE_AUCTION_CREATED", 85103)
+  local p = postsLogged(logged)
+  eq(#p, 3)
+  for k = 1, 3 do eq(p[k].id, 85100 + k); eq(p[k].name, JADE, "ours, not unfilled") end
+  eq(focusName(), CROWN); eq(#S.late, 0)
+  -- the AH closing after the first CREATED: the settle still books the copies that left
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  W.manual = true
+  logged = #QF.db.log
+  click(post)
+  gone()
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 85201)
+  fire("AUCTION_HOUSE_CLOSED")
+  advance(60)
+  eq(#postsLogged(logged), 3, "booked with the AH closed"); eq(#S.late, 0); eq(S.pend, nil)
+  fire("AUCTION_HOUSE_SHOW")
+end)
+
+T("208 with 209: nothing comes into view while a post is out (a posting copy, another item); the item in view when it resolves does", function()
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  autoOn()
+  W.manual = true
+  click(post)
+  eq(lastCall("C_AuctionHouse.PostItem").args[3], 3)
+  local g2 = W.bags[0][2].guid
+  sendsOnly("a tile of a copy that is posting", function() click(Q.tiles[2]) end, 0)
+  eq(S.focus, g2, "that copy in view"); eq(post.__text, "Posting...")
+  sendsOnly("back to the first copy", function() click(Q.tiles[1]) end, 0)
+  sendsOnly("the last CREATED: the next item's one search", function()
+    W.bags[0][1], W.bags[0][2], W.bags[0][3] = nil, nil, nil
+    fire("AUCTION_HOUSE_AUCTION_CREATED", 86001); fire("AUCTION_HOUSE_AUCTION_CREATED", 86002)
+    fire("AUCTION_HOUSE_AUCTION_CREATED", 86003)
+  end, 1)
+  eq(focusName(), CROWN); eq(maxLevel(), 61, "for the item now in view")
+  -- another item brought into view while the post is out: nothing comes into view until the post resolves
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  autoOn()
+  W.manual = true
+  click(post)
+  sendsOnly("another item while the post is out", function() click(tileNamed(CROWN)) end, 0)
+  eq(post.__text, "Waiting for the last post")
+  sendsOnly("the post resolves: the item in view is the arrival, one search", function()
+    W.bags[0][1], W.bags[0][2], W.bags[0][3] = nil, nil, nil
+    fire("AUCTION_HOUSE_AUCTION_CREATED", 86101); fire("AUCTION_HOUSE_AUCTION_CREATED", 86102)
+    fire("AUCTION_HOUSE_AUCTION_CREATED", 86103)
+  end, 1)
+  eq(focusName(), CROWN, "the focus stays where it was put"); eq(maxLevel(), 61); eq(post.__text, "Checking...")
+  -- a released post whose item has left stays a "Posting" placeholder: bringing it into view sends nothing
+  reset()
+  autoOn()
+  W.manual = true
+  local g = S.focus
+  click(post)
+  W.bags[0][1] = nil -- the call took it
+  fire("UI_ERROR_MESSAGE", 1, "Something went wrong")
+  bags()
+  eq(tileTexts():match("^[^|]+"), "Posting")
+  sendsOnly("another tile", function() click(Q.tiles[2]) end, 1)
+  sendsOnly("the placeholder's tile", function() click(Q.tiles[1]) end, 0)
+  eq(S.focus, g, "the placeholder in view")
+  -- a post of 1 out: nothing comes into view either; the item in view when its CREATED comes does
+  reset()
+  autoOn()
+  W.manual = true
+  click(post)
+  eq(lastCall("C_AuctionHouse.PostItem").args[3], 1)
+  sendsOnly("another item while a post of 1 is out", function() click(tileNamed(CROWN)) end, 0)
+  eq(post.__text, "Waiting for the last post")
+  sendsOnly("its CREATED: the item in view comes into view", function()
+    W.bags[0][1] = nil
+    fire("AUCTION_HOUSE_AUCTION_CREATED", 86201)
+  end, 1)
+  eq(focusName(), CROWN); eq(maxLevel(), 61); eq(post.__text, "Checking...")
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("208: the last-scan words go when a later answer for that item comes (Check this item now on goods)", function()
+  reset({ [7] = JUNK })
+  autoOn()
+  QF.showSell("Junk Armor")
+  advance(5)
+  eq(status(), "No fresh answer: the prices are from your last scan.")
+  advance(56) -- past its 60 s, so the button's search is the only one
+  click(H.check)
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 5000, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  eq(status(), "1 auction for 8 h. Once it is confirmed, the next item comes up.", "the answer, not the scan's words")
+  eq(next(S.auto), nil)
+  -- its answer with another item in view: the click's search was sent, so coming back shows no scan's words
+  advance(61)
+  QF.showSell(GAUNT); QF.showSell("Junk Armor"); advance(5)
+  eq(status(), "No fresh answer: the prices are from your last scan.")
+  QF.showSell(GAUNT); QF.showSell("Junk Armor")
+  eq(status(), "No fresh answer: the prices are from your last scan.", "back under 60 s")
+  sendsOnly("Check this item now", function() click(H.check) end, 1)
+  QF.showSell(GAUNT)
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 5000, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  sendsOnly("back", function() QF.showSell("Junk Armor") end, 0)
+  eq(status(), "1 auction for 8 h. Once it is confirmed, the next item comes up.")
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("209: a Post all retried after an error: the retry books each copy once; no late post is left", function()
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  W.manual = true
+  local logged = #QF.db.log
+  click(post)
+  fire("UI_ERROR_MESSAGE", 1, "Something went wrong")
+  eq(#S.late, 3, "three late posts of 1")
+  advance(1)
+  typePrice("7", "00", "00")
+  advance(1)
+  eq(post.__text, "Post all 3")
+  click(post)
+  eq(lastCall("C_AuctionHouse.PostItem").args[3], 3)
+  W.bags[0][1], W.bags[0][2], W.bags[0][3] = nil, nil, nil
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 84001)
+  eq(#S.late, 0, "its first CREATED drops the failed post of every copy")
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 84002); fire("AUCTION_HOUSE_AUCTION_CREATED", 84003); fire("BAG_UPDATE_DELAYED")
+  advance(6)
+  local p = postsLogged(logged)
+  eq(#p, 3, "three copies, three posts"); eq(#S.late, 0)
+  for k = 1, 3 do eq(p[k].amt, 70000, "at the retry's price") end
+end)
+
+T("209: at most one unresolved post: a late copy of a released Post all never resolves a later post of its first copy", function()
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  W.manual = true
+  local logged = #QF.db.log
+  click(post)
+  fire("UI_ERROR_MESSAGE", 1, "Something went wrong")
+  eq(#S.late, 3, "released: three late posts of 1")
+  W.bags[0][3] = nil -- the third copy leaves the bags another way
+  bags()
+  advance(55)
+  click(P.all.parts[1])
+  advance(1)
+  eq(post.__text, "Post · 6g 67s")
+  local n0 = count("C_AuctionHouse.PostItem")
+  click(post) -- 56 s after the release
+  local q = S.pend
+  ok(q and q.guid == SIX[1].guid and q.qty == 1, "the first copy's post of 1 pending")
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 99001) -- the third copy's CREATED: a late copy of the released post
+  eq(S.pend, q, "the first copy's post is still the unresolved one"); eq(S.focus, SIX[1].guid, "its copy in view, not booked: no advance")
+  advance(1)
+  eq(post.post, nil); eq(post.__text, "Posting...")
+  click(post)
+  eq(count("C_AuctionHouse.PostItem") - n0, 1, "no second PostItem while it is out")
+  W.bags[0][1] = nil -- the pending post took the first copy; its CREATED comes after the released post's late posts end
+  bags()
+  advance(3)
+  eq(#postsLogged(logged), 1, "the late settle leaves the pending post's copy to its CREATED"); eq(S.pend, q)
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 99002) -- the first copy's own
+  eq(S.pend, nil)
+  local p = postsLogged(logged)
+  eq(#p, 2); eq(p[1].id, 99001); eq(p[2].id, 99002)
+  advance(60)
+  eq(#postsLogged(logged), 2, "the second copy, still in the bags, never booked"); eq(#S.late, 0)
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("9.6 with 208: once the item's own search had no answer, its post's outcome still shows (failed, no answer, it moved)", function()
+  local function stale() -- the Gauntlets in view, their search with no answer
+    reset()
+    autoOn()
+    click(tileNamed(GAUNT))
+    advance(5)
+    eq(status(), "No fresh answer: the prices are from your last scan.")
+    advance(1)
+    W.manual = true
+  end
+  stale()
+  W.errDuring = "AUCTION_HOUSE_POST_ERROR" -- refused during the call itself (PostClick's words)
+  click(post)
+  W.errDuring = nil
+  eq(S.pend, nil); eq(status(), "The post failed: see Blizzard's message.")
+  stale()
+  click(post)
+  fire("UI_ERROR_MESSAGE", 1, "Item not found") -- after the call (the release's words)
+  eq(status(), "The post failed: see Blizzard's message.")
+  click(tileNamed(REV)) -- another item, its own search, no answer: its scan's words, not the Gauntlets' failure
+  advance(5)
+  eq(status(), "No fresh answer: the prices are from your last scan.")
+  stale()
+  click(post)
+  advance(5)
+  eq(status(), "No answer from the server: check Your auctions."); ok(post.post, "Post again")
+  stale()
+  local it = W.bags[0][2]
+  W.bags[0][2], W.bags[0][9] = nil, it -- moved, no bag update yet
+  click(post)
+  eq(status(), "It moved in your bags: click Post again.")
+  stale()
+  click(post)
+  fire("AUCTION_HOUSE_POST_WARNING")
+  advance(60)
+  eq(status(), "Not confirmed: post it again to list it.")
+  stale() -- posted: the next item's own search with no answer shows its scan's words, not the Posted line
+  W.manual = nil
+  click(post)
+  advance(0.2)
+  ok(focusName() ~= GAUNT, "the next item")
+  advance(5)
+  eq(status(), "No fresh answer: the prices are from your last scan.")
+end)
+
+T("208: an answer of another kind, or another item's, never ends a wait (21.2)", function()
+  reset()
+  autoOn()
+  click(tileNamed(GAUNT))
+  advance(1)
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = SIX[2].id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  eq(post.post, nil, "an item search answer for this item: still waiting for its browse"); eq(post.__text, "Checking...")
+  eq(status(), "Checking nearby... Post unlocks with the answer, within seconds.")
+  W.browse = {}
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  advance(1)
+  ok(post.post, "its own answer ends it")
+  reset() -- the Gauntlets' browse answered with the chestplate in view, its search waiting for the throttle
+  autoOn()
+  click(tileNamed(GAUNT))
+  W.ready = false
+  click(tileNamed(REV))
+  W.browse = {}
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  advance(1)
+  eq(post.post, nil, "another item's answer: the chestplate still waits"); eq(post.__text, "Checking...")
+  W.ready = true
+  sendsOnly("ready: the chestplate's one search", function() fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY") end, 1)
+  eq(maxLevel(), 59)
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("219: an item back in view while its own search is still out gets its wait back (Your auctions, the Snipe tab, another tile)", function()
+  local function back(label, away) -- the Gauntlets' browse out, past the focus hold; away and back; then its answer
+    reset()
+    autoOn()
+    click(tileNamed(GAUNT))
+    advance(1.25)
+    eq(post.__text, "Checking...")
+    sendsOnly(label, away, 0)
+    eq(post.post, nil, label .. ": Post not armed while its search is out"); eq(post.__text, "Checking...")
+    eq(status(), "Checking nearby... Post unlocks with the answer, within seconds.")
+    W.ready = true
+    W.browse = {}
+    fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    eq(plain(B.cap.__text), "Live, just now", label .. ": its answer taken")
+    eq(post.post, nil, label .. ": the answer moved the price, so 1 s (9.3)"); eq(post.__text, "Ready in 1 s")
+    advance(1)
+    ok(post.post, label .. ": then Post"); eq(post.post.buyout, 59700)
+    eq(status(), "1 auction for 8 h. Once it is confirmed, the next item comes up.")
+  end
+  back("Your auctions and back", function() click(top.view.parts[2]); click(top.view.parts[1]) end)
+  back("the Snipe tab and back", function() click(tab("Snipe")); click(tab("Sell")) end)
+  back("another tile (its search waiting for the throttle) and back", function()
+    W.ready = false
+    click(tileNamed(REV)); advance(0.25); click(tileNamed(GAUNT))
+  end)
+  sendsOnly("THROTTLED_SYSTEM_READY: the chestplate's wait went with it", function() fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY") end, 0)
+  -- the 5 s still runs from the send: back 3 s after it, still waiting at 4.75 s, the last-scan words at 5 s
+  reset()
+  autoOn()
+  click(tileNamed(GAUNT))
+  advance(2)
+  click(top.view.parts[2]); advance(1); click(top.view.parts[1])
+  advance(1.75)
+  eq(post.post, nil, "4.75 s after the send"); eq(post.__text, "Checking...")
+  advance(0.25)
+  ok(post.post, "5 s after the send: Post unlocks"); eq(status(), "No fresh answer: the prices are from your last scan.")
+  -- Levels changed while away: another check (its own key), so one new search and its own 5 s; the first one's end
+  -- changes nothing
+  reset()
+  autoOn()
+  click(tileNamed(GAUNT))
+  click(tileNamed(REV)); click(B.minus)
+  advance(1)
+  sendsOnly("back at +-9", function() click(tileNamed(GAUNT)) end, 1)
+  eq(maxLevel(), 64)
+  advance(4.5)
+  eq(post.post, nil, "5.5 s after the first send, 4.5 s after its own"); eq(post.__text, "Checking...")
+  advance(0.5)
+  ok(post.post, "5 s after its own send"); eq(status(), "No fresh answer: the prices are from your last scan.")
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("219: an item back in view under 60 s after its own search had no answer: the last-scan words again, nothing sent", function()
+  reset()
+  autoOn()
+  click(tileNamed(GAUNT))
+  advance(2)
+  click(tab("Snipe"))
+  advance(10) -- its 5 s ends while the page is hidden
+  sendsOnly("the Sell tab again", function() click(tab("Sell")) end, 0)
+  eq(status(), "No fresh answer: the prices are from your last scan.")
+  advance(1)
+  ok(post.post, "Post unlocked")
+  reset() -- its 5 s ends while another item is in view
+  autoOn()
+  click(tileNamed(GAUNT))
+  advance(0.5)
+  click(tileNamed(REV))
+  advance(5)
+  sendsOnly("back to it", function() click(tileNamed(GAUNT)) end, 0)
+  eq(status(), "No fresh answer: the prices are from your last scan.")
+  local n = 0
+  for _ in pairs(S.auto) do n = n + 1 end
+  eq(n, 1, "only the item in view's state is kept")
+  sendsOnly("Your auctions and back", function() click(top.view.parts[2]); click(top.view.parts[1]) end, 0)
+  eq(status(), "No fresh answer: the prices are from your last scan.")
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("219: the last item posted after its own search had no answer shows its Posted line, never the last-scan words (21.3)", function()
+  reset()
+  for k = 2, 6 do W.bags[0][k] = nil end
+  bags()
+  autoOn()
+  click(tab("Snipe")); click(tab("Sell")) -- Jade comes into view: its one search, no answer
+  advance(5); advance(1)
+  eq(status(), "No fresh answer: the prices are from your last scan.")
+  click(post)
+  advance(0.2); advance(1)
+  eq(focusName(), JADE, "nothing left to advance to"); eq(post.__text, "Posted 8 h")
+  eq(status(), "Posted " .. JADE .. " for 8 h at 6g 67s.")
+  reset({ [2] = copyOf(1) }) -- the same with a Post all of the last two copies
+  for k = 3, 6 do W.bags[0][k] = nil end
+  bags()
+  autoOn()
+  click(tab("Snipe")); click(tab("Sell"))
+  advance(5); advance(1)
+  eq(post.__text, "Post all 2")
+  click(post)
+  advance(0.2); advance(1)
+  eq(post.__text, "Posted 8 h"); eq(status(), "Posted 2 × " .. JADE .. " at 6g 67s each.")
+end)
+
+T("219: a Post all books a copy only once it has left the bags: a CREATED that comes first waits; a copy still there is never posted", function()
+  -- one CREATED per auction, both before the bag update; the server took copies 1 and 3, then an error
+  local c2, c3 = copyOf(1), copyOf(1)
+  reset({ [2] = c2, [3] = c3 })
+  W.manual = true
+  local logged = #QF.db.log
+  click(post)
+  eq(lastCall("C_AuctionHouse.PostItem").args[3], 3)
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 91001); fire("AUCTION_HOUSE_AUCTION_CREATED", 91002)
+  eq(#postsLogged(logged), 0, "no copy gone yet: nothing booked"); eq(tileTexts():match("^[^|]+|[^|]+|[^|]+"), "Posting|Posting|Posting")
+  W.bags[0][1], W.bags[0][3] = nil, nil
+  fire("UI_ERROR_MESSAGE", 1, "Internal auction error")
+  eq(#S.late, 0, "a CREATED came: never released"); eq(post.__text, "Posting...")
+  bags()
+  local p = postsLogged(logged)
+  eq(#p, 2, "the two that left, each with its auction"); eq(p[1].id, 91001); eq(p[2].id, 91002); eq(p[2].name, JADE)
+  ok(S.posted[SIX[1].guid] and S.posted[c3.guid], "copies 1 and 3, by GUID"); eq(S.posted[c2.guid], nil)
+  eq(post.__text, "Posting...", "held to its 60 s")
+  advance(61)
+  eq(#postsLogged(logged), 2, "2 auctions, 2 posts"); eq(S.pend, nil); eq(S.posted[c2.guid], nil, "copy 2 never booked")
+  eq(tileTexts(), "8 h|6g 67s|8 h|7g 57s|29g 46s|9g 98s", "copy 2 an item again")
+  eq(S.focus, c2.guid, "the advance: the next item not posted")
+  advance(1)
+  eq(post.__text, "Post · 6g 67s", "postable again"); ok(post.post); eq(status(), "Posted 2 × " .. JADE .. " at 6g 67s each.")
+  -- one CREATED for the post, before the bag update; the server took copies 2 and 3
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  W.manual = true
+  logged = #QF.db.log
+  click(post)
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 92001)
+  W.bags[0][2], W.bags[0][3] = nil, nil
+  bags()
+  p = postsLogged(logged)
+  eq(#p, 1); eq(p[1].id, 92001, "the first copy seen gone takes it")
+  advance(61)
+  p = postsLogged(logged)
+  eq(#p, 2, "2 auctions, 2 posts"); eq(p[2].id, nil, "the other copy that left, at the 60 s"); eq(S.posted[SIX[1].guid], nil, "copy 1 never booked")
+  eq(tileTexts(), "6g 67s|8 h|8 h|7g 57s|29g 46s|9g 98s"); eq(S.focus, SIX[1].guid, "no copy it booked in view: no advance")
+  eq(post.__text, "Post · 6g 67s", "copy 1 postable again"); ok(post.post)
+  -- a CREATED and no copy ever seen gone: at the 60 s the ID is logged unfilled (not ours) and the copies released
+  reset({ [2] = copyOf(1) })
+  W.manual = true
+  logged = #QF.db.log
+  click(post)
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 93001)
+  fire("UI_ERROR_MESSAGE", 1, "Something went wrong")
+  ok(S.pend, "not released by the error")
+  advance(60)
+  p = postsLogged(logged)
+  eq(#p, 1); eq(p[1].id, 93001); eq(p[1].name, nil, "unfilled: Data.lua fills it from the owned auctions")
+  eq(S.pend, nil); eq(#S.late, 2, "released"); eq(status(), "No answer from the server: check Your auctions.")
+  eq(tileTexts():match("^[^|]+|[^|]+"), "6g 67s|6g 67s", "both items again")
+  -- the CREATED first, the copies gone and no bag update seen before the 60 s: the ID goes to the first copy gone
+  reset({ [2] = copyOf(1) })
+  W.manual = true
+  logged = #QF.db.log
+  click(post)
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 94001)
+  W.bags[0][1], W.bags[0][2] = nil, nil
+  advance(60)
+  p = postsLogged(logged)
+  eq(#p, 2); eq(p[1].id, 94001); eq(p[1].name, JADE); eq(p[2].id, nil); eq(p[2].name, JADE); eq(S.pend, nil)
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("209: Confirm post's Post all with one CREATED for the post: held 60 s from the confirm, then every copy that left is booked", function()
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  W.manual = true
+  local logged = #QF.db.log
+  click(post); fire("AUCTION_HOUSE_POST_WARNING")
+  advance(3)
+  click(page.confirm)
+  eq(lastCall("C_AuctionHouse.ConfirmPostItem").args[3], 3)
+  W.bags[0][1], W.bags[0][2], W.bags[0][3] = nil, nil, nil
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 95001); bags()
+  advance(10)
+  ok(S.pend, "a post of several: not released at 5 s"); eq(post.__text, "Posting..."); eq(#postsLogged(logged), 1)
+  advance(49.75)
+  eq(#postsLogged(logged), 1, "59.75 s after the confirm: still waiting"); eq(post.__text, "Posting...")
+  advance(0.25)
+  eq(#postsLogged(logged), 3, "60 s after the confirm: the other two booked"); eq(S.pend, nil); eq(focusName(), CROWN)
+  eq(status(), "Posted 3 × " .. JADE .. " at 6g 67s each.")
+end)
+
+T("209: quantity 1 when GetAvailablePostCount is missing or is not exactly our count, and for a copy with another suffix", function()
+  reset({ [2] = copyOf(1), [7] = bagItem(14920, "of the Knight") })
+  eq(post.__text, "Post all 2")
+  local f = G.C_AuctionHouse.GetAvailablePostCount
+  G.C_AuctionHouse.GetAvailablePostCount = nil
+  bags()
+  eq(post.__text, "Post · 6g 67s", "missing: 1"); eq(P.all.__shown, false); eq(post.__w, 240)
+  G.C_AuctionHouse.GetAvailablePostCount = f
+  -- 3: Blizzard counts the Knight copy too; 9: copies we did not count; either could take another item at this price
+  for _, n in ipairs({ 1, 0, "x", 3, 9 }) do W.postCount = n; bags(); eq(post.__text, "Post · 6g 67s", "says " .. tostring(n)) end
+  W.postCount = nil
+  G.C_AuctionHouse.GetAvailablePostCount = nil
+  bags()
+  click(post)
+  G.C_AuctionHouse.GetAvailablePostCount = f
+  eq(lastCall("C_AuctionHouse.PostItem").args[3], 1, "missing: PostItem of 1")
+  advance(0.2)
+  advance(1)
+  W.postCount = 3 -- Blizzard counts the other suffix too: never merged
+  QF.showSell("Jade Legplates of the Knight")
+  advance(1)
+  ok(post.__text:find("^Post · "), "another suffix: its own Post of 1: " .. post.__text); eq(P.all.__shown, false)
+  -- a copy in Blizzard's own Sell slot is never one of ours: Blizzard counts 3, we count 2, so 1
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  G.AuctionHouseFrame = { ItemSellFrame = { GetItem = function() return { bagID = 0, slotIndex = 3 } end } }
+  bags()
+  eq(post.__text, "Post · 6g 67s", "the copy in Blizzard's slot is not counted"); eq(P.all.__shown, false)
+  G.AuctionHouseFrame = nil
+  bags()
+  eq(post.__text, "Post all 3", "taken out: all 3")
 end)
 
 T("on screen: each item's cards, You make, deposit, reason, groups and the first view's similar rows (15.2 through the glue)", function()
@@ -1526,6 +2591,18 @@ T("an earlier frame's error is not this click's; a row whose slot emptied asks n
     ok(not ((c == "C_AuctionHouse.CalculateItemDeposit" or c == "C_AuctionHouse.IsSellItemValid" or c == "C_AuctionHouse.GetItemCommodityStatus")
       and type(a) == "table" and a.bagID == 0 and a.slotIndex == 1), "an AH item call on the empty slot")
   end
+  reset({ [2] = copyOf(1) }) -- two copies: no GetAvailablePostCount on the emptied slot (21.4), nor with the AH closed
+  eq(post.__text, "Post all 2")
+  W.bags[0][1] = nil
+  runTickers()
+  eq(post.post, nil); eq(post.__text, "It moved in your bags"); eq(P.all.__shown, false)
+  reset({ [2] = copyOf(1) }) -- both copies still in the bags when the AH closes
+  local c0 = count("C_AuctionHouse.GetAvailablePostCount")
+  fire("AUCTION_HOUSE_CLOSED")
+  bags(); runTickers()
+  eq(count("C_AuctionHouse.GetAvailablePostCount"), c0, "not asked with the AH closed"); eq(post.__text, "Open the Auction House")
+  eq(P.all.__shown, false, "no 1 / all toggle with the AH closed"); eq(plain(P.dep.__text), "Deposit 19s 48c, back if sold", "the deposit of one")
+  fire("AUCTION_HOUSE_SHOW")
   reset()
   W.manual = true
   logged = #QF.db.log
@@ -1611,18 +2688,24 @@ T("the queue: Most profit fixed when chosen and on show, not by a card or a type
   eq(Q.pos.__text, "7 of 12"); eq(tileTexts():match("^[^|]+"), "< 1-5", "the focus pulls its page")
 end)
 
-T("QF.showSell: the bags view with that item in focus, on Nearby; a missing name gives the notice; no request", function()
+T("QF.showSell: the bags view with that item in focus, on Nearby; a missing name gives the notice; only the item's one search", function()
   reset()
+  autoOn()
   click(top.view.parts[2])
   click(B.view.parts[2])
   local n = sent()
   QF.showSell(REV)
   eq(S.view, "bags"); eq(page.bags.__shown, true); eq(focusName(), REV); eq(S.body, "nearby")
+  eq(sent(), n + 1, "Rev came into view: its one search (21.1)")
   QF.showSell("Nothing Like It")
   eq(barText(), "Nothing Like It is not in your bags")
   advance(8)
   eq(page.notice.__shown, false, "8 s, then gone")
-  eq(sent(), n, "nothing sent")
+  eq(sent(), n + 1, "nothing else sent")
+  click(tab("Snipe"))
+  QF.showSell(CROWN) -- the page hidden: it shows on the Crown, one arrival (not the item before it, then the Crown)
+  eq(focusName(), CROWN); eq(sent(), n + 2, "one search for the Crown only")
+  eq(lastCall("C_AuctionHouse.SendBrowseQuery").args[1].maxLevel, 61, "the Crown's own range")
 end)
 
 T("text >= 12 px: every font string and button font under the Sell page is one of ui.FONTS' objects", function()
@@ -1901,8 +2984,9 @@ T("Your auctions: a read clears the cancelled marks; Check next with every check
   click(top.view.parts[1])
 end)
 
-T("every Sell control of the click table (13) clicked once: the requests per click match it", function()
+T("every Sell control of the click table (13, as 21.1 amends it) clicked once: the requests per click match it", function()
   reset()
+  autoOn()
   W.manual = true
   local function sends(label, f, want)
     local before = {}
@@ -1915,9 +2999,12 @@ T("every Sell control of the click table (13) clicked once: the requests per cli
     end
     eq(table.concat(got, ","), want or "", label)
   end
-  for i = 1, 2 do sends("the view switch", top.view.parts[i]) end
-  for k = 1, 6 do sends("a tile", Q.tiles[k]) end
-  sends("<", Q.prev); sends(">", Q.next); sends("Order", top.order); sends("Order", top.order)
+  sends("the view switch: Your auctions", top.view.parts[2])
+  sends("the view switch: In your bags, its item back in view (21.1)", top.view.parts[1], "SendBrowseQuery=1")
+  sends("a tile of the item in view", Q.tiles[1])
+  for k = 2, 6 do sends("a tile: the item it brings into view, its one search (21.1)", Q.tiles[k], "SendBrowseQuery=1") end
+  sends("<: checked under 60 s ago", Q.prev); sends(">: checked under 60 s ago", Q.next); sends("Order", top.order); sends("Order", top.order)
+  for i = 1, 2 do sends("the view switch, back within 60 s", top.view.parts[i]) end
   sends("History", B.view.parts[2]); sends("Nearby listings", B.view.parts[1])
   sends("group 3's fold", lineOf("g3")); sends("group 3's fold", lineOf("g3"))
   sends("Levels -", B.minus); sends("Levels +", B.plus)
@@ -1926,7 +3013,8 @@ T("every Sell control of the click table (13) clicked once: the requests per cli
   click(P.dur.parts[2])
   sends("Check nearby now", B.checkNow, "SendBrowseQuery=1")
   sends("Check this item now", H.check, "SendSearchQuery=1")
-  advance(1)
+  click(top.view.parts[1])
+  advance(5) -- the item in view's own search had no answer: Post unlocks (21.3)
   sends("Post", post, "PostItem=1")
   fire("AUCTION_HOUSE_POST_WARNING")
   sends("Confirm post", page.confirm, "ConfirmPostItem=1")
@@ -1942,6 +3030,12 @@ T("every Sell control of the click table (13) clicked once: the requests per cli
   sends("Cancel", page.aucList.rows[1].cancel, "CancelAuction=1")
   advance(10)
   click(top.view.parts[1])
+  reset({ [2] = copyOf(1) }) -- two copies: the 1 / all toggle (21.4)
+  autoOn()
+  S.checked["near:" .. SIX[1].guid .. ":10"] = W.time -- its own search sent a moment ago
+  bags()
+  eq(P.all.__shown, true)
+  sends("1 / all: 1", P.all.parts[1]); sends("1 / all: all", P.all.parts[2])
   eq(#violations, 0, table.concat(violations, "; "))
   W.owned = {}
   fire("OWNED_AUCTIONS_UPDATED")
@@ -2005,6 +3099,20 @@ T("a failed post retried on the same item (P3 11.4): the retry's CREATED books t
   local p = postsLogged(logged)
   eq(#p, 1); eq(p[1].name, GAUNT); eq(p[1].amt, 120000, "at the retry's price")
   eq(#S.late, 0, "the failed post of the same item dropped too"); eq(S.pend, nil)
+  -- the failed post's late CREATED while Blizzard asks to confirm the retry: the item made its auction, the retry goes
+  reset()
+  W.manual = true
+  logged = #QF.db.log
+  focus(GAUNT)
+  click(post)
+  fire("UI_ERROR_MESSAGE", 1, "Something went wrong")
+  advance(2)
+  click(post)
+  fire("AUCTION_HOUSE_POST_WARNING")
+  ok(S.warn, "the retry waits for Confirm post")
+  W.bags[0][2] = nil -- the first post took it after all
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 88001)
+  eq(#postsLogged(logged), 1); eq(S.pend, nil, "the retry dropped"); eq(S.warn, nil)
 end)
 
 T("the call took the item before PostClick (P3 11.3): still pending, its CREATED books it, /qf stats says so", function()
@@ -2573,14 +3681,17 @@ T("cap bars: only when set; spent today and gold tied up of the cap; red at or o
   eq(t.__shown, false); eq(count.__points[#count.__points][3], -56, "the count moves back up")
 end)
 
-T("Open in Sell: the Sell tab with that item in focus, its tile in view, and no search", function()
+T("Open in Sell: the Sell tab with that item in focus, its tile in view, and only its one search (21.1)", function()
+  autoOn()
   local n = sent()
   click(cardOf("STALE LOT:Junk Armor").act)
   eq(page.__shown, true, "the Sell tab"); eq(ideasPage.__shown, false, "Ideas hidden")
   eq(focusName(), "Junk Armor", "in focus")
   local t = tileNamed("Junk Armor")
   ok(t, "its tile in view"); eq(t.tint.__shown, true, "highlighted")
-  eq(sent(), n, "no search")
+  eq(sent(), n + 1, "one search, Check this item now's (not gear)")
+  eq(lastCall("C_AuctionHouse.SendSearchQuery").args[1].itemID, 5000)
+  quiet()
   eq(#violations, 0, table.concat(violations, "; "))
   click(tab("Ideas"))
 end)
@@ -2673,6 +3784,212 @@ T("a fresh browse without the focused item: group 1 comes from the browse (none 
   ok(before ~= after, "the scan's count was shown before: " .. before)
   ok(after:lower():find("none listed") ~= nil, "group 1 reads none listed: " .. after)
   S.live = {}
+end)
+
+-- 219 (spec 21.3, 21.5), last so their waits leave the scan's age in the tests above as it was -------------------------
+T("219: released posts waiting change nothing: a Post all's CREATEDs that come first wait for its copies; one that left takes its own", function()
+  local c2, c3 = copyOf(1), copyOf(1)
+  reset({ [7] = c2, [8] = c3 })
+  W.manual = true
+  local logged = #QF.db.log
+  QF.showSell(GAUNT); advance(1)
+  click(post); fire("AUCTION_HOUSE_POST_ERROR")
+  eq(#S.late, 1, "the Gauntlets' failed post waits 60 s for a late CREATED")
+  QF.showSell(JADE); advance(1)
+  eq(post.__text, "Post all 3")
+  click(post)
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 98001); fire("AUCTION_HOUSE_AUCTION_CREATED", 98002)
+  eq(#postsLogged(logged), 0, "no copy gone yet: nothing logged"); eq(#S.pend.ids, 2, "both IDs wait on the Post all")
+  W.bags[0][1], W.bags[0][8] = nil, nil -- the server took copies 1 and 3
+  fire("UI_ERROR_MESSAGE", 1, "Internal auction error")
+  ok(S.pend and S.pend.qty == 3, "an ID waits: the error never releases it"); eq(post.__text, "Posting...")
+  bags()
+  local p = postsLogged(logged)
+  eq(#p, 2, "the two that left"); eq(p[1].id, 98001); eq(p[1].name, JADE); eq(p[2].id, 98002); eq(p[2].name, JADE)
+  ok(S.posted[SIX[1].guid] and S.posted[c3.guid], "copies 1 and 3, by GUID"); eq(S.posted[c2.guid], nil)
+  advance(60)
+  eq(#postsLogged(logged), 2, "2 auctions, 2 posts"); eq(S.pend, nil); eq(S.posted[c2.guid], nil, "copy 2 never booked")
+  eq(status(), "Posted 2 × " .. JADE .. " at 6g 67s each.")
+  QF.showSell(CROWN); advance(1) -- the next post's CREATED is its own
+  eq(W.bags[0][4].guid, SIX[4].guid)
+  click(post)
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 98003)
+  W.bags[0][4] = nil
+  bags()
+  advance(61)
+  p = postsLogged(logged)
+  eq(#p, 3, "the Crown's post, nothing more"); eq(p[3].id, 98003); eq(p[3].name, CROWN)
+  -- the failed post is this Post all itself (a retry): its 3 late posts wait, the retry's CREATEDs come first
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  W.manual = true
+  logged = #QF.db.log
+  click(post); fire("AUCTION_HOUSE_POST_ERROR")
+  eq(#S.late, 3)
+  advance(1)
+  click(post)
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 97001); fire("AUCTION_HOUSE_AUCTION_CREATED", 97002)
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 97003)
+  eq(#postsLogged(logged), 0, "the retry's IDs wait"); eq(#S.late, 0, "the retry is the newest post of each copy")
+  W.bags[0][1], W.bags[0][2], W.bags[0][3] = nil, nil, nil
+  bags()
+  p = postsLogged(logged)
+  eq(#p, 3); eq(p[1].id, 97001); eq(p[3].id, 97003); eq(p[3].name, JADE); eq(S.pend, nil); eq(focusName(), CROWN)
+  -- a released post whose item has left still takes its late CREATED before a pending Post all with nothing gone
+  reset({ [7] = copyOf(1), [8] = copyOf(1) })
+  W.manual = true
+  logged = #QF.db.log
+  QF.showSell(GAUNT); advance(1)
+  click(post); W.bags[0][2] = nil -- the call took it, then an error
+  fire("UI_ERROR_MESSAGE", 1, "Something went wrong"); bags()
+  QF.showSell(JADE); advance(1)
+  click(post)
+  eq(lastCall("C_AuctionHouse.PostItem").args[3], 3)
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 96001)
+  p = postsLogged(logged)
+  eq(#p, 1); eq(p[1].name, GAUNT, "the Gauntlets' late CREATED"); eq(p[1].id, 96001); eq(S.pend.ids, nil, "nothing waits on the Post all")
+  -- Blizzard asks to confirm a Post all: a CREATED meanwhile is not ours (no auction exists before the confirm)
+  reset({ [2] = copyOf(1), [3] = copyOf(1) })
+  W.manual = true
+  logged = #QF.db.log
+  click(post); fire("AUCTION_HOUSE_POST_WARNING")
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 96101)
+  p = postsLogged(logged)
+  eq(#p, 1, "not ours: logged at once"); eq(p[1].name, nil, "unfilled"); eq(S.pend.ids, nil)
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("219: an item search answer ends the wait of the item it answers, in view or not (never only the item in view's)", function()
+  reset({ [7] = JUNK })
+  autoOn()
+  QF.showSell(GAUNT); advance(0.25) -- the Gauntlets' browse out
+  QF.showSell("Junk Armor"); advance(0.25) -- Junk Armor's item search out
+  sendsOnly("back to the Gauntlets", function() QF.showSell(GAUNT) end, 0)
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 5000, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  eq(post.__text, "Checking...", "the Gauntlets still wait for their browse")
+  sendsOnly("back to Junk Armor", function() QF.showSell("Junk Armor") end, 0)
+  advance(1)
+  ok(post.post, "its answer came while it was out of view: no wait"); eq(post.__text, "Post · 3s 01c")
+  eq(status(), "1 auction for 8 h. Once it is confirmed, the next item comes up.")
+  advance(5)
+  eq(status(), "1 auction for 8 h. Once it is confirmed, the next item comes up.", "its 5 s ended with its answer")
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("219: an answer that came while its item was out of view and moved its price holds Post 1 s when that item is shown", function()
+  reset()
+  autoOn()
+  W.manual = true
+  S.checked["near:" .. SIX[2].guid .. ":" .. QF.db.opt.sellRange] = W.time -- the Gauntlets checked just now: no search
+  click(tileNamed(REV)); advance(0.25) -- the chestplate's browse out
+  eq(post.__text, "Checking...")
+  click(tileNamed(GAUNT)); advance(1)
+  eq(post.__text, "Post · 3g 99s")
+  click(post)
+  click(tab("Snipe"))
+  W.browse = {}
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED") -- the chestplate's answer, out of view, the page hidden
+  W.bags[0][2] = nil
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 99001); bags()
+  eq(S.focus, SIX[3].guid, "the advance, the page hidden")
+  advance(2)
+  sendsOnly("Sell shown", function() click(tab("Sell")) end, 0)
+  eq(focusName(), REV); eq(post.post, nil, "its price moved (6g 36s to 7g 93s): 1 s"); eq(post.__text, "Ready in 1 s")
+  advance(1)
+  eq(post.__text, "Post · 7g 93s"); ok(post.post)
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("221: a failed post waiting, a Post all with slow per-auction CREATEDs: copy 1 booked, then CREATED 2 before copy 2 leaves: its ID waits", function()
+  local c2, c3 = copyOf(1), copyOf(1)
+  reset({ [7] = c2, [8] = c3 })
+  W.manual = true
+  local logged = #QF.db.log
+  QF.showSell(GAUNT); advance(1.1)
+  click(post); fire("AUCTION_HOUSE_POST_ERROR")
+  eq(#S.late, 1, "the Gauntlets' failed post waits in S.late")
+  QF.showSell(JADE); advance(1.1)
+  click(post)
+  W.bags[0][1] = nil; bags()
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 94001)
+  eq(#postsLogged(logged), 1, "copy 1 booked"); eq(S.pend and S.pend.n, 1)
+  advance(6)
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 94002)
+  eq(#postsLogged(logged), 1, "CREATED 2 before copy 2 leaves: nothing logged"); eq(#S.pend.ids, 1, "its ID waits on the Post all")
+  W.bags[0][7] = nil; bags()
+  advance(6)
+  W.bags[0][8] = nil; bags()
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 94003)
+  advance(61)
+  local p = postsLogged(logged)
+  eq(#p, 3, "3 posts, nothing unfilled")
+  for i = 1, 3 do eq(p[i].id, 94000 + i); eq(p[i].name, JADE) end
+  eq(S.pend, nil); eq(status(), "Posted 3 × " .. JADE .. " at 6g 67s each.")
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("221: the arrival's search waiting for the throttle: 'Checking nearby...' under Post", function()
+  reset()
+  autoOn()
+  W.ready = false
+  sendsOnly("the Gauntlets' tile, the throttle busy", function() click(tileNamed(GAUNT)) end, 0)
+  eq(post.__text, "Checking...")
+  eq(status(), "Checking nearby... Post unlocks with the answer, within seconds.")
+  W.ready = true
+  runTickers() -- ready, but THROTTLED_SYSTEM_READY not here yet: still waiting
+  eq(post.__text, "Checking..."); eq(status(), "Checking nearby... Post unlocks with the answer, within seconds.", "ready before the event")
+  -- not gear: the item search waiting for the throttle has its own words
+  reset({ [7] = JUNK })
+  autoOn()
+  W.ready = false
+  sendsOnly("Junk Armor, the throttle busy", function() QF.showSell("Junk Armor") end, 0)
+  eq(post.__text, "Checking...")
+  eq(status(), "Checking this item... Post unlocks with the answer, within seconds.")
+  advance(1)
+  W.ready = true
+  click(H.check) -- Check this item now's answer moves the price before the event: it ends the wait with the 1 s hold
+  W.search = { { auctionID = 650, buyoutAmount = 900, quantity = 1, itemLink = JUNK.link } }
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 5000, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  W.search = {}
+  eq(post.post, nil, "the price moved: held 1 s"); eq(post.__text, "Ready in 1 s")
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("221: last-scan words: Check nearby now's answer arms Post at once (no 1 s); an answered search of either kind clears the words, also for a non-gear item's own late item search", function()
+  reset()
+  autoOn()
+  QF.showSell(GAUNT); advance(5.1)
+  eq(post.__text, "Post · 3g 99s"); eq(status(), "No fresh answer: the prices are from your last scan.")
+  advance(1)
+  sendsOnly("Check nearby now", function() click(B.checkNow) end, 1)
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED") -- moves the price: no wait, so no hold
+  ok(post.post, "armed at once"); eq(post.__text, "Post · 5g 97s")
+  eq(status(), "1 auction for 8 h. Once it is confirmed, the next item comes up.")
+  -- Check this item now's answer clears the browse's last-scan words, also when the item comes back under 60 s
+  reset()
+  autoOn()
+  QF.showSell(GAUNT); advance(5.1)
+  eq(status(), "No fresh answer: the prices are from your last scan.")
+  click(H.check)
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = SIX[2].id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  eq(status(), "1 auction for 8 h. Once it is confirmed, the next item comes up.")
+  QF.showSell(CROWN); advance(1)
+  sendsOnly("back under 60 s", function() QF.showSell(GAUNT) end, 0)
+  advance(1)
+  eq(status(), "1 auction for 8 h. Once it is confirmed, the next item comes up.", "answered: not the last-scan words")
+  eq(#violations, 0, table.concat(violations, "; "))
+  -- not gear: its own item search answers after the 5 s; that clears the words too, also back under 60 s
+  reset({ [7] = JUNK })
+  autoOn()
+  QF.showSell("Junk Armor"); advance(5.1)
+  eq(status(), "No fresh answer: the prices are from your last scan.")
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 5000, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  eq(status(), "1 auction for 8 h. Once it is confirmed, the next item comes up.", "late item answer: words gone in view")
+  ok(post.post, "late item answer: armed at once (no wait was running, so no 1 s)"); eq(post.__text, "Post · 3s 01c")
+  QF.showSell(CROWN); advance(1)
+  sendsOnly("Junk back under 60 s", function() QF.showSell("Junk Armor") end, 0)
+  advance(1)
+  eq(status(), "1 auction for 8 h. Once it is confirmed, the next item comes up.", "Junk back under 60 s: not the last-scan words")
+  eq(#violations, 0, table.concat(violations, "; "))
 end)
 
 T("audit: no rule 1/2 violation, AuctionHouseFrame untouched, only allowed globals, every C_ function original", function()

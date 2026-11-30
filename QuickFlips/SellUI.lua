@@ -8,8 +8,12 @@ local C, FONTS = ui.C, ui.FONTS
 -- Post button. Your auctions lists your auctions with their status, Check next and Cancel. UI.lua builds the panel
 -- and calls ui.buildSell once; a paint only sets text, colours, sizes, points, alpha and visibility. Rule 1: the
 -- OnClick of Post, Confirm post and Cancel is that one restricted call plus pure reads, and all bookkeeping runs in
--- PostClick. A search or query is one per click, only with the AH open and the throttle ready; events, timers,
--- focus changes and showing the tab send nothing.
+-- PostClick. A search or query is one per click, only with the AH open and the throttle ready, with one exception
+-- (ledger 208, spec 21.1): an item that comes into view in In your bags sends at most one search for itself by itself,
+-- at once or once on AUCTION_HOUSE_THROTTLED_SYSTEM_READY while it is still in view; never with the AH closed or the
+-- page hidden, never a second one for that arrival, never a queue. Apart from it, events, timers and focus changes
+-- send nothing, and Post, Confirm post and Cancel go only from their own click. Post may take every copy of the item in
+-- view in its one PostItem (ledger 209: its quantity); each copy is booked by its GUID as it leaves the bags.
 local FRESH, WAIT = 900, 10 -- a listing seen in a search or a Check counts for 15 min; a cancel waits 10 s
 local DURS = { "2 h", "8 h", "24 h" } -- PostItem's duration index on Forever
 local SORT = { { sortOrder = Enum.AuctionHouseSortOrder.Buyout, reverseSort = false } }
@@ -34,16 +38,25 @@ local CHIP = { lowest = { "Lowest", "1e1b18", "ffd100", "ffd100", true }, underc
 -- GetOwnedAuctions(); view: "bags" or "auctions"; focus: the GUID in view (only setFocus writes it) and focusAt its
 -- last index; armAt: Post waits until then (only holdPost writes it); choice / custom / showAll: per GUID, the card
 -- picked, a typed price and "show all"; body: "nearby" or "history"; lineOffset: the list's scroll; page: the queue's
--- first row; said: the line under Post { text, colour, check }; cap: Check's outcome in the caption; sort / order:
+-- first row; said: the line under Post { text, colour, check, guid = the item whose post it is about (its outcome
+-- shows over that item's last-scan words, 21.3) }; cap: Check's outcome in the caption; sort / order:
 -- the Most profit order (GUIDs); posted: GUID -> a posted row's placeholder; pend: the one unresolved post; late:
 -- posts released without a CREATED (60 s); released: GUID -> each of them, for its tile (P3 4.4); warn: the post
 -- Blizzard asked to confirm (Confirm's OnClick reads it); live: GUID -> Check nearby now's set; liveItem: itemID ->
 -- Check this item now's set; check: Check nearby now's wait; status: Your auctions' line; cancel: the cancel in
 -- flight; cancelled: auctionIDs cancelled this visit; trace: the last post, for /qf stats; browsed: itemID -> { name,
 -- ilvl } from Check nearby now's rows (GetItemKeyInfo's name, the key's item level), for items with no stored name.
+-- seen: the item last in view with the AH open (21.1); auto: GUID -> that item's one automatic search { guid, row, kind,
+-- k, sent, tok }, or { guid, row, k, stale } once it failed or timed out: the item in view's, and each sent one still
+-- out after its item left view (it runs to its answer or its 5 s, so coming back gets the wait back); checked:
+-- "near:<GUID>:<Levels>" / "item:<itemID>" -> GetTime() of the last check of that kind; noFresh: the same keys -> true
+-- while that check's last automatic search had no answer;
+-- moved: the automatic search just answered { guid, price } (its price shown while it waited); one: GUID -> true when
+-- Post takes 1 of several copies (21.4); settle: { p, tok }, the released post of several a late CREATED booked a copy
+-- of, whose other copies settle (21.5).
 local S = { lows = {}, onOwned = QF.hooks(), view = "bags", sort = "bag", armAt = 0, body = "nearby", lineOffset = 0,
   page = 1, choice = {}, custom = {}, showAll = {}, posted = {}, late = {}, released = {}, live = {}, liveItem = {},
-  cancelled = {}, browsed = {} }
+  cancelled = {}, browsed = {}, checked = {}, noFresh = {}, one = {}, auto = {} }
 QF.sell = S -- onOwned: after each owned-auctions read (the Ideas tab)
 
 local page, bagsView, aucView, confirm, pb -- pb: the one Post button
@@ -105,7 +118,7 @@ local function inBlizzardSell(row)
   return loc and loc.bagID == row.bag and loc.slotIndex == row.slot or false
 end
 
-local refresh, paint
+local refresh, paint, arrive
 local function live() if page and page:IsVisible() then refresh() end end
 
 -- The notice bar's message for 8 s (a display timer; it sends nothing): "<name> is not in your bags".
@@ -124,15 +137,21 @@ local function caption(text, tip)
   paint()
 end
 
--- Post waits 1 s (9.3): after a Post click, after every CREATED and after every focus change, each with its own
--- repaint (which only reads and repaints). The only writer of S.armAt.
+-- Post waits 1 s (9.3): after a Post click, after every CREATED, after every focus change and after an automatic
+-- search's answer that moves the price (21.3), each with its own repaint (which only reads and repaints). The only
+-- writer of S.armAt.
 local function holdPost() S.armAt = GetTime() + 1; C_Timer.After(1, function() if paint then paint() end end) end
 
 -- The queue (5) -------------------------------------------------------------------------------------------------
 local function indexOf(guid) for i, r in ipairs(rows) do if r.guid == guid then return i end end end
 local function focusRow() local i = indexOf(S.focus); return i and rows[i] end
-local function posting(row) return row.kind == "posting" or S.pend ~= nil and S.pend.guid == row.guid end
-local function postable(row) return row.kind == "item" and not posting(row) end
+-- Is this GUID a copy of the unresolved post not booked yet (21.4: one post may take several copies)?
+local function pendHas(guid)
+  for _, c in ipairs(S.pend and (S.pend.copies or { S.pend }) or NONE) do if c.guid == guid and not c.booked then return true end end
+  return false
+end
+local function posting(row) return row.kind == "posting" or pendHas(row.guid) end
+local function postable(row) return row.kind == "item" and not posting(row) and not S.posted[row.guid] end
 -- the nearest row from index i in direction dir that is an item not posted or posting
 local function nearest(i, dir)
   for k = i + dir, dir > 0 and #rows or 1, dir do if postable(rows[k]) then return rows[k] end end
@@ -171,19 +190,112 @@ end
 
 -- Posting (9) ---------------------------------------------------------------------------------------------------
 -- A post released without a CREATED (no answer, an error, the AH closed): kept 60 s in S.late for a late CREATED.
+-- A post with a copy booked, or a CREATED waiting for its copy, is never released: the server took it, and giveUp
+-- books the copies that left at its 60 s (21.5).
 local function release(msg)
   local p = S.pend
-  if not p then return end
+  if not p or p.n or p.ids then return end
   stop(p.tok)
   S.pend, S.warn = nil, nil
-  p.lateAt = GetTime()
-  S.late[#S.late + 1] = p
-  S.released[p.guid] = p -- its tile stays a placeholder if the item has left (P3 4.4)
-  if msg then S.said = { msg, "warn" } end
+  for _, c in ipairs(p.copies or { p }) do -- every copy not booked, each its own post of 1 (21.5)
+    if not c.booked then
+      c.lateAt, c.of = GetTime(), p.copies and p -- a copy of a post of several knows that post (settleLate)
+      S.late[#S.late + 1] = c
+      S.released[c.guid] = c -- its tile stays a placeholder if the item has left (P3 4.4)
+    end
+  end
+  if msg then S.said = { msg, "warn", guid = p.guid } end
   live()
 end
+
+-- One copy of post p booked (21.5): its tile a posted placeholder in place, and the log entry Data.lua (or pair, giveUp
+-- or the settle) logs for it, so each copy is its own post with its own lot.
+local function book(p, c)
+  c.booked, p.n = true, (p.n or 0) + 1
+  S.posted[c.guid] = { kind = "posted", guid = c.guid, bag = c.bag, slot = c.slot, dur = p.dur, price = p.buyout, name = p.name,
+    link = p.link, key = p.key, id = p.id, icon = c.icon, quality = c.quality, at = GetTime(), m = c.m, lot = c.lot }
+  return { link = p.link, key = p.key, name = p.name, amt = p.buyout, dep = p.dep, dur = p.dur, qty = 1 }
+end
+-- The first copy of post p not booked whose item has left the bags (a post of 1: itself).
+local function left(p) for _, c in ipairs(p.copies or { p }) do if not c.booked and not inBags(c.guid) then return c end end end
+-- Post p is booked: it resolves, and the focus moves on when a copy it booked is the item in view (9.5). Only p
+-- itself leaves S.pend, never another post that shares its first copy; or, as P3, the post Blizzard asked to confirm
+-- when copy c (just booked on an older post) is one of its items, as that item has made its auction.
+local function finish(p, c)
+  if S.pend and (S.pend == p or c and S.warn and pendHas(c.guid)) then stop(S.pend.tok); S.pend, S.warn = nil, nil end
+  for _, x in ipairs(p.copies or { p }) do
+    if x.booked and x.guid == S.focus then -- the next item after it that is not posted, posting or a stack; else before it
+      local i = indexOf(S.focus)
+      local nxt = i and (nearest(i, 1) or nearest(i, -1))
+      if nxt then setFocus(nxt.guid) end
+      break
+    end
+  end
+  local n = p.n or 1 -- several: no duration (each tile shows it), so the longest names stay within 2 lines
+  S.said = { n > 1 and ("Posted " .. n .. " × " .. p.name .. " at " .. ex(p.buyout) .. " each.")
+    or ("Posted " .. p.name .. " for " .. DURS[p.dur] .. " at " .. ex(p.buyout) .. "."), "plus", true }
+end
+-- The CREATEDs of post p that came before any copy had left (p.ids) go, one each, to its copies as they are seen gone
+-- from the bags (the bag update, giveUp), by GUID (21.5); the last copy booked resolves it.
+local function pair(p)
+  while p and p.ids and p.ids[1] and left(p) do
+    local e = book(p, left(p))
+    e.e, e.id = "post", table.remove(p.ids, 1)
+    QF.logEvent(e)
+    if p.n >= p.qty then finish(p) end
+  end
+end
+-- 5 s after the click that sent the post (Post, or Confirm post): with no CREATED it is released (9.5). A post of
+-- several waits for every copy's CREATED, Post held, until 60 s after that click (21.5); then, with none booked, it is
+-- released, else it had one CREATED for the whole post: every other copy that has left the bags is booked and logged
+-- here, and the copies still in the bags stay items. First the CREATEDs that came before their copy left go to the
+-- copies gone (pair); one with no copy gone is logged unfilled, as Data.lua logs a post not ours. Limit: with one
+-- CREATED per post Post stays held the 60 s; /qf stats counts the CREATEDs (checklist step 27), and once it shows which
+-- Forever does this can book at once.
 local function giveUp(p)
-  return function() if S.pend == p then release("No answer from the server: check Your auctions.") end end
+  local sent = GetTime()
+  local function f()
+    if S.pend ~= p then return end
+    if p.copies and GetTime() < sent + 60 then p.tok = after(sent + 60 - GetTime(), f); return end
+    pair(p)
+    for _, id in ipairs(p.ids or NONE) do QF.logEvent({ e = "post", id = id }) end
+    p.ids = nil
+    if not p.n then return release("No answer from the server: check Your auctions.") end
+    for _, c in ipairs(p.copies) do
+      if not c.booked and not inBags(c.guid) then
+        local e = book(p, c)
+        e.e = "post"
+        QF.logEvent(e)
+      end
+    end
+    finish(p)
+    live()
+  end
+  return f
+end
+-- A late CREATED booked a copy of a released post of several (21.5): when its late posts end, 60 s after the release
+-- (at), or at once when the next Post is clicked or another post's late copy is booked, every other late copy of it
+-- that has left the bags (and is not a copy of the pending post) is booked and logged here, and all its late posts
+-- leave S.late, so none can take a later post's CREATED. Limit: a Post clicked after the release but before the
+-- late CREATED is pending when it comes, so with one CREATED per post its own CREATED can still book an older late
+-- copy; /qf stats (step 27) says which Forever does.
+local function settleLate()
+  local s = S.settle
+  if not s then return end
+  stop(s.tok)
+  S.settle = nil
+  for _, c in ipairs(S.late) do
+    if c.of == s.p and not inBags(c.guid) and not pendHas(c.guid) then
+      local e = book(s.p, c)
+      e.e = "post"
+      QF.logEvent(e)
+    end
+  end
+  for i = #S.late, 1, -1 do if S.late[i].of == s.p then table.remove(S.late, i) end end
+end
+local function settleSoon(p, at)
+  if S.settle and S.settle.p ~= p then settleLate() end
+  if not S.settle then S.settle = { p = p, tok = after(at + 60 - GetTime(), function() settleLate(); finish(p); live() end) } end
 end
 
 -- Blizzard asked to confirm the pending post: Confirm post on the notice bar, 60 s, never an automatic confirm.
@@ -194,7 +306,7 @@ local function warned()
   p.tok = after(60, function()
     if S.pend ~= p then return end
     S.pend, S.warn = nil, nil -- no auction exists without the confirm: dropped, not kept for a late CREATED
-    S.said = { "Not confirmed: post it again to list it.", "warn" }
+    S.said = { "Not confirmed: post it again to list it.", "warn", guid = p.guid }
     live()
   end)
 end
@@ -219,52 +331,70 @@ local function postPostClick(self)
   disableAllPost(); holdPost() -- before any guard: a second click of a double-click hits a disabled button
   S.said = nil
   local here = p.loc:IsValid() and C_Item.GetItemGUID(p.loc) == p.guid
-  S.trace = { here = here, at = GetTime() }
-  if not here and inBags(p.guid) then S.said = { "It moved in your bags: click Post again.", "warn" }; return paint() end
-  if err then S.said = { "The post failed: see Blizzard's message.", "warn" }; return paint() end
+  S.trace = { here = here, at = GetTime(), qty = p.qty }
+  if not here and inBags(p.guid) then S.said = { "It moved in your bags: click Post again.", "warn", guid = p.guid }; return paint() end
+  if err then S.said = { "The post failed: see Blizzard's message.", "warn", guid = p.guid }; return paint() end
   local x = {}
   for k, v in pairs(p) do x[k] = v end
   x.at, x.row = GetTime(), p.guid
+  if p.qty > 1 then -- one record per copy it may take (21.4), each its own post of 1 if it is released
+    x.copies = {}
+    for _, r in ipairs(p.cands) do
+      local c = {}
+      for k, v in pairs(x) do c[k] = v end
+      c.guid, c.bag, c.slot, c.loc, c.lot, c.m, c.icon, c.quality, c.row = r.guid, r.bag, r.slot, r.loc, r.lot, r.m, r.icon, r.quality, r.guid
+      c.qty, c.copies = 1, nil
+      x.copies[#x.copies + 1] = c
+    end
+  end
   S.pend = x
+  settleLate() -- you moved on: a released post's other copies settle before this post's CREATED can come (21.5)
   if warn then warned() else x.tok = after(5, giveUp(x)) end
   refresh()
 end
 
 -- Which post a CREATED belongs to (Data.lua books it), never by order alone: the one unresolved post, or among it and
--- the released ones, the oldest whose item has left the bags. nil: not ours (logged unfilled, filled from Refresh).
--- Every CREATED holds Post first; ours moves the focus on when its item is still the one in view (9.5).
+-- the released ones, the oldest with a copy that has left the bags; which copy, by its GUID (21.5). nil: not ours
+-- (logged unfilled, filled from Refresh); false: a post of several with no copy gone yet (late posts or not), booked
+-- by pair. Every CREATED holds Post first; ours moves the focus on, after its last copy, when it is still the one in
+-- view (9.5).
 function QF.claimPost(auctionID)
   holdPost() -- before anything that can refresh: the next item never has Post enabled at once
   local now = GetTime()
+  if S.trace then S.trace.created = (S.trace.created or 0) + 1 end -- every CREATED since the last click (/qf stats)
   for i = #S.late, 1, -1 do if now - S.late[i].lateAt > 60 then table.remove(S.late, i) end end
+  local pend = not S.warn and S.pend
   local list = {}
-  if S.pend and not S.warn then list[1] = S.pend end
+  if pend then list[1] = pend end
   for _, p in ipairs(S.late) do list[#list + 1] = p end
   local p
   if #list == 1 and list[1] == S.pend then
     p = S.pend -- Limit: a Blizzard Sell tab post in the same 0.3 s would be booked as ours; /qf stats tells if a bag read can decide
   else
     table.sort(list, function(a, b) return a.at < b.at end)
-    for _, x in ipairs(list) do if not inBags(x.guid) then p = x; break end end
+    for _, x in ipairs(list) do if left(x) then p = x; break end end
+    p = p or pend and pend.copies and pend -- nothing of ours gone yet: the pending post of several keeps the ID (21.5)
   end
   if not p then return nil end
-  -- One item makes one auction: its newest post (a retry after a failure) is booked, every other post of it dropped.
-  local pend = not S.warn and S.pend
-  if pend and pend.guid == p.guid then p = pend else for _, x in ipairs(S.late) do if x.guid == p.guid then p = x end end end
-  for i = #S.late, 1, -1 do if S.late[i].guid == p.guid then table.remove(S.late, i) end end
-  if S.pend and S.pend.guid == p.guid then stop(S.pend.tok); S.pend, S.warn = nil, nil end
-  local gone = not inBags(p.guid)
-  S.posted[p.guid] = { kind = "posted", guid = p.guid, bag = p.bag, slot = p.slot, dur = p.dur, price = p.buyout, name = p.name,
-    link = p.link, key = p.key, id = p.id, icon = p.icon, quality = p.quality, at = now, m = p.m, lot = p.lot }
-  if S.trace then S.trace.gone, S.trace.after = gone, now - p.at end
-  if S.focus == p.guid then -- the next item after it that is not posted, posting or a stack; else before it
-    local i = indexOf(p.guid)
-    local nxt = i and (nearest(i, 1) or nearest(i, -1))
-    if nxt then setFocus(nxt.guid) end
+  -- One item makes one auction: its newest post (a retry after a failure) is booked, and every older post of any of
+  -- its copies dropped (a failed post of several left one late post of 1 per copy).
+  if pend and pendHas(p.guid) then p = pend else for _, x in ipairs(S.late) do if x.guid == p.guid then p = x end end end
+  for _, x in ipairs(p.copies or { p }) do
+    for i = #S.late, 1, -1 do if S.late[i].guid == x.guid then table.remove(S.late, i) end end
   end
-  S.said = { "Posted " .. p.name .. " for " .. DURS[p.dur] .. " at " .. ex(p.buyout) .. ".", "plus", true }
+  local c = left(p) or not p.copies and p -- the copy that left the bags (a post of 1: itself, even before it leaves)
+  if S.trace then S.trace.gone, S.trace.after = c and not inBags(c.guid), now - p.at end
+  if not c then -- a post of several and no copy gone yet (the CREATED came first): its ID waits for one (pair)
+    p.ids = p.ids or {}
+    p.ids[#p.ids + 1] = auctionID
+    return false -- Data.lua logs nothing now
+  end
+  local q = p.of or p -- a late copy of a post of several is booked on that post, whose other copies then settle
+  local e = book(q, c)
+  if p.of then settleSoon(q, p.lateAt); finish(q, c)
+  elseif q.n >= (q.qty or 1) or S.pend ~= q then finish(q, c) end -- else more copies to come: Post held (giveUp's 60 s)
   live()
-  return { link = p.link, key = p.key, name = p.name, amt = p.buyout, dep = p.dep, dur = p.dur, qty = 1 }
+  return e
 end
 
 -- Bags (P3 4) -----------------------------------------------------------------------------------------------------
@@ -292,7 +422,7 @@ local function scanBags()
     held[#held + 1] = { kind = "posting", guid = pd.guid, bag = pd.bag, slot = pd.slot, dur = pd.dur, price = pd.buyout,
       name = pd.name, link = pd.link, key = pd.key, id = pd.id, icon = pd.icon, quality = pd.quality, at = pd.at, m = pd.m, lot = pd.lot }
   end
-  if S.pend then hold(S.pend) end
+  for _, c in ipairs(S.pend and (S.pend.copies or { S.pend }) or NONE) do if not c.booked then hold(c) end end
   for _, pd in pairs(S.released) do hold(pd) end
   table.sort(held, function(a, b) return a.at < b.at end)
   for _, p in ipairs(held) do
@@ -382,7 +512,7 @@ end
 -- The price a row shows and the card it is (nil: a typed price): the pending post's, a placeholder's, a typed one,
 -- the chosen card's, else Suggested (a card a row hasn't got shows Suggested).
 local function priceOf(row)
-  if S.pend and S.pend.guid == row.guid then return S.pend.buyout, S.pend.chosen end
+  if pendHas(row.guid) then return S.pend.buyout, S.pend.chosen end
   if row.kind ~= "item" then return row.price, nil end
   local typed = S.custom[row.guid]
   if typed then return typed, nil end
@@ -408,6 +538,20 @@ end
 local function depositOf(row, dur)
   local d = QF.ahOpen and inSlot(row) and C_AuctionHouse.CalculateItemDeposit(row.loc, dur, 1)
   return d or QF.deposit(row.m and row.m.fx.vendor or select(11, C_Item.GetItemInfo(row.link)), dur)
+end
+
+-- The copies one Post may take (21.4): the item in view, then the queue's other rows with its link key (the same
+-- item and suffix) that are not posted, posting or in Blizzard's Sell slot; and how many: all of them when Blizzard's
+-- count (GetAvailablePostCount, nil-safe) is exactly ours, so every copy leaves and nothing else can; else 1.
+local function copiesOf(row)
+  local cs = { row }
+  if not (postable(row) and row.key and QF.ahOpen and inSlot(row)) then return cs, 1 end
+  for _, r in ipairs(rows) do
+    if r ~= row and r.key == row.key and postable(r) and not inBlizzardSell(r) then cs[#cs + 1] = r end
+  end
+  local f, n = C_AuctionHouse.GetAvailablePostCount, nil
+  if #cs > 1 and f then n = f(row.loc) end
+  return cs, n == #cs and #cs > 1 and n or 1
 end
 
 -- "plate legs" (the type and slot), or "listings of this item" for other goods.
@@ -599,7 +743,7 @@ local function tailOf(row, price, nb)
 end
 
 -- The one sentence under the boxes: its text and whether it is amber.
-local function whyOf(row, price, chosen, nb)
+local function whyOf(row, price, chosen, nb, extra) -- extra: room kept for 21.4's total
   if row.kind == "stack" then
     return "QuickFlips posts one item per click. Stacks need Blizzard's own quantity box, so they stay in Blizzard's Sell tab."
   end
@@ -658,7 +802,7 @@ local function whyOf(row, price, chosen, nb)
       end
     end
     s = who .. " is listed at " .. m(r.rival) .. ", so it goes 1s under it"
-    if lines12(s .. "; your usual " .. m(u) .. " would sit above it.", 464) <= 2 then return s .. "; your usual " .. m(u) .. " would sit above it." end
+    if lines12(s .. "; your usual " .. m(u) .. " would sit above it." .. extra, 464) <= 2 then return s .. "; your usual " .. m(u) .. " would sit above it." end
     return s .. "."
   end
   local s
@@ -672,51 +816,67 @@ local function whyOf(row, price, chosen, nb)
     s = "Your usual " .. m(u) .. " stands: it is under the top quarter (" .. m(r.cap) .. ") of " .. r.counted .. " similar listings."
   end
   local tail = tailOf(row, price, nb)
-  if lines12(s .. tail, 464) <= 2 then return s .. tail end
+  if lines12(s .. tail .. extra, 464) <= 2 then return s .. tail end
   return s
 end
 
 -- The line under Post (9.6): text, colour, whether the check shows.
-local function statusOf(row, blizz)
+local function statusOf(row, blizz, price, qty)
   if not QF.ahOpen then return "Open the Auction House to post.", "sec" end
   if row.kind == "stack" then return "Stacks are posted in Blizzard's Sell tab.", "sec" end
-  if posting(row) then return "Waiting for the server to confirm. Nothing else posts meanwhile.", "body" end
+  if posting(row) or S.pend and S.pend.guid == row.guid then -- its first copy may be booked before the others (21.5)
+    return "Waiting for the server to confirm. Nothing else posts meanwhile.", "body"
+  end
   if blizz then return "In Blizzard's own Sell slot: post it there, or take it out first.", "warn" end
-  if S.said then return S.said[1], S.said[2], S.said[3] end
+  local a, said = row.kind == "item" and S.auto[row.guid], S.said -- its one automatic search (21.3); a posted tile has none
+  if a and not a.stale then
+    return (a.kind == "near" and "Checking nearby..." or "Checking this item...") .. " Post unlocks with the answer, within seconds.", "body"
+  end
+  -- what became of this item's own post comes before the last-scan words; any other line after them
+  if said and (said.guid == row.guid or not a) then return said[1], said[2], said[3] end
+  if a then return "No fresh answer: the prices are from your last scan.", "warn" end
   if row.kind == "posted" then return "Posted. Pick another item above, or Next.", "plus" end
+  if qty > 1 and price then return qty .. " auctions for " .. DURS[QF.db.opt.sellDur] .. ", " .. ex(price * qty) .. " in all. Then the next item comes up.", "sec" end
   return "1 auction for " .. DURS[QF.db.opt.sellDur] .. ". Once it is confirmed, the next item comes up.", "sec"
 end
 
 -- Post's prepared table and its label (9.2): the only writer of pb.post besides disableAllPost. Every condition of
 -- P3 11.2 holds and GetTime() >= S.armAt, else nil, the button off and its label says why.
-local function arm(row, price, chosen, blizz)
-  local dur, kind = QF.db.opt.sellDur, row.kind
+local function arm(row, price, chosen, blizz, cs, qty)
+  local dur, kind, a, mv = QF.db.opt.sellDur, row.kind, S.auto[row.guid], S.moved
   local label, why, dep
+  S.moved = nil -- the automatic search just answered: a price it moved holds Post 1 s, as nothing moves under the mouse
+  if mv and mv.guid == row.guid and mv.price ~= price then holdPost() end
   if not QF.ahOpen then label, why = AH_ONLY, AH_ONLY
   elseif kind == "stack" then label, why = "Stack: use Blizzard's tab", "QuickFlips posts one item per click. Stacks need Blizzard's own quantity box."
+  elseif posting(row) or S.pend and S.pend.guid == row.guid then label, why = "Posting...", "Waiting for the server to confirm this post."
   elseif kind == "posted" then label, why = "Posted " .. DURS[row.dur], "Already posted."
-  elseif posting(row) then label, why = "Posting...", "Waiting for the server to confirm this post."
   elseif S.pend or S.warn then label, why = "Waiting for the last post", "Waiting for the last post to be confirmed."
   elseif blizz then label, why = "In Blizzard's Sell tab", BLIZZ
+  elseif a and not a.stale then -- 21.3
+    a.price = price -- the price shown while it waits
+    label, why = "Checking...", "Post waits for the latest listings (the one search this item sent by itself), 5 s at most once it is sent."
   elseif GetTime() < S.armAt then
     label, why = "Ready in 1 s", "Post waits 1 s after a post and after the item in view changes, so a double-click can never post this one."
   elseif not ready() then label, why = "Busy: a moment", "Busy: the Auction House needs a moment"
   elseif not price or price < 1 then label, why = "Enter a price", "Enter a price"
   else
     dep = depositOf(row, dur)
-    if GetMoney() < dep then label, why = "Not enough gold", "Not enough gold for the " .. m(dep) .. " deposit"
+    if GetMoney() < dep * qty then label, why = "Not enough gold", "Not enough gold for the " .. m(dep * qty) .. " deposit"
     elseif not inSlot(row) then label, why = "It moved in your bags", "It moved in your bags: wait a moment"
     elseif not (C_AuctionHouse.IsSellItemValid(row.loc, false)
       and C_AuctionHouse.GetItemCommodityStatus(row.loc) == Enum.ItemCommodityStatus.Item) then
       label, why = "Blizzard won't take it", "Blizzard won't take this item"
     end
   end
-  pb.post = not why and { loc = row.loc, guid = row.guid, dur = dur, qty = 1, buyout = price, dep = dep, link = row.link,
+  pb.post = not why and { loc = row.loc, guid = row.guid, dur = dur, buyout = price, dep = dep, link = row.link,
     key = row.key, id = row.id, name = row.name, bag = row.bag, slot = row.slot, icon = row.icon, quality = row.quality, m = row.m,
-    chosen = chosen, lot = row.lot } or nil
+    chosen = chosen, lot = row.lot, qty = qty, cands = qty > 1 and cs or nil } or nil
   pb:SetEnabled(pb.post ~= nil)
-  pb:SetText(label or ("Post · " .. ex(price)))
-  pb.tooltipText = why or ("Posts this one item for " .. DURS[dur] .. " at " .. ex(price) .. ". AH action: 1 auction.")
+  pb:SetText(label or (qty > 1 and ("Post all " .. qty) or ("Post · " .. ex(price))))
+  pb.tooltipText = why or (qty > 1 and ("Posts all " .. qty .. " copies for " .. DURS[dur] .. " at " .. ex(price) .. " each, "
+    .. ex(price * qty) .. " in all. AH action: 1 post of " .. qty .. " auctions.")
+    or ("Posts this one item for " .. DURS[dur] .. " at " .. ex(price) .. ". AH action: 1 auction."))
   pb.check:SetShown(kind == "posted")
 end
 
@@ -1331,6 +1491,8 @@ local CARD_TIP = {
 }
 local function paintStrip(row, price, chosen, blizz, nb)
   local mm, item = row.m, row.kind == "item" and not posting(row)
+  local cs, all = copiesOf(row)
+  local qty = S.one[row.guid] and 1 or all -- 21.4: every copy unless "1" is chosen
   for k, name in ipairs(CARDS) do
     local cd = P.cards[k]
     local p = mm and mm.pts[name]
@@ -1357,27 +1519,35 @@ local function paintStrip(row, price, chosen, blizz, nb)
   setBoxes(price)
   for _, b in ipairs(P.boxes) do if item then b:Enable() else b:Disable() end end -- EditBox: Enable / Disable
   local mk = row.kind ~= "stack" and make(price, mm and mm.basis)
+  for k = 2, qty do local b = make(price, cs[k].m and cs[k].m.basis); mk = mk and b and mk + b end -- each copy's own cost
   P.make:SetText(mk and ui.signed(mk) or colored("sec", "-"))
-  P.make.tipText = mm and mm.basis and ("After the " .. math.floor(QF.cut() * 100 + 0.5) .. "% cut, over your cost of " .. ex(mm.basis)
+  P.make.tipText = mk and qty > 1 and ("After the " .. math.floor(QF.cut() * 100 + 0.5) .. "% cut, over each copy's own cost, for all "
+    .. qty .. ". The deposits come back if they sell.")
+    or mm and mm.basis and ("After the " .. math.floor(QF.cut() * 100 + 0.5) .. "% cut, over your cost of " .. ex(mm.basis)
     .. ". The deposit comes back if it sells.") or "No cost is known for it (farmed, or not in your log)."
   local dur = QF.db.opt.sellDur
   P.dep:SetShown(row.kind ~= "stack")
   if row.kind ~= "stack" then
     local dep = depositOf(row, dur)
-    P.dep:SetText("Deposit " .. m(dep) .. ", back if sold")
-    P.dep.tipText = "Deposit for " .. DURS[dur] .. ", about " .. m(dep) .. "."
+    P.dep:SetText("Deposit " .. m(dep * qty) .. (qty > 1 and (" for all " .. qty) or ", back if sold"))
+    P.dep.tipText = "Deposit for " .. DURS[dur] .. ", about " .. m(dep) .. (qty > 1 and (" each, " .. m(dep * qty) .. " for all " .. qty) or "") .. "."
       .. (mm and mm.basis and (" Break-even " .. ex(Core.breakEven(mm.basis, QF.cut())) .. ".")
         or (mm and (mm.fx.vendor or 0) > 0 and (" · vendor pays " .. m(mm.fx.vendor)) or ""))
   end
   P.boxTip = mm and (mm.basis and (" Break-even is " .. ex(Core.breakEven(mm.basis, QF.cut())) .. ".")
     or ((mm.fx.vendor or 0) > 0 and (" A vendor pays " .. ex(mm.fx.vendor) .. ".")) or "") or ""
   -- the reason, the duration, Post and its status
-  local why, amber = whyOf(row, price, chosen, nb)
-  P.why:SetText(why)
+  local extra = qty > 1 and (" " .. qty .. " copies: " .. ex(price * qty) .. " in all.") or ""
+  local why, amber = whyOf(row, price, chosen, nb, extra)
+  if qty > 1 and lines12(why .. extra, 464) > 2 then extra = " All " .. qty .. ": " .. ex(price * qty) .. "." end -- the short form
+  P.why:SetText(why .. extra)
   P.why:SetTextColor(ui.rgb(amber and C.warn or C.body))
   P.dur:set(dur)
-  arm(row, price, chosen, blizz)
-  local text, color, check = statusOf(row, blizz)
+  P.all:SetShown(all > 1) -- "1 / all" (21.4), Post narrower beside it
+  P.all:set(qty > 1 and 2 or 1)
+  pb:SetWidth(all > 1 and 183 or 240)
+  arm(row, price, chosen, blizz, cs, qty)
+  local text, color, check = statusOf(row, blizz, price, qty)
   P.statusCheck:SetShown(check == true)
   P.status:ClearAllPoints()
   P.status:SetPoint("TOPLEFT", check and 500 or 486, -92)
@@ -1414,6 +1584,7 @@ end
 
 local function paintBags()
   local n, row = #rows, focusRow()
+  arrive(row) -- 21.1: an item that has just come into view sends its one search
   T.order:SetShown(n > 0)
   ui.relabel(T.order, S.sort == "profit" and "Most profit" or "Bag order")
   T.order:SetWidth(math.ceil(T.order:GetFontString():GetStringWidth()) + 17)
@@ -1446,7 +1617,7 @@ function paint()
   T.view.parts[2]:SetText("Your auctions" .. (S.owned and (" " .. #S.owned) or ""))
   fitSeg(T.view, 24)
   paintNotice()
-  if bagsOn then paintBags() else T.order:Hide(); paintAuctions() end
+  if bagsOn then paintBags() else S.seen = nil; T.order:Hide(); paintAuctions() end -- back to In your bags: an arrival
 end
 
 -- The Most profit order (P3 4.4), fixed when chosen or shown: You make, highest first; no basis, then stackables last.
@@ -1504,14 +1675,10 @@ function refresh()
 end
 
 -- Clicks that send ---------------------------------------------------------------------------------------------------
--- Check nearby now (7.6): one browse for this type, slot, quality and the Levels range; Snipe is told first.
-local function checkNow()
-  local row = focusRow()
-  if not (row and row.kind == "item" and row.m) then return end
-  if not QF.ahOpen then return caption(AH_ONLY, AH_ONLY) end
-  if not ready() then return caption(BUSY, "Busy: the Auction House needs a moment") end
+-- Check nearby now's one browse (7.6) for this row: its type, slot, quality and the Levels range; Snipe is told first.
+-- The caller checked the AH and the throttle.
+local function sendNear(row)
   local fx, x = row.m.fx, QF.db.opt.sellRange
-  if not (row.m.gear and fx.req) then return end
   local classes = fx.class == 4 and { 4, { class = 4, sub = fx.sub }, { class = 4, inv = fx.inv == 20 and 5 or fx.inv } }
     or { { class = fx.class, sub = fx.sub } }
   local quality = fx.q or row.quality
@@ -1520,19 +1687,79 @@ local function checkNow()
   C_AuctionHouse.SendBrowseQuery(q)
   S.check = { guid = row.guid, x = x, waiting = true,
     q = { classes = q.itemClassFilters, qualities = { [quality] = true }, minLevel = q.minLevel, maxLevel = q.maxLevel } }
+  local k = "near:" .. row.guid .. ":" .. x
+  S.checked[k], S.noFresh[k] = GetTime(), nil
   stop(S.capTok)
   S.cap = nil
+end
+local function checkNow()
+  local row = focusRow()
+  if not (row and row.kind == "item" and row.m) then return end
+  if not QF.ahOpen then return caption(AH_ONLY, AH_ONLY) end
+  if not ready() then return caption(BUSY, "Busy: the Auction House needs a moment") end
+  if not (row.m.gear and row.m.fx.req) then return end
+  sendNear(row)
   paint()
 end
 
 -- Check this item now (7.6): one item search for the generic key (every suffix).
+local function sendItem(row)
+  C_AuctionHouse.SendSearchQuery(C_AuctionHouse.MakeItemKey(row.id), SORT, true)
+  local k = "item:" .. row.id
+  S.checked[k], S.noFresh[k] = GetTime(), nil
+end
 local function checkItem()
   local row = focusRow()
   if not (row and row.m) then return end
   if not QF.ahOpen then return caption(AH_ONLY, AH_ONLY) end
   if not ready() then return caption(BUSY, "Busy: the Auction House needs a moment") end
-  C_AuctionHouse.SendSearchQuery(C_AuctionHouse.MakeItemKey(row.id), SORT, true)
+  sendItem(row)
   paint()
+end
+
+-- The one search an item that comes into view sends by itself (21.1-21.3). Post waits for its answer, 5 s at most
+-- once it is sent; with no answer, a failure or a replaced browse it unlocks and the line under Post says the prices
+-- are the scan's (also when that item comes back into view under 60 s, until a search of that kind is sent again).
+local function autoEnd(a, ok)
+  if S.auto[a.guid] ~= a then return end
+  stop(a.tok)
+  S.auto[a.guid] = not ok and { guid = a.guid, row = a.row, k = a.k, stale = true } or nil
+  S.noFresh[a.k] = not ok or nil
+  if ok and not a.stale then S.moved = { guid = a.guid, price = a.price } end
+end
+local function autoWait(a) stop(a.tok); a.tok = after(5, function() autoEnd(a, false); if paint then paint() end end) end
+local function autoSend(a)
+  a.sent = true
+  if a.kind == "near" then sendNear(a.row) else sendItem(a.row) end
+  autoWait(a)
+end
+-- Every paint of In your bags passes the item in view; a new one (with the AH open) is an arrival: one search, the
+-- browse for gear, else the item search; none for a stack, a posted or posting tile, or under 60 s after the same
+-- kind of check of it. The throttle not ready: it waits for THROTTLED_SYSTEM_READY, the only one waiting. While a
+-- post is unresolved nothing comes into view: the item in view when it resolves is the arrival (so no search goes out
+-- between the auctions of a Post all).
+local function recent(k) return GetTime() - (S.checked[k] or -60) < 60 end
+-- At each arrival (21.3) a search still waiting for the throttle is cancelled and the last-scan words go; a sent one
+-- runs on to its answer or its 5 s, so an item back in view before then has its wait again (its check is under 60 s
+-- old: arrive leaves it), and one back after a 5 s with no answer has the last-scan words again (S.noFresh).
+function arrive(row)
+  if S.pend then return end
+  local key = QF.ahOpen and row and row.guid or nil
+  if key == S.seen then return end
+  S.seen = key
+  for g, a in pairs(S.auto) do if not a.sent then stop(a.tok); S.auto[g] = nil end end
+  if not (key and postable(row) and row.m) then return end
+  local fx = row.m.fx
+  local kind = row.m.gear and fx.req and "near" or "item"
+  local k = kind == "near" and ("near:" .. row.guid .. ":" .. QF.db.opt.sellRange) or ("item:" .. row.id)
+  if recent(k) then
+    if S.noFresh[k] then S.auto[key] = { guid = key, row = row, k = k, stale = true } end -- still the scan's prices
+    return
+  end
+  local a = { guid = key, row = row, kind = kind, k = k }
+  S.auto[key] = a
+  autoWait(a)
+  if ready() then autoSend(a) end
 end
 
 -- Events --------------------------------------------------------------------------------------------------------------
@@ -1562,7 +1789,11 @@ function ev.ITEM_SEARCH_RESULTS_UPDATED(itemKey)
   end
   local ks = Core.itemKeyString(itemKey)
   S.lows[ks] = { low = low, n = n, t = QF.now() }
-  if (itemKey.itemLevel or 0) == 0 and (itemKey.itemSuffix or 0) == 0 then S.liveItem[itemKey.itemID] = { at = QF.now(), list = list } end
+  if (itemKey.itemLevel or 0) == 0 and (itemKey.itemSuffix or 0) == 0 then
+    S.liveItem[itemKey.itemID] = { at = QF.now(), list = list }
+    -- answered (21.3), also by the button's search while it waits; a later answer also clears the last-scan words
+    for _, a in pairs(S.auto) do if a.row.id == itemKey.itemID and (a.stale or a.kind == "item") then autoEnd(a, true) end end
+  end
   if S.waiting == ks then S.waiting, S.status = nil, nil end
   live()
 end
@@ -1579,6 +1810,7 @@ function ev.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
     local k = b.itemKey
     local info = C_AuctionHouse.GetItemKeyInfo(k)
     if not Core.fits(ck.q, QF.factsFor(k.itemID, k, info and info.quality)) then
+      if S.auto[ck.guid] then autoEnd(S.auto[ck.guid], false) end
       return caption("Replaced: press again", "Replaced by another search: press Check nearby now again")
     end
   end
@@ -1600,11 +1832,13 @@ function ev.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
     end
   end
   S.live[ck.guid] = { x = ck.x, at = QF.now(), full = C_AuctionHouse.HasFullBrowseResults(), list = list }
+  if S.auto[ck.guid] then autoEnd(S.auto[ck.guid], true) end -- answered (21.3)
   live()
 end
 function ev.AUCTION_HOUSE_BROWSE_FAILURE()
   if S.check and S.check.waiting then
     S.check.waiting = false
+    if S.auto[S.check.guid] then autoEnd(S.auto[S.check.guid], false) end
     caption("Failed: press again", "The search failed: press Check nearby now again")
   end
 end
@@ -1660,8 +1894,15 @@ function ev.AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED()
     paint()
   end
 end
-function ev.AUCTION_HOUSE_THROTTLED_SYSTEM_READY() paint() end
-ev.BAG_UPDATE_DELAYED = live
+function ev.AUCTION_HOUSE_THROTTLED_SYSTEM_READY()
+  local a = S.auto[S.focus] -- 21.1: the arrival's one search, sent now only if that item is still the one in view
+  if a and not (a.sent or a.stale) and a.guid == S.seen and page and page:IsVisible() and S.view == "bags"
+    and QF.ahOpen and ready() then
+    if recent(a.k) then a.sent = true else autoSend(a) end -- a click sent the same search meanwhile: its answer ends the wait
+  end
+  paint()
+end
+function ev.BAG_UPDATE_DELAYED() pair(S.pend); live() end -- a copy gone: a CREATED that came first books it (21.5)
 function ev.CURSOR_CHANGED() paint() end -- an item dropped in or taken out of Blizzard's Sell slot: Post again or not
 -- names and stack sizes arriving: one refresh for a burst
 local soon
@@ -1691,15 +1932,17 @@ ui.onTick[#ui.onTick + 1] = function() if page and page:IsVisible() then paint()
 -- listings; nothing sent.
 function QF.showSell(name)
   if not page then return end
+  refresh() -- the rows now, before In your bags shows: it comes into view on this item, one arrival (21.1)
   S.view = "bags"
-  if page:IsVisible() then refresh() else ui.showTab("sell") end -- its OnShow refreshes
   for _, row in ipairs(rows) do
     if row.name == name then
       setFocus(row.guid)
       S.body, S.lineOffset = "nearby", 0
-      return paint()
+      if page:IsVisible() then return paint() end
+      return ui.showTab("sell") -- its OnShow refreshes and paints
     end
   end
+  if page:IsVisible() then paint() else ui.showTab("sell") end
   notice(name .. " is not in your bags")
 end
 
@@ -2064,6 +2307,16 @@ local function buildStrip(bv)
   pb:SetSize(240, 44)
   at(pb, s, 486, 44)
   pb:SetText("Post")
+  -- "1 / all" (21.4): Post takes this copy only, or every copy; per item, sends nothing
+  P.all = ui.seg(s, { "1", "all" }, 28, function(i)
+    local row = focusRow()
+    if row then S.one[row.guid] = i == 1 or nil end
+    paint()
+  end, { 24, 28 })
+  at(P.all, s, 673, 52)
+  P.all.tips[1] = "Post this copy only. Sends nothing."
+  P.all.tips[2] = "Post every copy of this item with this suffix, in one click at this price each. Sends nothing."
+  P.all:Hide()
   pb.check = pb:CreateTexture(nil, "OVERLAY")
   pb.check:SetAtlas(ui.CHECK)
   pb.check:SetSize(10, 10)
@@ -2273,7 +2526,9 @@ function ui.buildSell(pg)
       paint()
     end
   end)
-  pg:SetScript("OnHide", function() S.posted, S.released = {}, {} end) -- the placeholders go with the page
+  pg:SetScript("OnHide", function() -- the placeholders go with the page; showing it again is an arrival (21.1)
+    S.posted, S.released, S.seen = {}, {}, nil
+  end)
   -- the page's parts by name (the layout preview's paths and the tests read them)
   pg.top, pg.bags, pg.queue, pg.head, pg.body, pg.strip, pg.empty = T, bagsView, Q.frame, H.frame, B.frame, P.frame, E.frame
   pg.Q, pg.H, pg.B, pg.P, pg.E, pg.A = Q, H, B, P, E, A

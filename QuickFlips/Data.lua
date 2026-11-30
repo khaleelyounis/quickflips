@@ -821,9 +821,12 @@ function ev.AUCTION_HOUSE_PURCHASE_COMPLETED(auctionID)
 end
 
 -- The one CREATED listener that books: SellUI.lua's QF.claimPost says which of its posts this is (nil: not ours, a
--- Blizzard Sell tab post, logged unfilled and filled from the owned auctions below).
+-- Blizzard Sell tab post, logged unfilled and filled from the owned auctions below; false: ours, logged by SellUI.lua
+-- once the copy it made has left the bags).
 function ev.AUCTION_HOUSE_AUCTION_CREATED(auctionID)
-  local e = QF.claimPost and QF.claimPost(auctionID) or {}
+  local e = QF.claimPost and QF.claimPost(auctionID)
+  if e == false then return end
+  e = e or {}
   e.e, e.id = "post", auctionID
   QF.logEvent(e)
 end
@@ -920,11 +923,13 @@ local function stats()
   local mb = function(b) return ("%.2f"):format(b / 1e6) end
   QF.say(("saved data: about %s MB (history %s, snapshot %s, items %s, sales %s, log %s)")
     :format(mb(hB + sB + iB + saB + lB), mb(hB), mb(sB), mb(iB), mb(saB), mb(lB)))
-  -- phase 3: open check 12, from the last Sell post this session (session memory, no request)
+  -- phase 3: open check 12, from the last Sell post this session (session memory, no request); a Post all: how many
+  -- CREATEDs it had (one per auction or one per post, Sell spec 21.5)
   local tr = QF.sell and QF.sell.trace
   local function yn(v) return v == nil and "-" or v and "yes" or "no" end
-  QF.say(tr and ("last Sell post: in its slot after the click: %s · gone from the bags at CREATED: %s · CREATED after %s")
-    :format(yn(tr.here), yn(tr.gone), tr.after and ("%.2f s"):format(tr.after) or "-") or "last Sell post: none this session")
+  QF.say(tr and ("last Sell post: in its slot after the click: %s · gone from the bags at CREATED: %s · CREATED after %s%s")
+    :format(yn(tr.here), yn(tr.gone), tr.after and ("%.2f s"):format(tr.after) or "-",
+      (tr.qty or 1) > 1 and (" · %d CREATED for %d auctions"):format(tr.created or 0, tr.qty) or "") or "last Sell post: none this session")
 end
 
 local function help()

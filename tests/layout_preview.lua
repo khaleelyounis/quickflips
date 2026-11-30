@@ -691,6 +691,11 @@ G = {
     GetItemCommodityStatus = function(loc) local it = slotOf(loc); return it and (it.count and 2 or 1) or 0 end,
     IsSellItemValid = function() return true end,
     CalculateItemDeposit = function(loc, dur) return math.floor(ITEMS[slotOf(loc).id][4] * ({ 0.05, 0.2, 0.6 })[dur]) end,
+    GetAvailablePostCount = function(loc) -- the bags' copies of this item and suffix
+      local it, n = slotOf(loc), 0
+      for _, b in pairs(BAG) do for sl = 1, b.n or 0 do local x = b[sl]; if x and it and x.id == it.id and x.sfx == it.sfx then n = n + 1 end end end
+      return n
+    end,
     GetTimeLeftBandInfo = function(band) return 0, ({ [0] = 1800, 7200, 43200, 172800 })[band] end, -- Short .. VeryLong
     GetNumItemSearchResults = function() return #SEARCH end,
     GetItemSearchResultInfo = function(_, i) return SEARCH[i] end,
@@ -1484,8 +1489,13 @@ end
 local function line(kind) -- the first shown line of a kind in the nearby list
   for _, l in ipairs(sellPage().B.lines) do if l.__shown and l.it and l.it.kind == kind then return l end end
 end
+-- every item "checked under 60 s ago" (spec 21.2): the automatic search of an item coming into view stays out of the
+-- boards that are not about it (sell_checking shows it)
+local function quiet() QF.sell.checked = setmetatable({}, { __index = function() return CLOCK end, __newindex = function() end }) end
 local function fresh() -- a new visit: the six back in the bags, nothing posted or chosen, Jade in focus and armed
   local S = QF.sell
+  quiet()
+  S.auto, S.seen, S.one, S.noFresh, S.moved, S.settle = {}, nil, {}, {}, nil, nil
   S.pend, S.warn, S.late, S.note, S.said, S.cap, S.check = nil, nil, {}, nil, nil, nil, nil
   S.posted, S.released, S.choice, S.custom, S.showAll, S.live, S.liveItem = {}, {}, {}, {}, {}, {}, {}
   S.sort, S.order, S.body, S.lineOffset, S.page = "bag", nil, "nearby", 0, 1
@@ -1516,6 +1526,7 @@ for i, c in pairs(SELL.checked) do
   QF.sell.lows[Core.itemKeyString(OWNED[i].itemKey)] = { low = c[1] or nil, n = c[1] and 3 or 0, t = NOW - c[2] * 60 }
 end
 sellBag()
+quiet()
 state("sell_focus", function() -- the default board: Jade in focus, Suggested, Levels +-10, your suffix only, Post armed
   if not press("Sell") then return "no Sell tab" end
   fresh()
@@ -1523,6 +1534,24 @@ state("sell_focus", function() -- the default board: Jade in focus, Suggested, L
 end)
 state("sell_after_post", function() -- board A: Jade posted (its CREATED), Gauntlets in focus, held 1 s, the status
   return post()
+end)
+fresh()
+state("sell_checking", function() -- 21.3: the Gauntlets come into view and send their one search: Post waits for it
+  QF.sell.checked = {}
+  QF.showSell(GAUNT)
+  tick(1)
+  local pb = sellPage().post
+  if pb.post or not QF.sell.auto then return "Post is not waiting for the search: " .. tostring(pb.tooltipText) end
+end)
+fresh()
+state("sell_post_all", function() -- 21.4: three Jade Legplates of the Champion, each with its own lot: Post all 3, the totals
+  sellBag({ [7] = { id = 14920, sfx = "of the Champion", guid = "Item-7", nb = true }, [8] = { id = 14920, sfx = "of the Champion", guid = "Item-8", nb = true } })
+  for _ = 1, 2 do QF.logEvent({ e = "buy", name = JADE, link = NB.link(14920, "of the Champion"), key = NB.key(14920, "of the Champion"), amt = 30000 }) end
+  bagsChanged()
+  QF.showSell(JADE)
+  tick(1)
+  local p = sellPage().post.post
+  if not (p and p.qty == 3) then return "Post all 3 is not armed: " .. tostring(sellPage().post.tooltipText) end
 end)
 fresh()
 state("sell_nofair", function() QF.showSell(PAUL); tick(1) end) -- board B

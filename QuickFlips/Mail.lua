@@ -66,7 +66,7 @@ function QF.ledger()
   local cancels = r.cancels -- your cancelled asks by itemID, for the scan's sale pairing (Scan.lua mine)
   r.cancels = {}
   for _, x in ipairs(cancels) do add(r.cancels, x.key, { ask = x.ask, t = x.t }) end
-  r.log, r.n, r.at = log, #log, now
+  r.log, r.n, r.at, r.events = log, #log, now, events -- events: time order (Data.lua's yours at the scan)
   cache = r
   return r
 end

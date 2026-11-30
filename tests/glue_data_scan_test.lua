@@ -1557,6 +1557,54 @@ T("2a layers 1 and 2 from scan data: the snapshot's listings less asks and the j
   eq(QF.fair("3842", 3842, c, 11000).no, 4, "phase 1's rule: the newest point's 5 listings less your one post")
 end)
 
+T("Sell focus (V2_SELL_FOCUS_SPEC 7.2, 7.3): ctx().mine is your posts up at the scan; similarListings marks, never removes; the own layer leaves Yours out", function()
+  local W = login(newWorld(nil))
+  W.fire("AUCTION_HOUSE_SHOW")
+  local six = {}
+  for i = 0, 4 do six[#six + 1] = row(3842, "Green Iron Leggings", nil, 10000 + i * 1000) end
+  six[#six + 1] = row(3842, "Green Iron Leggings", nil, 12000) -- a second listing at 12000: a stranger's
+  W.rows = plus(fillers(), six)
+  W.QF.startScan(); runScan(W)
+  local QF, db = W.QF, W.QF.db
+  local T0, L = db.snap.F.t, link(3842, "Green Iron Leggings")
+  local function lg(e, dt, amt, dur)
+    db.log[#db.log + 1] = { e = e, t = T0 + dt, name = "Green Iron Leggings", key = "3842", link = L, amt = amt, qty = 1, dur = dur,
+      house = "F" }
+  end
+  lg("buy", -7200, 5000); lg("post", -3600, 12000, 2) -- an 8 h post an hour before the scan: up at it
+  lg("buy", -7100, 5000); lg("post", 60, 13000, 2) -- one posted after the scan
+  lg("buy", -7000, 5000); lg("post", -30000, 11000, 1); lg("expired", -22000) -- a 2 h post that ran out long before
+  -- Mail.lua is not loaded here: QF.ledger() as it builds events and the open asks (both 8 h posts are still open)
+  local LG = W.ns.Ledger
+  local led = { events = LG.sortEvents(db.log), asks = { [3842] = { 12000, 13000 } }, sales = {}, cancels = {} }
+  QF.ledger = function() return led end
+  QF.fairChanged()
+  local c = QF.ctx()
+  local mine = c.mine[3842]
+  ok(mine, "yours at the scan, by itemID")
+  eq(table.concat(mine.prices, ","), "12000", "only the post up at the scan"); eq(mine.at["0:12000"], 1, "its part and price")
+  local list, n, marked = QF.similarListings(3842, QF.factsFor(3842), 3, c).list, 0, 0
+  for _, e in ipairs(list) do
+    if e.id == 3842 then
+      n = n + 1
+      ok(e.band and e.lvl ~= false, "band and lvl carried")
+      if e.mine then marked = marked + 1; eq(e.p, 12000) end
+    end
+  end
+  eq(n, 6, "every listing kept: an open ask (13000) no longer removes one"); eq(marked, 1, "one post marks one of the two 12000 listings")
+  -- fair value's own layer: your listing leaves it; your open ask made after the scan removes nothing
+  eq(QF.fair("3842", 3842, c).no, 5, "6 listed less yours")
+  c.mine = {}
+  QF.fairChanged()
+  eq(QF.fair("3842", 3842, c).no, 4, "without the rule: less both open asks (12000 and 13000)")
+  -- memoized on the ledger and the scan: a new scan after your post ran out marks nothing
+  db.snap.F.t = T0 + 9 * 3600
+  QF.fairChanged()
+  eq(next(QF.ctx().mine), nil, "8 h later nothing is up")
+  db.snap.F.t = T0 - 3 * 86400 - 3600
+  eq(next(QF.ctx().mine), nil, "no fresh snapshot: none")
+end)
+
 local function plateItems(w, ids)
   for _, id in ipairs(ids) do ITEMS[id], SUB[id], INV[id], w.base[id] = 4, 4, 7, "Plate " .. id end
 end

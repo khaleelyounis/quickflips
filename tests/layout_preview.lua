@@ -592,19 +592,22 @@ proxyMT.__index = function() return setmetatable({}, proxyMT) end
 proxyMT.__call = function() end
 -- V2Sell / V2SellAuctions: the bags (BAG[bag][slot] = { id, sfx, count, guid }), Your auctions and their cancel costs
 local SELL = dofile(root .. "/tests/fixtures/sell_sample.lua")
+local NB = dofile(root .. "/tests/fixtures/sell_nearby.lua") -- the Sell focus boards' real sample
 for id, it in pairs(SELL.items) do ITEMS[id] = { it[1], it[6] == 7 and 1 or 2, it[3] or 0, it[5], it[8] } end
 local BAG, OWNED, CANCEL, VENDOR = { [0] = {} }, {}, {}, {}
 local SLOTNAME = { [1] = "Head", [3] = "Shoulder", [5] = "Chest", [6] = "Waist", [7] = "Legs", [8] = "Feet", [9] = "Wrist", [10] = "Hands" }
 local function slotOf(loc) local b = BAG[loc.bagID]; return b and b[loc.slotIndex] end
 
 local TIMERS = {}
+local CLOCK = 5000 -- GetTime(); the Sell states move it on (Post's 1 s hold)
 local function elapse(sec) -- the timers of at most sec run once (the Sell tab's 5 s post timeout), the rest stay
   local due = {}
   for i = #TIMERS, 1, -1 do if TIMERS[i].sec <= sec then table.insert(due, 1, table.remove(TIMERS, i)) end end
   for _, t in ipairs(due) do t.fn() end
 end
-local BROWSE = {}
+local BROWSE, SEARCH = {}, {}
 local KEYSFX = {} -- itemSuffix id -> " of the X": the suffixed name GetItemKeyInfo gives a browse row
+local KEYONLY = { [14940] = { "Fine Plate Legguards", 2 } } -- a browse-only item: only GetItemKeyInfo knows it
 
 local ALLOWED = { QuickFlipsDB = true, SLASH_QUICKFLIPS1 = true, QuickFlips_Next = true,
   BINDING_HEADER_QUICKFLIPS = true, BINDING_NAME_QUICKFLIPS_NEXT = true }
@@ -627,7 +630,7 @@ G = {
   issecretvalue = function() return false end,
   ERR_AUCTION_SOLD_S = "A buyer has been found for your auction of %s.",
   debugprofilestop = function() return 0 end,
-  GetTime = function() return 5000 end,
+  GetTime = function() return CLOCK end,
   GetServerTime = function() return NOW end,
   GetMoney = function() return 50000000 end,
   GetBindingKey = function() return "F6" end, -- the user's Next key
@@ -648,8 +651,9 @@ G = {
     GetItemInfo = function(x)
       local id = idOf(x)
       local it = ITEMS[id]
-      if it then return it[1], link(id), it[2], it[3], 0, "Armor", "", it[5] or 1, "", 134000 + id, VENDOR[x] or it[4] end
+      if it and it[1] then return it[1], link(id), it[2], it[3], 0, "Armor", "", it[5] or 1, "", 134000 + id, VENDOR[x] or it[4] end
     end,
+    IsItemDataCachedByID = function(x) local it = ITEMS[idOf(x)]; return it ~= nil and it[1] ~= nil end,
     GetItemInfoInstant = function(x) return idOf(x) end,
     GetItemInventoryTypeByID = function() end,
     GetItemInventorySlotInfo = function(inv) return SLOTNAME[inv] end,
@@ -669,7 +673,8 @@ G = {
     GetContainerNumSlots = function(bag) return BAG[bag] and BAG[bag].n or 0 end,
     GetContainerItemInfo = function(bag, slot)
       local it = BAG[bag] and BAG[bag][slot]
-      if it then return { hyperlink = SELL.link(it.id, it.sfx), iconFileID = 134000 + it.id, quality = ITEMS[it.id][2], isBound = false,
+      local hl = it and (it.nb and NB.link(it.id, it.sfx) or SELL.items[it.id] and SELL.link(it.id, it.sfx) or link(it.id))
+      if it then return { hyperlink = hl, iconFileID = 134000 + it.id, quality = ITEMS[it.id][2], isBound = false,
         itemID = it.id, stackCount = it.count or 1 } end
     end,
   },
@@ -680,13 +685,15 @@ G = {
     IsThrottledMessageSystemReady = function() return true end,
     SupportsCopperValues = function() return true end,
     GetItemKeyInfo = function(k)
-      local it = ITEMS[k.itemID]
+      local it = ITEMS[k.itemID] or KEYONLY[k.itemID]
       if it then return { itemName = it[1] .. (KEYSFX[k.itemSuffix or 0] or ""), quality = it[2], isEquipment = true, isCommodity = false } end
     end,
     GetItemCommodityStatus = function(loc) local it = slotOf(loc); return it and (it.count and 2 or 1) or 0 end,
     IsSellItemValid = function() return true end,
     CalculateItemDeposit = function(loc, dur) return math.floor(ITEMS[slotOf(loc).id][4] * ({ 0.05, 0.2, 0.6 })[dur]) end,
-    GetNumItemSearchResults = function() return 0 end,
+    GetTimeLeftBandInfo = function(band) return 0, ({ [0] = 1800, 7200, 43200, 172800 })[band] end, -- Short .. VeryLong
+    GetNumItemSearchResults = function() return #SEARCH end,
+    GetItemSearchResultInfo = function(_, i) return SEARCH[i] end,
     GetOwnedAuctions = function() return OWNED end,
     GetBrowseResults = function() return BROWSE end,
     HasFullBrowseResults = function() return false end,
@@ -898,9 +905,14 @@ local function ancestor(a, b) -- is a an ancestor of b?
   while p do if p == a then return true end p = p.__parent end
 end
 local function related(a, b) return ancestor(a, b) or ancestor(b, a) end
-local function laidOn(a, b) -- a region anchored onto another (an icon's border) is part of it, not an overlap
-  for _, p in ipairs(a.__points) do if p[2] == b then return true end end
-  for _, p in ipairs(b.__points) do if p[2] == a then return true end end
+local function laidOn(a, b) -- a region anchored onto another (an icon's border, a mark on its corner) is part of it
+  local function on(x, y, depth) -- x anchored to y, or to a region that is itself anchored onto y
+    for _, p in ipairs(x.__points) do
+      local t = p[2]
+      if t == y or (t and depth < 3 and t ~= x.__parent and on(t, y, depth + 1)) then return true end
+    end
+  end
+  return on(a, b, 1) or on(b, a, 1)
 end
 local function esc(s) return (s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")) end
 local function solid(file) return type(file) == "string" and (file:lower():find("white8x8") or file:find("ChatFrameBackground")) end
@@ -1390,42 +1402,54 @@ state("market_empty", function() -- no item chosen and no scan lists yet
   if box then box.__text = "" end -- as before any choice; showMarket(nil) keeps the last text
 end)
 
--- V2Sell.dc.html and V2SellAuctions.dc.html (docs/V2_PHASE3_SPEC.md 16): the bags of the Sell mockup, their similar
--- listings at a scan 35 min ago, the ledger's lots and the mockup's 23 auctions, 6 of them checked
+-- V2SellFocus, V2SellFocusStates and SellFocusPanel (docs/V2_SELL_FOCUS_SPEC.md 16): the user's six bag items and every
+-- listing near them (tests/fixtures/sell_nearby.lua), the scan 4 h 25 min before, their log and fair values; Your
+-- auctions from the Sell mockup's 23 auctions (tests/fixtures/sell_sample.lua), 6 of them checked
 local Core = ns.Core
-local sellMarket = QF.market
-QF.market = function(key, id, c, price)
-  local itemID = id or tonumber(tostring(key or ""):match("^(%d+)"))
-  if itemID and SELL.items[itemID] then
-    local f = SELL.market(itemID)
-    return f.v, f.ev, 8, nil, f
-  end
-  return sellMarket(key, id, c, price)
+local KEEP = { now = NOW, log = QF.db.log, snap = QF.db.snap.F, market = QF.market, lastScan = QF.db.lastScan }
+NOW = NB.now
+for id, it in pairs(NB.items) do
+  local f, i = {}, 0
+  for x in (it[2] .. ":"):gmatch("([^:]*):") do i = i + 1; f[i] = tonumber(x) end
+  ITEMS[id] = { it[1] or nil, 2, f[6] or 0, f[8] or 0 } -- no name: not cached, so the plain label shows
+  QF.db.items[id] = it[2]
 end
-for id in pairs(SELL.items) do QF.db.items[id] = SELL.facts(id) end
+ITEMS[2772] = { "Iron Ore", 1, 0, 150, 20 }
 for i, a in ipairs(SELL.owned) do
   ITEMS[9400 + i] = { a[1], 2, 55, a[7] * 5 } -- vendor x 0.2: a new 8 h deposit equal to the cancel cost
   QF.db.items[9400 + i] = ("4:4:%d:2:50:55:50:%d"):format(a[2], a[7] * 5)
 end
 QF.loadItems()
-QF.db.snap.F.i = SELL.snap(Core)
-for k, v in pairs(SELL.history(TODAY)) do QF.db.h.F[k] = v end
-for name, b in pairs(SELL.SFX) do QF.learnSuffix("X " .. name, "X", nil, "1:b" .. b) end
+QF.db.snap.F = { t = NB.scanAt, n = 997, u = "", i = NB.snap(Core) }
+for id, s in pairs(NB.h) do QF.db.h.F[tostring(id)] = s end
+for name, part in pairs(NB.SFX) do QF.learnSuffix("X " .. name, "X", nil, "1:" .. part) end
+local FAIR = {}
+for _, b in ipairs(NB.bag) do FAIR[b.id] = b.fair end
+QF.market = function(key, id, c, price)
+  local itemID = id or tonumber(tostring(key or ""):match("^(%d+)"))
+  local f = FAIR[itemID]
+  if f then
+    local x = { has = true, gear = true }
+    for k, v in pairs(f) do x[k] = v end
+    local req = QF.factsFor(itemID, nil, nil, true).req
+    x.range = "req. " .. (req - 3) .. "-" .. (req + 3)
+    return x.v, x.ev, 8, nil, x
+  end
+  return KEEP.market(key, id, c, price)
+end
+-- the log: the fixture's (the six's buys, posts and expiries, your other posts, past sales), then Your auctions' lots
+QF.db.log = {}
+for i, e in ipairs(NB.log) do
+  local x = { house = "F" }
+  for k, v in pairs(e) do x[k] = v end
+  QF.db.log[i] = x
+end
 local function sellEv(daysAgo, e, name, extra)
   local r = { t = NOW - math.floor(daysAgo * D), e = e, name = name, house = "F" }
   for k, v in pairs(extra or {}) do r[k] = v end
   QF.db.log[#QF.db.log + 1] = r
 end
-for i, b in ipairs(SELL.bag) do
-  if b[3] then sellEv(0.2 - i * 0.01, "buy", SELL.name(b[1], b[2]), { amt = b[3], link = SELL.link(b[1], b[2]), key = SELL.key(b[1], b[2]) }) end
-end
-local CMD = { link = SELL.link(9302, "of the Champion"), key = SELL.key(9302, "of the Champion") }
-for k = 1, 2 do -- "you sold 2 at 12g 99s": the Commander's Leggings' last sale
-  sellEv(9 - k, "buy", ITEMS[9302][1] .. " of the Champion", { amt = 50000, link = CMD.link, key = CMD.key })
-  sellEv(8.9 - k, "post", ITEMS[9302][1] .. " of the Champion", { amt = 129900, dep = 3300, link = CMD.link, key = CMD.key, fair = 117900 })
-  sellEv(8.5 - k, "sold", ITEMS[9302][1] .. " of the Champion", { amt = 123405 })
-end
-sellEv(0.1, "buy", ITEMS[9324][1], { amt = 31000, link = SELL.link(9324), key = "9324" }) -- the step 3 item: break-even 3g 26s 32c
+OWNED = {}
 for i, a in ipairs(SELL.owned) do
   local id = 9400 + i
   sellEv(3 - i * 0.01, "buy", a[1], { amt = a[4], link = link(id), key = tostring(id) })
@@ -1437,18 +1461,53 @@ for i, a in ipairs(SELL.owned) do
     status = a[8] and 1 or 0, quantity = 1, buyoutAmount = a[3], timeLeftSeconds = a[6] and a[6] + 120 }
   CANCEL[7000 + i] = a[7]
 end
+table.sort(QF.db.log, function(a, b) return a.t < b.t end)
+local LOG0 = {} -- the log as built: each fresh visit starts from it (a state's posts consume the lots)
+for i, e in ipairs(QF.db.log) do LOG0[i] = e end
+QF.fire(QF.onLog, {})
 QF.fairChanged()
+local NAMES = {}
+for i, b in ipairs(NB.bag) do NAMES[i] = NB.name(b.id, b.sfx) end
+local JADE, GAUNT, REV, CROWN, LEGS, PAUL = unpack(NAMES)
 local function sellBag(extra)
   BAG[0] = { n = 16 }
-  for i, b in ipairs(SELL.bag) do BAG[0][i] = { id = b[1], sfx = b[2], count = b[4], guid = "Item-" .. i } end
+  for i, b in ipairs(NB.bag) do BAG[0][i] = { id = b.id, sfx = b.sfx, guid = "Item-" .. i, nb = true } end
   for k, v in pairs(extra or {}) do BAG[0][k] = v end
 end
 local function sellPage() return QF.ui.pages.sell end
-local function bagRow(i) return sellPage().bagList.rows[i] end
 local function bagsChanged() fire("BAG_UPDATE_DELAYED") end
-local function unpend() -- the post or confirm a state left: gone, as after its CREATED or timeout
-  QF.sell.pend, QF.sell.warn, QF.sell.late, QF.sell.note = nil, nil, {}, nil
-  TIMERS = {}
+local function tick(sec) -- the clock on: Post's 1 s hold runs out, its repaint and the 1 s ticker's
+  CLOCK = CLOCK + sec
+  elapse(sec)
+  fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+end
+local function line(kind) -- the first shown line of a kind in the nearby list
+  for _, l in ipairs(sellPage().B.lines) do if l.__shown and l.it and l.it.kind == kind then return l end end
+end
+local function fresh() -- a new visit: the six back in the bags, nothing posted or chosen, Jade in focus and armed
+  local S = QF.sell
+  S.pend, S.warn, S.late, S.note, S.said, S.cap, S.check = nil, nil, {}, nil, nil, nil, nil
+  S.posted, S.released, S.choice, S.custom, S.showAll, S.live, S.liveItem = {}, {}, {}, {}, {}, {}, {}
+  S.sort, S.order, S.body, S.lineOffset, S.page = "bag", nil, "nearby", 0, 1
+  local o = QF.db.opt
+  o.sellRange, o.sellFold3, o.sellDur = 10, false, 2
+  TIMERS, BROWSE, SEARCH = {}, {}, {}
+  QF.db.log = {}
+  for i, e in ipairs(LOG0) do QF.db.log[i] = e end
+  QF.fire(QF.onLog, {})
+  QF.fairChanged()
+  sellBag()
+  bagsChanged()
+  QF.showSell(JADE)
+  tick(1)
+end
+local function post() -- a click on Post, its item gone, its CREATED
+  local pb = sellPage().post
+  if not pb.post then return "Post is not armed: " .. tostring(pb.tooltipText) end
+  local slot = pb.post.slot
+  click(pb)
+  BAG[0][slot] = nil
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 5000 + slot)
   bagsChanged()
 end
 fire("OWNED_AUCTIONS_UPDATED")
@@ -1457,124 +1516,169 @@ for i, c in pairs(SELL.checked) do
   QF.sell.lows[Core.itemKeyString(OWNED[i].itemKey)] = { low = c[1] or nil, n = c[1] and 3 or 0, t = NOW - c[2] * 60 }
 end
 sellBag()
-state("sell_bags", function() -- the Sell mockup: Lofty selected, details shown, the Commander's Leggings posted 8 h at 12g 99s
+state("sell_focus", function() -- the default board: Jade in focus, Suggested, Levels +-10, your suffix only, Post armed
   if not press("Sell") then return "no Sell tab" end
-  local pb = bagRow(2).pb
-  if not pb.post then return "row 2's Post is not armed: " .. tostring(pb.tooltipText) end
-  click(pb)
-  BAG[0][2] = nil
-  fire("AUCTION_HOUSE_AUCTION_CREATED", 5001)
-  click(bagRow(1))
+  fresh()
+  if not sellPage().post.post then return "Post not armed: " .. tostring(sellPage().post.tooltipText) end
 end)
-do -- every sample row's reasoning (and the detail's other lines) in each mode: nothing cut (9.4: at most 3 lines)
-  local bad = {}
-  for _, mode in ipairs({ "Quick", "Fair", "Your usual", "Suggested" }) do
-    press(mode)
-    for _, b in ipairs(SELL.bag) do
-      QF.showSell(SELL.name(b[1], b[2]))
-      local D = sellPage().D
-      for _, k in ipairs({ "why", "meta", "hist", "dep", "scope", "cap" }) do
-        local r = D[k].__shown and measure(D[k])
-        if r and r.cut then bad[#bad + 1] = ("2 truncated: %s %s %s (%s)"):format(mode, SELL.name(b[1], b[2]), k, r.cut) end
-      end
-    end
-  end
-  report[#report + 1] = ("== sell_why (every bag row in each mode, not drawn): %d issue(s)"):format(#bad)
-  for _, x in ipairs(bad) do report[#report + 1] = x end
-  report[#report + 1] = ""
-  print(("sell_why: %d lint issue(s)"):format(#bad))
-  sellPage().bagList.offset = 0
-  click(bagRow(1))
-end
-state("sell_hidden", function() -- details hidden: 11 rows
-  if not press("Hide details") then return "no Hide details" end
+state("sell_after_post", function() -- board A: Jade posted (its CREATED), Gauntlets in focus, held 1 s, the status
+  return post()
 end)
-press("Show details")
-state("sell_posting", function() -- the Emerald Breastplate posting: every other Post greyed
-  click(bagRow(3).pb)
+fresh()
+state("sell_nofair", function() QF.showSell(PAUL); tick(1) end) -- board B
+state("sell_blizzard", function() -- board C: the Templar Crown in Blizzard's own Sell slot
+  blizzSell = { bagID = 0, slotIndex = 4 }
+  fire("CURSOR_CHANGED")
+  QF.showSell(CROWN)
+  tick(1)
 end)
-unpend()
-state("sell_confirm", function()
-  click(bagRow(3).pb)
-  fire("AUCTION_HOUSE_POST_WARNING")
-end)
-unpend()
-state("sell_notice", function() -- no CREATED in 5 s
-  click(bagRow(3).pb)
-  elapse(5)
-end)
-unpend()
-state("sell_held", function() click(bagRow(4)) end)
-state("sell_noprice", function() click(bagRow(5)) end)
-state("sell_step3", function() -- a recipe with nothing similar listed: the price starts at break-even, outlined in gold
-  sellBag({ [10] = { id = 9324, guid = "Item-10" } })
-  bagsChanged()
-  QF.showSell(ITEMS[9324][1])
-end)
-sellBag()
-bagsChanged()
-sellPage().bagList.offset = 0
-state("sell_quick", function()
-  click(bagRow(1))
-  if not press("Quick") then return "no Quick" end
-end)
-press("Suggested")
-state("sell_typed", function() -- 2g 00s typed on the Lofty Legguards: under break-even
-  click(bagRow(1))
-  local b = sellPage().D.boxes
+blizzSell = nil
+state("sell_quick", function() QF.showSell(JADE); tick(1); if not press("Quick") then return "no Quick card" end end)
+state("sell_typed", function() -- 2g 00s typed on Jade: under break-even
+  press("Suggested")
+  local b = sellPage().P.boxes
   b[1].__text, b[2].__text, b[3].__text = "2", "00", "00"
   b[1].__scripts.OnTextChanged(b[1], true)
 end)
-press("Suggested")
-state("sell_live", function() -- Check now's live set: 8 rows, not every page ("First 500 only.")
-  click(bagRow(1))
-  for k, p in ipairs({ 18700, 25500, 50000, 62100, 64500, 70000, 79900, 100000 }) do
-    local id = ({ 9311, 9312, 9313, 9301, 9301, 9301, 9312, 9314 })[k]
-    local sx = ({ 0, 0, 0, 904, 902, 905, 0, 0 })[k] -- the Lofty Legguards of Magic, of the Champion and of the Beast
-    BROWSE[k] = { itemKey = { itemID = id, itemLevel = 55, itemSuffix = sx, battlePetSpeciesID = 0 }, minPrice = p, totalQuantity = 1,
-      containsOwnerItem = false }
-  end
-  for name, id in pairs(SELL.SFX) do KEYSFX[id], QF.db.sfxId[id] = " " .. name, nil end -- learned from the rows' names
-  if not press("Check now") then return "no Check now" end
+fresh()
+state("sell_posting", function() click(sellPage().post) end) -- no CREATED yet
+fresh()
+state("sell_confirm", function() click(sellPage().post); fire("AUCTION_HOUSE_POST_WARNING") end)
+fresh()
+state("sell_failed", function() click(sellPage().post); fire("UI_ERROR_MESSAGE", 1, "Item not found") end)
+fresh()
+state("sell_stack", function() -- an Iron Ore x35 stack at the end of the queue, in focus
+  sellBag({ [7] = { id = 2772, count = 35, guid = "Item-7" } })
+  bagsChanged()
+  QF.showSell("Iron Ore")
+end)
+fresh()
+state("sell_noscan", function() -- the snapshot 4 days old
+  QF.db.snap.F.t = NOW - 4 * D
+  QF.fairChanged()
+  bagsChanged()
+  press("Sell") -- the header repaints with the tab, so its scan line ages too
+end)
+QF.db.snap.F.t = NB.scanAt
+QF.fairChanged()
+fresh()
+state("sell_search_outcome", function() -- another search answered: "Replaced: press again" for 8 s
+  if not press("Check nearby now") then return "no Check nearby now" end
+  BROWSE[1] = { itemKey = { itemID = 9104, itemLevel = 55, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 100000, totalQuantity = 1 }
   fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
-  KEYSFX = {}
 end)
-QF.sell.live = {}
-bagsChanged()
-state("sell_same", function() -- Same suffix only: no other "of the Defender" is listed
-  click(bagRow(1))
-  click(sellPage().D.sameBox)
+fresh()
+state("sell_live", function() -- Check nearby now's answer for Jade: 8 rows (4 with "of the Champion"), not every page ("First 500 only.")
+  if not press("Check nearby now") then return "no Check nearby now" end
+  for k, r in ipairs({ { 10208, 13900, 20, 12753 }, { 14850, 15800, 3 }, { 10133, 24500, 7, 12753 }, { 8280, 11700, 12 }, { 14920, 19900, 5 },
+    { 14920, 69999, 1, 12753 }, { 14940, 16900, 2, 12753 }, { 12414, 30000, 4 } }) do
+    BROWSE[k] = { itemKey = { itemID = r[1], itemLevel = 50, itemSuffix = r[4] or 0, battlePetSpeciesID = 0 }, minPrice = r[2], totalQuantity = r[3],
+      containsOwnerItem = false } -- Jade's own post came back to the bags, so its 6g 99s 99c row is another seller's
+  end
+  QF.db.sfxId[12753] = "of the Champion"
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
 end)
-click(sellPage().D.sameBox)
-state("sell_blizzard", function() -- the Emerald Breastplate in Blizzard's own Sell slot: its Post off, its row says why
-  blizzSell = { bagID = 0, slotIndex = 3 }
-  fire("CURSOR_CHANGED")
-  click(bagRow(3))
+fresh()
+state("sell_item_checked", function() -- Check this item now on the Gauntlets: every live listing, its time left
+  QF.showSell(GAUNT)
+  tick(1)
+  if not press("Check this item now") then return "no Check this item now" end
+  for k, r in ipairs({ { 39899, 3, true, "of the Champion" }, { 40000, 1, false, "of the Champion" }, { 40000, 1, false, "of the Champion" },
+    { 40000, 2, false, "of the Champion" }, { 19300, 2, false, "of the Wolf" }, { 33000, 2, false, "of the Bear" } }) do
+    SEARCH[k] = { auctionID = 800 + k, buyoutAmount = r[1], quantity = 1, timeLeft = r[2], containsOwnerItem = r[3],
+      itemLink = NB.link(10380, r[4]) }
+  end
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10380, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
 end)
-blizzSell = nil
-bagsChanged()
-state("sell_stack", function() click(bagRow(7)) end)
-state("sell_profit", function()
-  click(bagRow(1))
-  if not press("Sort: Bag order") then return "no Sort link" end
+fresh()
+state("sell_suffix_none", function() -- Commander's Leggings at Levels +-2: nothing with "of Holy Wrath" near, said plainly
+  QF.db.opt.sellRange = 2
+  QF.showSell(LEGS)
+  tick(1)
+  if not line("note") then return "no note" end
 end)
-press("Sort: Most profit")
-state("sell_closed", function() -- floating away from the AH: Post, Check now and Check this item now disabled
+fresh()
+state("sell_show_all", function() -- a group 1 of 6 listings, "show all" pressed
+  QF.showSell(GAUNT)
+  tick(1)
+  for k = 1, 6 do
+    SEARCH[k] = { auctionID = 820 + k, buyoutAmount = 38000 + k * 1100, quantity = 1, timeLeft = 2, itemLink = NB.link(10380, "of the Champion") }
+  end
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10380, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  local l = line("more")
+  if not l then return "no show all line" end
+  click(l)
+end)
+fresh()
+state("sell_range0", function() QF.db.opt.sellRange = 0; bagsChanged() end)
+state("sell_range20", function() QF.db.opt.sellRange = 20; bagsChanged() end)
+fresh()
+state("sell_history", function() -- the Revenant Chestplate's History
+  QF.showSell(REV)
+  tick(1)
+  if not press("History") then return "no History switch" end
+end)
+fresh()
+state("sell_posted_focus", function() -- every item posted: the last stays in focus, "Posted 8 h"
+  for _ = 1, 6 do
+    local bad = post()
+    if bad then return bad end
+    tick(1)
+  end
+end)
+fresh()
+state("sell_closed", function() -- floating away from the AH: Post, Check nearby now and Check this item now disabled
   M.Hide(AH)
   fire("AUCTION_HOUSE_CLOSED")
   slash("ledger")
   if not press("Sell") then return "no Sell tab" end
-  click(bagRow(1))
 end)
 M.Show(AH)
 fire("AUCTION_HOUSE_SHOW")
 press("Sell")
-state("sell_empty", function()
+fresh()
+state("sell_empty", function() -- board D
   BAG[0] = { n = 16 }
   bagsChanged()
 end)
-sellBag()
-bagsChanged()
+fresh()
+state("sell_paged", function() -- 12 rows: the page tiles and the widest header (In your bags 12, Your auctions 23, Most
+  -- profit, Next scan in 14:59)
+  local more = {}
+  for k, id in ipairs({ 10208, 10133, 14850, 8280, 10091, 12414 }) do more[6 + k] = { id = id, guid = "Item-" .. (6 + k), nb = true } end
+  sellBag(more)
+  bagsChanged()
+  QF.db.lastScan = NOW - 1
+  press("Ledger")
+  press("Sell") -- the header strip laid out again for Sell (UI.lua's header on a tab switch)
+  if not press("Bag order") then return "no Order link" end
+end)
+QF.db.lastScan = KEEP.lastScan
+press("Most profit")
+fresh()
+do -- not drawn: every item's reason, status and Post label in each card fit (at most 2 lines; the label within 224 px)
+  local bad = {}
+  for _, name in ipairs(NAMES) do
+    for _, card in ipairs({ "Quick", "Fair", "Your usual", "Suggested" }) do
+      QF.showSell(name)
+      tick(1)
+      press(card)
+      local P = sellPage().P
+      for _, part in ipairs({ "why", "status" }) do
+        local r = P[part].__shown and measure(P[part])
+        if r and r.cut then bad[#bad + 1] = ("2 truncated: %s %s %s (%s)"):format(card, name, part, r.cut) end
+      end
+      local fs = P.post.__fs
+      local w = fs and M.GetStringWidth(fs) or 0
+      if w > 224 then bad[#bad + 1] = ("2 truncated: %s %s Post label %q est. %d px, room 224"):format(card, name, plain(fs.__text), w) end
+    end
+  end
+  report[#report + 1] = ("== sell_why (each item in each card, not drawn): %d issue(s)"):format(#bad)
+  for _, x in ipairs(bad) do report[#report + 1] = x end
+  report[#report + 1] = ""
+  print(("sell_why: %d lint issue(s)"):format(#bad))
+end
+fresh()
 -- Your auctions: the mockup (Overlord's Spaulders selected), a cancel in flight, the row cancelled, before any read
 fire("OWNED_AUCTIONS_UPDATED")
 QF.sell.ownedAt = NOW - 120
@@ -1594,7 +1698,10 @@ state("auctions_none", function()
 end)
 fire("OWNED_AUCTIONS_UPDATED")
 press("In your bags")
-QF.market = sellMarket
+-- back to the other boards' world
+NOW, QF.db.log, QF.db.snap.F, QF.market, QF.db.lastScan = KEEP.now, KEEP.log, KEEP.snap, KEEP.market, KEEP.lastScan
+QF.fire(QF.onLog, {})
+QF.fairChanged()
 
 -- Ideas.dc.html: one card of each kind, in the engine's order; the caps on and off; Alerts.dc.html: the sale alert
 -- the cards come from the engine (ns.Ideas.build), on the preview's item names, so they read as in game

@@ -204,6 +204,35 @@ function L.postDuration(left, minS, maxS, elapsed)
   end
 end
 
+-- Your posts that were up at time T (a scan's; docs/V2_SELL_FOCUS_SPEC.md 7.2), in post order: posted before T, its
+-- duration not run out by T, and not closed (sold, expired, cancelled) by an event logged before T. events:
+-- L.sortEvents(log). One FIFO of open posts per name; a close takes the oldest, as L.replay pairs them (a fee closes
+-- nothing). Every post is paired; only one with a key and an ask is returned.
+-- Limit: a post with no dur counts as 24 h; a cancel or sale done before T whose mail is read after it still counts
+-- as up (its listing is not in the scan, so only a stranger's listing at exactly your price could be marked).
+function L.upAt(events, T)
+  local all, open = {}, {}
+  for _, ev in ipairs(events) do
+    if ev.e == "post" then
+      local p = { name = ev.name, key = ev.key, t = ev.t, dur = ev.dur,
+        ask = ev.amt and math.floor(ev.amt / math.max(ev.qty or 1, 1)) }
+      all[#all + 1] = p
+      open[ev.name] = open[ev.name] or {}
+      table.insert(open[ev.name], p)
+    elseif ev.e == "sold" or ev.e == "expired" or ev.e == "cancel" then
+      local p = open[ev.name] and table.remove(open[ev.name], 1)
+      if p then p.close = { e = ev.e, t = ev.t } end
+    end
+  end
+  local out = {}
+  for _, p in ipairs(all) do
+    if p.key and p.ask and p.t < T and p.t + DURATIONS[p.dur or 3] > T and (not p.close or p.close.t >= T) then
+      out[#out + 1] = { name = p.name, key = p.key, ask = p.ask, t = p.t, dur = p.dur, closed = p.close and p.close.e }
+    end
+  end
+  return out
+end
+
 -- Days a flip was held for profit per day: a part day counts whole, a same-day sale as 1.
 function L.daysHeld(s) return math.max(1, math.ceil(s / 86400)) end
 

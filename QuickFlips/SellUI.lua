@@ -3,53 +3,64 @@ local QF, Core = ns.QF, ns.Core
 local ui = QF.ui
 local C, FONTS = ui.C, ui.FONTS
 
--- The Sell tab (docs/V2_PHASE3_SPEC.md): In your bags, every sellable item priced, ranked among similar listings and
--- posted with one click on its own row; Your auctions, with their status, Check next and Cancel. UI.lua builds the
--- panel and calls ui.buildSell once; a refresh only sets text, colours, sizes, points and visibility. Rule 1: the
+-- The Sell tab (docs/V2_SELL_FOCUS_SPEC.md, a delta on docs/V2_PHASE3_SPEC.md). In your bags shows one item at a
+-- time: a queue of tiles, the item's header, the listings near it (or its history) and the price strip with the one
+-- Post button. Your auctions lists your auctions with their status, Check next and Cancel. UI.lua builds the panel
+-- and calls ui.buildSell once; a paint only sets text, colours, sizes, points, alpha and visibility. Rule 1: the
 -- OnClick of Post, Confirm post and Cancel is that one restricted call plus pure reads, and all bookkeeping runs in
--- PostClick. A search or query is one per click, only with the AH open and the throttle ready; events, timers and
--- showing the tab send nothing.
-local FRESH, WAIT = 900, 10 -- a listing seen in a search or Check now counts for 15 min; a cancel waits 10 s
+-- PostClick. A search or query is one per click, only with the AH open and the throttle ready; events, timers,
+-- focus changes and showing the tab send nothing.
+local FRESH, WAIT = 900, 10 -- a listing seen in a search or a Check counts for 15 min; a cancel waits 10 s
 local DURS = { "2 h", "8 h", "24 h" } -- PostItem's duration index on Forever
 local SORT = { { sortOrder = Enum.AuctionHouseSortOrder.Buyout, reverseSort = false } }
 local OWN_SORT = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } }
 local AH_ONLY, BUSY = "Open the Auction House", "Busy: press again"
 local NONE = {}
-local MODES = { "suggested", "quick", "fair", "usual" }
+local CARDS = { "suggested", "quick", "fair", "usual" }
 local LABEL = { suggested = "Suggested", quick = "Quick", fair = "Fair", usual = "Your usual" }
-local QNAME = { [0] = "Poor", "Common", "Uncommon", "Rare", "Epic", "Legendary" }
 local COINS = { "coin-gold", "coin-silver", "coin-copper" }
-local W = 400 -- the Sell ruler's width
--- Your auctions' status chips (12.3): text, fill, edge, text colour, check
+-- a snapshot listing's time-left band (0-3), as the list says it and as its tooltip says it
+local BAND = { [0] = "under 30 min left", "30 min-2 h left", "2-12 h left", "12-48 h left" }
+local BAND_TIP = { [0] = "Short: under 30 minutes left", "Medium: 30 minutes to 2 hours left", "Long: 2 to 12 hours left",
+  "Very long: 12 to 48 hours left" }
+local ROOM = 284 -- the nearby list's height
+local HEIGHT = { divider = 24, hrow = 24, hnote = 24 } -- every other line is 26
+-- Your auctions' status chips (P3 12.3): text, fill, edge, text colour, check
 local CHIP = { lowest = { "Lowest", "1e1b18", "ffd100", "ffd100", true }, undercut = { "Undercut", "2a1a00", "6b4a00", "ffb84a" },
   sold = { "Sold", "0f2207", "2d5a1a", "8fe36f", true }, unchecked = { "Not checked", "1e1b18", "4d4842", "c2bcb2" },
   cancelled = { "Cancelled", "1e1b18", "4d4842", "e6e0d6" } }
 
 -- S (QF.sell): session memory. lows: ItemKey string -> { low, n, t } from every item search; owned: the last
--- GetOwnedAuctions(); view: "bags" or "auctions"; mode: the Suggest choice; rowMode / custom / dur / x / same: per item
--- GUID, its own point, typed price, duration, level range and Same suffix only; sel: the selected GUID; order: the Most
--- profit order (GUIDs); posted: GUID -> a posted row's placeholder; pend: the one unresolved post; late: posts released
--- without a CREATED (60 s); released: GUID -> each of them, for its row (4.4); warn: the post Blizzard asked to confirm
--- (Confirm's OnClick reads it); live: GUID -> Check now's set; liveItem: itemID -> Check this item now's set; check:
--- Check now's wait; cancel: the cancel in flight; cancelled: auctionIDs cancelled this visit; trace: the last post, for
--- /qf stats.
-local S = { lows = {}, onOwned = QF.hooks(), view = "bags", mode = "suggested", sort = "bag", rowMode = {}, custom = {},
-  dur = {}, x = {}, same = {}, posted = {}, late = {}, released = {}, live = {}, liveItem = {}, cancelled = {} }
+-- GetOwnedAuctions(); view: "bags" or "auctions"; focus: the GUID in view (only setFocus writes it) and focusAt its
+-- last index; armAt: Post waits until then (only holdPost writes it); choice / custom / showAll: per GUID, the card
+-- picked, a typed price and "show all"; body: "nearby" or "history"; lineOffset: the list's scroll; page: the queue's
+-- first row; said: the line under Post { text, colour, check }; cap: Check's outcome in the caption; sort / order:
+-- the Most profit order (GUIDs); posted: GUID -> a posted row's placeholder; pend: the one unresolved post; late:
+-- posts released without a CREATED (60 s); released: GUID -> each of them, for its tile (P3 4.4); warn: the post
+-- Blizzard asked to confirm (Confirm's OnClick reads it); live: GUID -> Check nearby now's set; liveItem: itemID ->
+-- Check this item now's set; check: Check nearby now's wait; status: Your auctions' line; cancel: the cancel in
+-- flight; cancelled: auctionIDs cancelled this visit; trace: the last post, for /qf stats; browsed: itemID -> { name,
+-- ilvl } from Check nearby now's rows (GetItemKeyInfo's name, the key's item level), for items with no stored name.
+local S = { lows = {}, onOwned = QF.hooks(), view = "bags", sort = "bag", armAt = 0, body = "nearby", lineOffset = 0,
+  page = 1, choice = {}, custom = {}, showAll = {}, posted = {}, late = {}, released = {}, live = {}, liveItem = {},
+  cancelled = {}, browsed = {} }
 QF.sell = S -- onOwned: after each owned-auctions read (the Ideas tab)
 
-local page, bagsView, aucView, confirm
-local T, D, RU, A, N = {}, {}, {}, {}, {} -- the top rows, the bags detail, its ruler, Your auctions, the notice bar
-local rows = {} -- In your bags as shown: item, stack, posting and posted rows
+local page, bagsView, aucView, confirm, pb -- pb: the one Post button
+-- the header strip, the queue, the item header, the body, the price strip, empty bags, Your auctions, the notice bar
+local T, Q, H, B, P, E, A, N = {}, {}, {}, {}, {}, {}, {}, {}
+local rows = {} -- the queue: item, stack, posting and posted rows
 
 local function m(c, mode) return QF.money(c, mode or "table") end
+local function ex(c) return QF.money(c, "price") end -- every unit, no zero copper ("6g 67s", "9g 98s 99c")
 local function colored(token, s) return "|cff" .. (C[token] or token) .. s .. "|r" end
 local function ready() return C_AuctionHouse.IsThrottledMessageSystemReady() end
 local function fresh(ks) local k = ks and S.lows[ks]; if k and QF.now() - k.t <= FRESH then return k end end
-local function durOf(guid) return S.dur[guid] or QF.db.opt.sellDur end
 local function pctOf(p, fair) return math.floor(p / fair * 100 + 0.5) end
 local function ago(s) return s < 60 and "just now" or ui.ago(s) end
 local function plural(n, word) return n .. " " .. word .. (n == 1 and "" or "s") end
 local function short(c) return (QF.money(c, "signed"):gsub("^%+", "")) end -- "1s", "50s", "3g 49s": no zero copper
+local function partOf(key) return key and key:match("^%d+:(.+)$") or "0" end
 -- How many lines s takes at 12 px in w px: a greedy word wrap at 6.6 px a character (a coin as two), the layout
 -- preview's estimate. Limit: real Friz is a little narrower, so a tail that fits here fits in game; measure the
 -- font string itself if a tail is ever dropped that would have fit.
@@ -97,7 +108,7 @@ end
 local refresh, paint
 local function live() if page and page:IsVisible() then refresh() end end
 
--- The notice bar's message for 8 s (a display timer; it sends nothing).
+-- The notice bar's message for 8 s (a display timer; it sends nothing): "<name> is not in your bags".
 local function notice(msg)
   stop(S.noteTok)
   S.note = msg
@@ -105,7 +116,60 @@ local function notice(msg)
   paint()
 end
 
--- Posting (11) ----------------------------------------------------------------------------------------------------
+-- Check's outcome in the body's caption for 8 s (a display timer; it sends nothing).
+local function caption(text, tip)
+  stop(S.capTok)
+  S.cap = { text = text, tip = tip }
+  S.capTok = after(8, function() S.cap = nil; if paint then paint() end end)
+  paint()
+end
+
+-- Post waits 1 s (9.3): after a Post click, after every CREATED and after every focus change, each with its own
+-- repaint (which only reads and repaints). The only writer of S.armAt.
+local function holdPost() S.armAt = GetTime() + 1; C_Timer.After(1, function() if paint then paint() end end) end
+
+-- The queue (5) -------------------------------------------------------------------------------------------------
+local function indexOf(guid) for i, r in ipairs(rows) do if r.guid == guid then return i end end end
+local function focusRow() local i = indexOf(S.focus); return i and rows[i] end
+local function posting(row) return row.kind == "posting" or S.pend ~= nil and S.pend.guid == row.guid end
+local function postable(row) return row.kind == "item" and not posting(row) end
+-- the nearest row from index i in direction dir that is an item not posted or posting
+local function nearest(i, dir)
+  for k = i + dir, dir > 0 and #rows or 1, dir do if postable(rows[k]) then return rows[k] end end
+end
+
+-- The queue's window from row first (5.3): rows and page tiles { page = its first row, text }, at most 6. Page starts
+-- are 1, 6, 10, 14, ...: page 1 shows rows 1-5 and a next tile, a later page a previous tile, 4 rows and a next tile,
+-- or the last 5 rows at most.
+local function lastOf(n, first) return first == 1 and 5 or (n - first + 1 <= 5 and n or first + 3) end
+local function pageOf(n, first)
+  local out = {}
+  if n <= 6 then
+    for i = 1, n do out[i] = { i = i } end
+    return out
+  end
+  if first > 1 then out[1] = { page = first == 6 and 1 or first - 4, text = "< 1-" .. (first - 1) } end
+  local last = lastOf(n, first)
+  for i = first, last do out[#out + 1] = { i = i } end
+  if last < n then out[#out + 1] = { page = last + 1, text = (last + 1) .. "-" .. n .. " >" } end
+  return out
+end
+local function pageFor(i, n)
+  local first = 1
+  while n > 6 and i > lastOf(n, first) do first = lastOf(n, first) + 1 end
+  return first
+end
+
+-- The only writer of S.focus (9.4): Post waits 1 s, the body shows the listings from the top, the queue shows it.
+local function setFocus(guid)
+  if guid == S.focus then return end
+  holdPost()
+  S.focus, S.body, S.lineOffset = guid, "nearby", 0
+  local i = indexOf(guid)
+  if i then S.focusAt, S.page = i, pageFor(i, #rows) end
+end
+
+-- Posting (9) ---------------------------------------------------------------------------------------------------
 -- A post released without a CREATED (no answer, an error, the AH closed): kept 60 s in S.late for a late CREATED.
 local function release(msg)
   local p = S.pend
@@ -114,11 +178,12 @@ local function release(msg)
   S.pend, S.warn = nil, nil
   p.lateAt = GetTime()
   S.late[#S.late + 1] = p
-  S.released[p.guid] = p -- its row stays a placeholder if the item has left (4.4)
-  if msg then notice(msg) else live() end
+  S.released[p.guid] = p -- its tile stays a placeholder if the item has left (P3 4.4)
+  if msg then S.said = { msg, "warn" } end
+  live()
 end
 local function giveUp(p)
-  return function() if S.pend == p then release("No answer from the server: check Your auctions") end end
+  return function() if S.pend == p then release("No answer from the server: check Your auctions.") end end
 end
 
 -- Blizzard asked to confirm the pending post: Confirm post on the notice bar, 60 s, never an automatic confirm.
@@ -129,20 +194,18 @@ local function warned()
   p.tok = after(60, function()
     if S.pend ~= p then return end
     S.pend, S.warn = nil, nil -- no auction exists without the confirm: dropped, not kept for a late CREATED
-    notice("Not confirmed: post it again to list it")
+    S.said = { "Not confirmed: post it again to list it.", "warn" }
+    live()
   end)
 end
 
-local bagList -- In your bags' table (its rows hold the Post buttons)
 local function disableAllPost()
-  for _, r in ipairs(bagList.rows) do
-    r.pb.post = nil
-    r.pb:Disable()
-  end
+  pb.post = nil
+  pb:Disable()
 end
 
--- Every row's Post button shares these two (rule 1). OnClick: only the PostItem call behind the slot and GUID reads
--- of the row's prepared table (nil while it may not post); PostClick: every Post off at once, then the bookkeeping.
+-- The Post button's two scripts (rule 1). OnClick: only the PostItem call behind the slot and GUID reads of the
+-- prepared table (nil while it may not post); PostClick: Post off and held 1 s at once, then the bookkeeping.
 local function postOnClick(self) local p = self.post; if p and p.loc:IsValid() and C_Item.GetItemGUID(p.loc) == p.guid then C_AuctionHouse.PostItem(p.loc, p.dur, p.qty, nil, p.buyout) end end
 
 -- OnClick's guard passing means it called PostItem; failing with the item elsewhere in the bags means it moved
@@ -153,11 +216,12 @@ local function postPostClick(self)
   local warn, err = S.warnAt == GetTime(), S.errAt == GetTime()
   S.warnAt, S.errAt = nil, nil
   if not p then return end -- OnClick read nil: it made no call
-  disableAllPost() -- every row's Post, before any guard: a second click of a double-click hits a disabled button
+  disableAllPost(); holdPost() -- before any guard: a second click of a double-click hits a disabled button
+  S.said = nil
   local here = p.loc:IsValid() and C_Item.GetItemGUID(p.loc) == p.guid
   S.trace = { here = here, at = GetTime() }
-  if not here and inBags(p.guid) then return notice("It moved in your bags: click Post again") end
-  if err then return notice("The post failed: see Blizzard's message") end
+  if not here and inBags(p.guid) then S.said = { "It moved in your bags: click Post again.", "warn" }; return paint() end
+  if err then S.said = { "The post failed: see Blizzard's message.", "warn" }; return paint() end
   local x = {}
   for k, v in pairs(p) do x[k] = v end
   x.at, x.row = GetTime(), p.guid
@@ -168,7 +232,9 @@ end
 
 -- Which post a CREATED belongs to (Data.lua books it), never by order alone: the one unresolved post, or among it and
 -- the released ones, the oldest whose item has left the bags. nil: not ours (logged unfilled, filled from Refresh).
+-- Every CREATED holds Post first; ours moves the focus on when its item is still the one in view (9.5).
 function QF.claimPost(auctionID)
+  holdPost() -- before anything that can refresh: the next item never has Post enabled at once
   local now = GetTime()
   for i = #S.late, 1, -1 do if now - S.late[i].lateAt > 60 then table.remove(S.late, i) end end
   local list = {}
@@ -189,13 +255,19 @@ function QF.claimPost(auctionID)
   if S.pend and S.pend.guid == p.guid then stop(S.pend.tok); S.pend, S.warn = nil, nil end
   local gone = not inBags(p.guid)
   S.posted[p.guid] = { kind = "posted", guid = p.guid, bag = p.bag, slot = p.slot, dur = p.dur, price = p.buyout, name = p.name,
-    link = p.link, icon = p.icon, quality = p.quality, at = now, m = p.m }
+    link = p.link, key = p.key, id = p.id, icon = p.icon, quality = p.quality, at = now, m = p.m, lot = p.lot }
   if S.trace then S.trace.gone, S.trace.after = gone, now - p.at end
+  if S.focus == p.guid then -- the next item after it that is not posted, posting or a stack; else before it
+    local i = indexOf(p.guid)
+    local nxt = i and (nearest(i, 1) or nearest(i, -1))
+    if nxt then setFocus(nxt.guid) end
+  end
+  S.said = { "Posted " .. p.name .. " for " .. DURS[p.dur] .. " at " .. ex(p.buyout) .. ".", "plus", true }
   live()
   return { link = p.link, key = p.key, name = p.name, amt = p.buyout, dep = p.dep, dur = p.dur, qty = 1 }
 end
 
--- Bags (4) --------------------------------------------------------------------------------------------------------
+-- Bags (P3 4) -----------------------------------------------------------------------------------------------------
 -- Every sellable item in bag order (bound and AH-refused items hidden), stackables as greyed rows, each posted row's
 -- placeholder in its old slot before what fills it now, the posting row's and a released post's too once its item has
 -- left. The ledger's unposted lots go to the items of their name (and link key), oldest first, in bag order. Pure
@@ -218,7 +290,7 @@ local function scanBags()
     if seen[pd.guid] or inBags(pd.guid) then return end
     seen[pd.guid] = true
     held[#held + 1] = { kind = "posting", guid = pd.guid, bag = pd.bag, slot = pd.slot, dur = pd.dur, price = pd.buyout,
-      name = pd.name, link = pd.link, icon = pd.icon, quality = pd.quality, at = pd.at, m = pd.m }
+      name = pd.name, link = pd.link, key = pd.key, id = pd.id, icon = pd.icon, quality = pd.quality, at = pd.at, m = pd.m, lot = pd.lot }
   end
   if S.pend then hold(S.pend) end
   for _, pd in pairs(S.released) do hold(pd) end
@@ -258,56 +330,64 @@ local function scanBags()
   return out
 end
 
--- Pricing (5, 6) --------------------------------------------------------------------------------------------------
--- L: every similar listing with same (5.2) and base: Check now's live set for this range while fresh, else the last
--- scan's; Check this item now's live listings in place of the base item's own.
-local function listings(row, fx, x, c)
-  local lv, src = S.live[row.guid], nil
-  if lv and QF.now() - lv.at <= FRESH and lv.x == x then src = lv else src = QF.similarListings(row.id, fx, x, c) end
+-- Pricing (P3 5, 6; 6.2) ------------------------------------------------------------------------------------------
+-- L: every similar listing within opt.sim levels (decision 1 A: the Levels setting never moves a price), yours left
+-- out (7.2): Check nearby now's live set while fresh and at least that wide, else the last scan's; Check this item
+-- now's live listings in place of the base item's own. same: your suffix (P3 5.2).
+local function listings(row, fx, c)
+  local x, now = QF.db.opt.sim, QF.now()
+  local lv = S.live[row.guid]
+  if lv and (now - lv.at > FRESH or lv.x < x) then lv = nil end
   local li = S.liveItem[row.id]
-  if li and QF.now() - li.at > FRESH then li = nil end
-  local part, sfx = row.key and row.key:match("^%d+:(.+)$") or "0", QF.sfxOfKey(row.key)
+  if li and now - li.at > FRESH then li = nil end
+  local snap = QF.similarListings(row.id, fx, x, c)
+  local part, sfx, at = partOf(row.key), QF.sfxOfKey(row.key), fx.req or fx.ilvl
   local L = {}
   local function add(e)
+    if e.mine then return end
     local same
     if part ~= "0" then same = e.part == part or (sfx ~= nil and e.sfx == sfx) else same = e.id == row.id and e.part == "0" end
     L[#L + 1] = { p = e.p, same = same, base = e.id == row.id, id = e.id, sfx = e.sfx }
   end
-  for _, e in ipairs(src.list) do if not (li and e.id == row.id) then add(e) end end
+  if lv then
+    for _, e in ipairs(lv.list) do
+      if not (li and e.id == row.id) and e.lvl and at and math.abs(e.lvl - at) <= x then add(e) end
+    end
+  else
+    for _, e in ipairs(snap.list) do if not (li and e.id == row.id) then add(e) end end
+  end
   for _, e in ipairs(li and li.list or NONE) do add(e) end
   table.sort(L, function(a, b) return a.p < b.p end)
-  return L, src, li
+  return L, lv or snap, li
 end
 
--- A row's model: its facts, fair value, L, the pricing r, the ruler points, its basis, band and last sale.
+-- A row's model: its facts, fair value, L, the pricing r, the card points, its basis and last sale.
 local function model(row, c, led, now)
   local fx = QF.factsFor(row.id)
   fx.sfx = QF.sfxOfKey(row.key)
-  local x = S.x[row.guid] or QF.db.opt.sim
   local _, _, _, _, f = QF.market(row.key, row.id, c)
-  local L, src, li = listings(row, fx, x, c)
+  local L, src, li = listings(row, fx, c)
   local basis = row.lot and row.lot.cost + row.lot.sunk
   local last, sold = Core.lastSale(led.flips, row.key, now)
   local r = Core.sellPrice({ fair = f.v, L = L, last = last, markup = S.markup, basis = basis, vendor = fx.vendor, cut = QF.cut(),
     copperOK = c.copperOK })
   local pts = {}
   for _, p in ipairs(Core.sellChoices(r)) do pts[p[1]] = p[2] end
-  local lo, hi = Core.listedBand(QF.db.h[c.house][tostring(row.id)], c.today)
-  local at = fx.req or fx.ilvl
-  return { f = f, fx = fx, x = x, L = L, src = src, li = li, r = r, pts = pts, basis = basis, last = last, sold = sold,
-    band = lo and { lo, hi }, gear = Core.simGroup(fx.class, fx.sub, fx.inv, fx.q) ~= nil,
+  local at, x = fx.req or fx.ilvl, QF.db.opt.sim
+  return { f = f, fx = fx, L = L, src = src, li = li, r = r, pts = pts, basis = basis, last = last, sold = sold,
+    part = partOf(row.key), sfx = fx.sfx, gear = Core.simGroup(fx.class, fx.sub, fx.inv, fx.q) ~= nil,
     range = at and ((fx.req and "req. " or "ilvl ") .. (at - x) .. "-" .. (at + x)) }
 end
 
--- The price a row shows and the point it is (nil: a typed price): its own point, else the Suggest choice; a point a
--- row hasn't got (Quick and Fair without a fair value) shows Suggested.
+-- The price a row shows and the card it is (nil: a typed price): the pending post's, a placeholder's, a typed one,
+-- the chosen card's, else Suggested (a card a row hasn't got shows Suggested).
 local function priceOf(row)
   if S.pend and S.pend.guid == row.guid then return S.pend.buyout, S.pend.chosen end
   if row.kind ~= "item" then return row.price, nil end
   local typed = S.custom[row.guid]
   if typed then return typed, nil end
-  local mode = S.rowMode[row.guid] or S.mode
-  if row.m.pts[mode] then return row.m.pts[mode], mode end
+  local card = S.choice[row.guid] or "suggested"
+  if row.m.pts[card] then return row.m.pts[card], card end
   return row.m.pts.suggested, "suggested"
 end
 
@@ -340,484 +420,313 @@ local function nounOf(mm)
   return ((ty and ty ~= "") and (ty:lower() .. " ") or "") .. (slot or "items")
 end
 
-local function usualWords(mm)
-  if mm.r.usualWhy == "last" then return "your last sale" end
-  return ("%.2fx fair"):format(S.markup) .. (S.markupDefault and ", a default" or "")
-end
-
 -- "No price: 2 similar items, no history" without its "No price" (as UI.lua's whyWords).
 local function whyWords(f) return (QF.fairWhy(f):gsub("^No price: ", ""):gsub("^No price · ", "")) end
 
-local function liveWords(mm) return (mm.src.full ~= nil or mm.li) and "just now" or "at your last scan" end
-
--- The meta line (8.3): text, warn, and the full line with the cheap note for the tooltip. drop: 1 drops Req., 2 the slot too.
-local function metaOf(row, price, chosen, drop)
-  if row.kind == "stack" then return "Stackable: sell it in Blizzard's Sell tab" end
-  if row.kind == "posted" then return "Posted for " .. DURS[row.dur] .. " at " .. m(row.price, "price") end
-  local mm = row.m
-  if not mm then return "Posting for " .. DURS[row.dur] .. " at " .. m(row.price, "price") end
-  local r = mm.r
-  if not chosen and price and price > 0 and price < r.floor then
-    return mm.basis and ("Below break-even (" .. m(r.floor, "exact") .. "): loses money")
-      or ("Below vendor price (" .. m(r.floor - 1, "exact") .. "): a vendor pays more"), true
+-- Names, with no item-info request (7.7) ------------------------------------------------------------------------
+-- itemID -> base name from the ledger's links (a name with its suffix name taken off the end), once per ledger table.
+local baseMemo = {}
+local function baseNames(led)
+  if baseMemo.led == led then return baseMemo.map end
+  local map = {}
+  for name, link in pairs(led.links) do
+    local key = QF.keyFromLink(link)
+    local id = key and Core.itemIDFromKey(key)
+    if id and not map[id] then
+      local sfx = QF.sfxOfKey(key)
+      if not key:find(":") then map[id] = name
+      elseif sfx and name:sub(-#sfx - 1) == " " .. sfx then map[id] = name:sub(1, -#sfx - 2) end
+    end
   end
-  if held(r, chosen) then
-    if mm.basis then return "Paid " .. m(mm.basis) .. (r.fair and (", fair " .. m(r.fair)) or "") .. ": at break-even", true end
-    return "Vendor pays more: at vendor price + 1c", true
+  baseMemo.led, baseMemo.map = led, map
+  return map
+end
+-- The ledger's name, else the client's only when it is cached, else a browse row's (S.browsed), else "Plate legs,
+-- req 54, item 250591".
+local function nameOf(id)
+  local n = baseNames(QF.ledger())[id]
+  if n then return n end
+  if C_Item.IsItemDataCachedByID(id) then
+    n = C_Item.GetItemInfo(id)
+    if n then return n end
   end
-  if chosen == "suggested" and r.fairFloor and not r.rival then return "Held at fair " .. m(price, "price") .. ": above most similar", true end
-  if r.step == 1 then return "No price: under 3 in 4 similar listings", true end
-  if r.step == 2 then return "No price: 1s under its cheapest, " .. m(r.cheapest), true end
-  if r.step == 3 then return "No price: set it yourself", true end
-  local fx, p = mm.fx, {}
+  if S.browsed[id] and S.browsed[id].name then return S.browsed[id].name end
+  local fx = QF.factsFor(id, nil, nil, true) -- db.items only: no client read
+  local ty = fx.class and C_Item.GetItemSubClassInfo(fx.class, fx.sub)
   local slot = fx.inv and fx.inv > 0 and C_Item.GetItemInventorySlotInfo(fx.inv)
-  if slot and slot ~= "" and (drop or 0) < 2 then p[#p + 1] = slot end
-  if fx.req and (drop or 0) < 1 then p[#p + 1] = "Req. " .. fx.req end
-  local lot = row.lot
-  if lot then p[#p + 1] = lot.farmed and "farmed" or ("paid " .. m(mm.basis, "price")) end
-  local same = 0
-  for _, e in ipairs(mm.L) do if e.same then same = same + 1 end end
-  local suffix = row.key and row.key:find("^%d+:") ~= nil
-  local word = suffix and "same suffix" or "same item"
-  if mm.gear and same > 0 then p[#p + 1] = word .. ": " .. same .. " listed"
-  elseif r.cheap > 0 then p[#p + 1] = r.cheap .. " cheap skipped"
-  elseif mm.gear then p[#p + 1] = word .. ": none" end
-  return table.concat(p, " · ")
+  local what = (ty and ty ~= "" and ty or "Item") .. (slot and slot ~= "" and (" " .. slot:lower()) or "")
+  return what .. (fx.req and (", req " .. fx.req) or "") .. ", item " .. id
 end
 
-local function rankWords(k, n, what)
-  if n == 1 then return "Nothing similar is listed" .. (what or "") .. "." end
-  return (k == 1 and "the cheapest" or ("the " .. Core.ordinal(k) .. " cheapest")) .. " of " .. n
-end
-
--- The reasoning (9.4): the first sentence that matches the row, then the Suggested tails.
-local function whyOf(row, price, chosen)
-  if row.kind == "posted" then
-    return "Posted for " .. DURS[row.dur] .. " at " .. m(row.price, "price") .. ". The row stays where it was, so the rows below never move."
+-- Nearby listings (7.4) -----------------------------------------------------------------------------------------
+-- The focused row's groups at price, your suffix only (ledger 207): group 1 from Check this item now's set while
+-- fresh, else Check nearby now's for this range, else the last scan; group 3 from the last scan within
+-- opt.sellRange, with the browse's rows over it. Pure reads.
+local function nearbyOf(row, price)
+  local mm, x, now = row.m, QF.db.opt.sellRange, QF.now()
+  local fx = mm.fx
+  local snap = QF.similarListings(row.id, fx, x, QF.ctx())
+  local lv = S.live[row.guid]
+  if not (lv and now - lv.at <= FRESH and lv.x == x) then lv = nil end
+  local li = S.liveItem[row.id]
+  if li and now - li.at > FRESH then li = nil end
+  -- a browse row with itemSuffix 0 of an item with suffixes groups its variants (FIX1_SPEC): it says nothing of your
+  -- suffix, so it is left out, and the browse speaks for this item only with a row that is not grouped (or none)
+  local function grouped(e) return mm.part ~= "0" and e.part == "0" end
+  local g, p = false, false
+  for _, e in ipairs(lv and lv.list or NONE) do if e.id == row.id then if grouped(e) then g = true else p = true end end end
+  local byLive = lv and (p or not g)
+  local own, sim, other = {}, {}, lv and {} or nil
+  for _, e in ipairs(snap.list) do
+    if e.id ~= row.id then sim[#sim + 1] = e elseif not (li or byLive) then own[#own + 1] = e end
   end
-  if row.kind == "posting" or S.pend and S.pend.guid == row.guid then
-    return "Posting for " .. DURS[row.dur or S.pend.dur] .. " at " .. m(price, "price") .. ": waiting for the server. The row stays where it was."
+  for _, e in ipairs(lv and lv.list or NONE) do
+    if grouped(e) then -- left out: never another suffix
+    elseif e.id ~= row.id then other[#other + 1] = e
+    elseif not li then
+      if mm.sfx and e.sfx == mm.sfx and e.part ~= mm.part then -- a browse row names its suffix by id ("~N"): yours by name
+        local x = {}
+        for k, v in pairs(e) do x[k] = v end
+        e, x.part = x, mm.part
+      end
+      own[#own + 1] = e
+    end
+  end
+  for _, e in ipairs(li and li.list or NONE) do own[#own + 1] = e end
+  local nb = Core.sellNearby({ id = row.id, part = mm.part, sfx = mm.sfx, lvl = fx.req or fx.ilvl, ilvl = fx.req == nil,
+    price = price or 0, posted = row.kind == "posted", simX = QF.db.opt.sim, range = x, own = own, sim = sim, live = other,
+    showAll = S.showAll[row.guid], money = function(c, mode) return QF.money(c, mode == "exact" and "price" or mode) end })
+  nb.snap, nb.lv, nb.li = snap, lv, li
+  local at = fx.req or fx.ilvl
+  nb.range = at and ((fx.req and "req. " or "ilvl ") .. (at - x) .. "-" .. (at + x))
+  return nb
+end
+
+-- The list's lines for Nearby listings (7.5): group 1, then group 3 with the divider (your suffix only).
+local function nearbyLines(row, nb)
+  local out = {}
+  local function add(it) out[#out + 1] = it end
+  if row.kind == "stack" then
+    add({ kind = "note", text = "Nothing to compare: stacks are priced in Blizzard's Sell tab." })
+    return out
+  end
+  if nb.snap.stale and not (nb.lv or nb.li) then
+    add({ kind = "note", warn = true, text = (QF.db.snap[QF.house()] and "No scan in the last 3 days" or "No scan yet")
+      .. ": press Scan, or Check nearby now for live prices." })
+    return out
+  end
+  add({ kind = "g1", g = nb.g1 })
+  for _, l in ipairs(nb.g1.lines) do add(l) end
+  add({ kind = "g3", g = nb.g3 })
+  if not QF.db.opt.sellFold3 then
+    if not row.m.gear then
+      add({ kind = "note", text = "Similar items are compared for armor and weapons only." })
+    elseif nb.g3.items == 0 then
+      add({ kind = "note", text = nb.g3.none .. " Widen the levels or Check nearby now." })
+    else
+      for i, l in ipairs(nb.g3.lines) do l.k = i; add(l) end
+    end
+  end
+  return out
+end
+
+-- History (10): listing prices per scan day (kept per base item, so every suffix), then your sales, this one's log
+-- lines and the sales seen in scans, of your suffix only (ledger 210; the price model still pools every suffix).
+local function historyLines(row)
+  local out, db, house, today, led = {}, QF.db, QF.house(), QF.today(), QF.ledger()
+  local part, sfx = partOf(row.key), QF.sfxOfKey(row.key)
+  local which = part == "0" and "no suffix" or sfx or "your suffix"
+  local none = part == "0" and "No sales yet." or "No sales of this suffix yet."
+
+  local function head(t) out[#out + 1] = { kind = "hhead", text = t } end
+  local function note(t) out[#out + 1] = { kind = "hnote", text = t } end
+  local function hrow(a, b, l1, m1, l2, m2) out[#out + 1] = { kind = "hrow", a = a, b = b, l1 = l1, m1 = m1, l2 = l2, m2 = m2 } end
+  local function day(t) return date("%b %d", t) end
+  local function noon(d) return d * 86400 + 43200 end -- a scan day's date anywhere (as Market's)
+  head("Listing prices at your scans · this item, every suffix (listings, not sales)")
+  local days = {}
+  for _, p in ipairs(Core.decode(db.h[house][tostring(row.id)])) do if p.d > today - 7 and p.n > 0 then days[#days + 1] = p end end
+  table.sort(days, function(a, b) return a.d > b.d end)
+  for _, p in ipairs(days) do hrow(day(noon(p.d)), p.n .. " listed", "lowest", ex(p.min), "median", ex(p.med)) end
+  if #days == 0 then note("Not listed in your scans in the last 7 days.") end
+  head("Your sales of this item · " .. which)
+  local n = 0
+  for i = #led.flips, 1, -1 do
+    local f = led.flips[i]
+    if f.key == row.key then -- this item and suffix (as Core.lastSale)
+      n = n + 1
+      hrow(day(f.sellT), f.name, f.ask and "sold" or nil, f.ask and ex(f.ask) or nil, nil, ui.signed(f.profit))
+    end
+  end
+  if n == 0 then note(none) end
+  head("This one in your log")
+  n = 0
+  for _, e in ipairs(led.events or NONE) do
+    if e.name == row.name then
+      n = n + 1
+      if e.e == "buy" then hrow(day(e.t), "Bought", nil, nil, nil, e.amt and ex(e.amt))
+      elseif e.e == "post" then hrow(day(e.t), "Posted" .. (e.fair and (" (fair value then " .. m(e.fair) .. ")") or ""), nil, nil, nil, e.amt and ex(e.amt))
+      elseif e.e == "sold" then hrow(day(e.t), "Sold", nil, nil, nil, e.amt and ex(e.amt))
+      elseif e.e == "cancel" then note(day(e.t) .. " · Cancelled: it came back by mail")
+      elseif e.e == "expired" then note(day(e.t) .. " · The post expired and the item came back to your bags")
+      else n = n - 1 end
+    end
+  end
+  if n == 0 then note("Nothing logged for this one yet.") end
+  head("Sales seen in your scans (14 days) · " .. which)
+  local seen = Core.salesList(db.sales[house] and db.sales[house][tostring(row.id)], today)
+  n = 0
+  for i = #seen, 1, -1 do
+    local s = seen[i]
+    if s.g == part then n = n + 1; hrow(day(noon(s.d)), "sold", nil, ex(s.p)) end
+  end
+  if n == 0 then note(none) end
+  return out
+end
+
+-- The reason (8.2) ----------------------------------------------------------------------------------------------
+local function quoted(s) return '"' .. s .. '"' end
+
+-- The Suggested tail from group 1 (items with a suffix, no rival).
+local function tailOf(row, price, nb)
+  local sfx = row.m.sfx
+  if row.m.part == "0" or not sfx or not nb or nb.snap.stale and not (nb.lv or nb.li) then return "" end
+  local g = nb.g1
+  if g.onlyYours then return " Only yours is listed with " .. quoted(sfx) .. "." end
+  if g.n == 0 then return " No other " .. quoted(sfx) .. " is listed." end
+  if g.cheapest >= price then return " The other " .. quoted(sfx) .. " is above you, at " .. m(g.cheapest) .. "." end
+  return " The cheaper " .. quoted(sfx) .. " at " .. m(g.cheapest) .. " is under 80% of fair, so it is not matched."
+end
+
+-- The one sentence under the boxes: its text and whether it is amber.
+local function whyOf(row, price, chosen, nb)
+  if row.kind == "stack" then
+    return "QuickFlips posts one item per click. Stacks need Blizzard's own quantity box, so they stay in Blizzard's Sell tab."
+  end
+  if row.kind == "posted" then
+    return "Posted for " .. DURS[row.dur] .. " at " .. ex(row.price) .. ". Its tile keeps its place with a check, so nothing moves under the mouse."
+  end
+  if posting(row) then
+    return "Posting for " .. DURS[row.dur or S.pend.dur] .. " at " .. ex(price) .. ": waiting for the server. Its tile keeps its place."
   end
   local mm = row.m
   local r, f = mm.r, mm.f
   if not chosen then
-    if not price or price < 1 then return "Enter a price in the boxes, or click a point on the ruler for a suggestion." end
-    local k, n = Core.sellRank(mm.L, price)
-    return "Your own price: " .. (r.fair and (pctOf(price, r.fair) .. "% of fair value, ") or "") .. Core.ordinal(k) .. " of " .. n
-      .. " similar listings. Click a point on the ruler to go back to a suggestion."
+    if not price or price < 1 then return "Enter a price in the boxes, or click a choice above." end
+    if price < r.floor then
+      return (mm.basis and ("Below break-even (" .. ex(r.floor) .. "): you would lose money.")
+        or ("Below the vendor price (" .. ex(r.floor - 1) .. "): a vendor pays more.")) .. " Click a choice above to go back to a suggestion.", true
+    end
+    return "Your own price" .. (r.fair and (", " .. pctOf(price, r.fair) .. "% of fair value " .. m(r.fair)) or "")
+      .. ". Click a choice above to go back to a suggestion."
+  end
+  local scan = (mm.src.full ~= nil or mm.li) and "just now" or "at your last scan"
+  if chosen == "suggested" and r.step == 1 then
+    return "No fair value yet (" .. whyWords(f) .. (mm.range and (" at " .. mm.range) or "") .. "), so it is kept under 3 in 4 of the "
+      .. #mm.L .. " similar listings" .. (mm.range and (" in " .. mm.range) or "") .. ".", true
+  elseif chosen == "suggested" and r.step == 2 then
+    return "No fair value yet (" .. whyWords(f) .. "): 1s under its cheapest listing " .. scan .. ", " .. m(r.cheapest) .. ".", true
+  elseif chosen == "suggested" and r.step == 3 then
+    return "No fair value and nothing similar listed: it starts at " .. (mm.basis and "break-even, " or "the vendor price + 1c, ")
+      .. ex(price) .. ". Set the price yourself.", true
   end
   if held(r, chosen) and r.fair then
-    if mm.basis then
-      return "Fair value " .. m(r.fair) .. " is under what you paid (" .. m(mm.basis) .. "), so the price is held at break-even, "
-        .. m(price, "price") .. ". Listing lower loses money."
-    end
-    return "Fair value " .. m(r.fair) .. " is under what a vendor pays, so the price is held at the vendor price + 1c, " .. m(price, "price") .. "."
+    if mm.basis then return "Fair value " .. m(r.fair) .. " is under what you paid (" .. m(mm.basis) .. "), so it is held at break-even, " .. ex(price) .. ".", true end
+    return "Fair value " .. m(r.fair) .. " is under what a vendor pays, so it is held at the vendor price + 1c, " .. ex(price) .. ".", true
   end
-  local scan = liveWords(mm)
-  if r.step == 1 then
-    return "No fair value yet (" .. whyWords(f) .. "). Kept under 3 in 4 of the " .. #mm.L .. " similar listings: " .. m(price, "price") .. "."
-  elseif r.step == 2 then
-    return "No fair value yet (" .. whyWords(f) .. "): 1s under its cheapest listing " .. scan .. " (" .. m(r.cheapest, "price") .. "): "
-      .. m(price, "price") .. ". Check this item now for live prices."
-  elseif r.step == 3 then
-    return "No fair value and nothing similar listed: set the price yourself. It starts at "
-      .. (mm.basis and "break-even, " or "the vendor price + 1c, ") .. m(r.floor, "exact") .. "."
+  if chosen == "quick" then
+    if r.quick < r.fair then return "Quick: 1s under the cheapest similar listing at 80% of fair value or more. Sells fastest, makes least." end
+    return "Quick: no similar listing is at 80% of fair value or more, so Quick is fair value, " .. m(r.fair) .. "."
+  elseif chosen == "fair" then
+    return "Fair value " .. m(f.v) .. ", " .. f.ev .. " evidence: " .. QF.fairSources(f, true) .. "."
+  elseif chosen == "usual" then
+    if r.usualWhy == "last" then return "Your usual: your last sale of this item and suffix, " .. ex(price) .. "." end
+    return "Your usual: " .. ("%.2fx"):format(S.markup) .. " fair value " .. m(r.fair)
+      .. (S.markupDefault and " (a default until 10 of your sales record fair value)" or "") .. ", " .. ex(price) .. "."
   end
-  local noun, u = nounOf(mm), r.usual
-  if chosen == "suggested" then
-    local s
-    if r.counted < 3 then
-      s = "Only " .. plural(r.counted, "similar listing") .. " counted, too few to compare: your usual " .. m(u) .. " (" .. usualWords(mm) .. ")."
-    else
-      local t = math.min(u, math.max(r.fair, r.cap - 100))
-      if r.fairFloor then
-        s = "Your usual " .. m(u) .. " is over the top quarter of " .. r.counted .. " similar " .. noun
-          .. ", but a cheap market never pushes it below fair: " .. m(t, "price") .. "."
-      elseif r.capped then
-        local below = 0
-        for _, e in ipairs(mm.L) do if e.p * 2 >= r.fair and e.p < u then below = below + 1 end end
-        s = "Your usual " .. m(u) .. " is above " .. below .. " of " .. r.counted .. " similar " .. noun .. ": kept under the top quarter, "
-          .. m(t, "price") .. "."
-      else
-        s = "Your usual " .. m(u) .. " (" .. usualWords(mm) .. ") is under the top quarter of " .. r.counted .. " similar " .. noun .. ", so it stands."
+  local u = r.usual
+  if r.rival then
+    local sfx, s = mm.sfx, nil
+    local who = "Another listing of this item"
+    if mm.part ~= "0" then
+      who = "Another " .. quoted(sfx or "of your suffix")
+      for _, e in ipairs(mm.L) do
+        if e.same and e.p == r.rival then
+          if not e.base then who = nameOf(e.id) .. " " .. quoted(e.sfx or sfx or "of your suffix") end
+          break
+        end
       end
     end
-    local cheap = r.cheap > 0 and (" Skipped " .. r.cheap .. " under " .. m(r.cheapUnder) .. " (likely sniped).") or ""
-    local sfx = QF.sfxOfKey(row.key)
-    local same = false
-    for _, e in ipairs(mm.L) do if e.same then same = true end end
-    local rival, none = "", ""
-    if row.key and row.key:find("^%d+:") then
-      if r.rival then rival = ' 1s under the other "' .. (sfx or "same suffix") .. '" at ' .. m(r.rival) .. ": " .. m(price, "price") .. "."
-      elseif not same and sfx then none = ' No other "' .. sfx .. '" is listed.' end
-    elseif r.rival then
-      rival = " 1s under another listing of this item at " .. m(r.rival) .. ": " .. m(price, "price") .. "."
-    end
-    if lines12(s .. cheap .. rival .. none, W) <= 3 then return s .. cheap .. rival .. none end
-    if lines12(s .. cheap .. rival, W) <= 3 then return s .. cheap .. rival end
-    return s .. rival
+    s = who .. " is listed at " .. m(r.rival) .. ", so it goes 1s under it"
+    if lines12(s .. "; your usual " .. m(u) .. " would sit above it.", 464) <= 2 then return s .. "; your usual " .. m(u) .. " would sit above it." end
+    return s .. "."
   end
-  local k, n = Core.sellRank(mm.L, price)
-  if chosen == "quick" then
-    if r.quick < r.fair then
-      return "Quick: 1s under the cheapest similar listing at 80% of fair or more (" .. m(r.quick + 100, "price") .. "). Sells fastest, makes least."
-    end
-    for _, e in ipairs(mm.L) do
-      if e.p * 5 >= r.fair * 4 then return "Quick: the cheapest similar listing at 80% of fair or more is above fair value, so Quick is fair value." end
-    end
-    return "Quick: no similar listing is at 80% of fair or more, so Quick is fair value."
-  elseif chosen == "fair" then
-    return "Fair value " .. m(f.v) .. ", " .. f.ev .. " evidence: " .. QF.fairSources(f) .. "."
+  local s
+  if r.counted < 3 then
+    s = (r.counted == 0 and "No similar listing" or ("Only " .. plural(r.counted, "similar listing"))) .. " counted, too few to compare: your usual " .. m(u) .. "."
+  elseif r.fairFloor then
+    s = "Held at fair value: your usual " .. m(u) .. " is over the top quarter (" .. m(r.cap) .. ") of " .. r.counted .. " similar listings."
+  elseif r.capped then
+    s = "Kept 1s under the top quarter (" .. m(r.cap) .. ") of " .. r.counted .. " similar listings, down from your usual " .. m(u) .. "."
+  else
+    s = "Your usual " .. m(u) .. " stands: it is under the top quarter (" .. m(r.cap) .. ") of " .. r.counted .. " similar listings."
   end
-  local w = rankWords(k, n)
-  return "Your usual: " .. (r.usualWhy == "last" and "your last sale" or (("%.2fx fair"):format(S.markup)
-    .. (S.markupDefault and " (a default until 10 sales record fair)" or ""))) .. ", " .. m(price, "price") .. "."
-    .. (n == 1 and (" " .. w) or (" It would be " .. w .. "."))
-end
-
--- History and deposit (9.5).
-local function historyOf(row)
-  local mm = row.m
-  local s = mm.band and ("Listed per scan day: " .. m(mm.band[1]) .. "-" .. m(mm.band[2])) or "Not listed in your scans yet"
-  if mm.sold > 0 then return s .. " · you sold " .. mm.sold .. " at " .. m(mm.last) end
-  local flips = QF.ledger().flips
-  for i = #flips, 1, -1 do
-    local f = flips[i]
-    if f.ask and f.key and f.key ~= row.key and Core.itemIDFromKey(f.key) == row.id then return s .. " · another suffix sold at " .. m(f.ask) end
-  end
-  local seen = QF.scanSalePrices(QF.house(), tostring(row.id), QF.today())
-  return s .. " · " .. (#seen > 0 and (plural(#seen, "sale") .. " seen, last " .. m(seen[#seen])) or "no sales seen yet")
-end
-local function depositLine(row)
-  local dur = durOf(row.guid)
-  local s = DURS[dur] .. " deposit " .. m(depositOf(row, dur)) .. ", back if sold"
-  if row.m.basis then return s .. " · break-even " .. m(Core.breakEven(row.m.basis, QF.cut()), "exact") end
-  if (row.m.fx.vendor or 0) > 0 then return s .. " · vendor pays " .. m(row.m.fx.vendor) end
+  local tail = tailOf(row, price, nb)
+  if lines12(s .. tail, 464) <= 2 then return s .. tail end
   return s
 end
 
--- Rows (8) ----------------------------------------------------------------------------------------------------------
-local function selRow() for _, r in ipairs(rows) do if r.guid == S.sel then return r end end end
-local function indexOf(guid) for i, r in ipairs(rows) do if r.guid == guid then return i end end end
-
--- The rows in view, the selected one kept in view.
-local function shownRows() return QF.db.opt.sellDetails and 5 or 11 end
-local function reveal(guid)
-  local i, n = indexOf(guid), shownRows()
-  if not i then return end
-  if i <= bagList.offset then bagList.offset = i - 1 elseif i > bagList.offset + n then bagList.offset = i - n end
-end
-local function pick(row)
-  if not row then return end
-  S.sel = row.guid
-  paint()
+-- The line under Post (9.6): text, colour, whether the check shows.
+local function statusOf(row, blizz)
+  if not QF.ahOpen then return "Open the Auction House to post.", "sec" end
+  if row.kind == "stack" then return "Stacks are posted in Blizzard's Sell tab.", "sec" end
+  if posting(row) then return "Waiting for the server to confirm. Nothing else posts meanwhile.", "body" end
+  if blizz then return "In Blizzard's own Sell slot: post it there, or take it out first.", "warn" end
+  if S.said then return S.said[1], S.said[2], S.said[3] end
+  if row.kind == "posted" then return "Posted. Pick another item above, or Next.", "plus" end
+  return "1 auction for " .. DURS[QF.db.opt.sellDur] .. ". Once it is confirmed, the next item comes up.", "sec"
 end
 
--- Post's prepared table and its enable rule (11.2): nil and the reason, or the table PostItem reads.
-local function arm(r, row, price, chosen, blizz)
-  local pb, dur = r.pb, durOf(row.guid)
-  local dep = depositOf(row, dur)
-  local why
-  if not QF.ahOpen then why = AH_ONLY
-  elseif blizz then why = BLIZZ
-  elseif S.pend or S.warn then why = "Waiting for the last post to be confirmed"
-  elseif not ready() then why = "Busy: the Auction House needs a moment"
-  elseif not price or price < 1 then why = "Enter a price"
-  elseif GetMoney() < dep then why = "Not enough gold for the " .. m(dep) .. " deposit"
-  elseif not inSlot(row) then why = "It moved in your bags: click Post again"
-  elseif not (C_AuctionHouse.IsSellItemValid(row.loc, false)
-    and C_AuctionHouse.GetItemCommodityStatus(row.loc) == Enum.ItemCommodityStatus.Item) then why = "Blizzard won't take this item" end
-  pb.post = not why and { loc = row.loc, guid = row.guid, dur = dur, qty = 1, buyout = price, dep = dep, link = row.link, key = row.key,
-    name = row.name, bag = row.bag, slot = row.slot, icon = row.icon, quality = row.quality, m = row.m,
-    chosen = chosen } or nil
+-- Post's prepared table and its label (9.2): the only writer of pb.post besides disableAllPost. Every condition of
+-- P3 11.2 holds and GetTime() >= S.armAt, else nil, the button off and its label says why.
+local function arm(row, price, chosen, blizz)
+  local dur, kind = QF.db.opt.sellDur, row.kind
+  local label, why, dep
+  if not QF.ahOpen then label, why = AH_ONLY, AH_ONLY
+  elseif kind == "stack" then label, why = "Stack: use Blizzard's tab", "QuickFlips posts one item per click. Stacks need Blizzard's own quantity box."
+  elseif kind == "posted" then label, why = "Posted " .. DURS[row.dur], "Already posted."
+  elseif posting(row) then label, why = "Posting...", "Waiting for the server to confirm this post."
+  elseif S.pend or S.warn then label, why = "Waiting for the last post", "Waiting for the last post to be confirmed."
+  elseif blizz then label, why = "In Blizzard's Sell tab", BLIZZ
+  elseif GetTime() < S.armAt then
+    label, why = "Ready in 1 s", "Post waits 1 s after a post and after the item in view changes, so a double-click can never post this one."
+  elseif not ready() then label, why = "Busy: a moment", "Busy: the Auction House needs a moment"
+  elseif not price or price < 1 then label, why = "Enter a price", "Enter a price"
+  else
+    dep = depositOf(row, dur)
+    if GetMoney() < dep then label, why = "Not enough gold", "Not enough gold for the " .. m(dep) .. " deposit"
+    elseif not inSlot(row) then label, why = "It moved in your bags", "It moved in your bags: wait a moment"
+    elseif not (C_AuctionHouse.IsSellItemValid(row.loc, false)
+      and C_AuctionHouse.GetItemCommodityStatus(row.loc) == Enum.ItemCommodityStatus.Item) then
+      label, why = "Blizzard won't take it", "Blizzard won't take this item"
+    end
+  end
+  pb.post = not why and { loc = row.loc, guid = row.guid, dur = dur, qty = 1, buyout = price, dep = dep, link = row.link,
+    key = row.key, id = row.id, name = row.name, bag = row.bag, slot = row.slot, icon = row.icon, quality = row.quality, m = row.m,
+    chosen = chosen, lot = row.lot } or nil
   pb:SetEnabled(pb.post ~= nil)
-  pb.tooltipText = why or ("Posts this one item for " .. DURS[dur] .. " at " .. m(price, "price") .. ". AH action: 1 auction.")
+  pb:SetText(label or ("Post · " .. ex(price)))
+  pb.tooltipText = why or ("Posts this one item for " .. DURS[dur] .. " at " .. ex(price) .. ". AH action: 1 auction.")
+  pb.check:SetShown(kind == "posted")
 end
 
-local function rankTip(mm, price, k, n, from)
-  local r = mm.r
-  if n == 1 then return "Nothing similar is listed " .. liveWords(mm) .. "." end
-  return "Your price would be " .. rankWords(k, n) .. " similar listings " .. liveWords(mm) .. " (yours included, any suffix). Cheapest: "
-    .. m(from) .. "." .. (r.cheap > 0 and (" " .. r.cheap .. " under " .. m(r.cheapUnder) .. " count here but not in the suggestion.") or "")
-end
-
-local function fillBag(r, row)
-  local sel = S.sel == row.guid
-  r.sel:SetShown(sel)
-  r.selEdge:show(sel)
-  local kind = row.kind
-  local stack, posted = kind == "stack", kind == "posted"
-  local item = kind == "item" or kind == "posting"
-  r:SetAlpha((stack or posted) and 0.7 or 1)
-  ui.setItem(r, row.name .. (stack and row.count > 1 and (" ×" .. row.count) or ""), row.quality, row.icon)
-  local price, chosen = priceOf(row)
-  local mm = row.m
-  -- meta: the full line, else without Req., else without the slot too; an item in Blizzard's Sell slot says so
-  local blizz = kind == "item" and QF.ahOpen and inBlizzardSell(row)
-  local meta, warn = "In Blizzard's Sell tab: post or take it out", true -- the short form: BLIZZ is wider than the line
-  if not blizz then meta, warn = metaOf(row, price, chosen) end
-  r.meta:SetText(meta)
-  r.metaFull = blizz and BLIZZ or meta
-  for drop = 1, 2 do if not warn and r.meta:GetStringWidth() > 294 then r.meta:SetText((metaOf(row, price, chosen, drop))) end end
-  r.meta:SetTextColor(ui.rgb(warn and C.warn or C.sec))
-  -- List at
-  r.box:SetShown(item)
-  r.at:SetShown(not item)
-  if item then
-    r.boxText:SetText(price and price > 0 and m(price, "price") or "-")
-    r.boxEdge:set(mm and mm.r.step == 3 and C.gold or C.frame)
-  else
-    r.at:SetText(posted and m(row.price, "price") or "-")
-  end
-  -- Among similar
-  r.rankTip.tipText = nil
-  if mm and price and price > 0 then
-    local k, n, from = Core.sellRank(mm.L, price)
-    ui.styled(r.rank, { FONTS[14][2], "body" })
-    r.rank:SetText(Core.rankText(k, n))
-    if r.rank:GetStringWidth() > 98 then ui.styled(r.rank, { FONTS[12][2], "body" }) end
-    r.from:SetText(from and ("from " .. m(from)) or "listed now")
-    r.rankTip.tipText = rankTip(mm, price, k, n, from)
-  else
-    ui.styled(r.rank, { FONTS[14][2], "sec" })
-    r.rank:SetText("-")
-    r.from:SetText("")
-  end
-  -- You make
-  local mk = make(price, mm and mm.basis) -- a placeholder keeps its post's model
-  r.make:SetText(not stack and mk and ui.signed(mk) or colored("sec", "-"))
-  -- Post, Posting..., Posted 8 h
-  local posting = S.pend ~= nil and S.pend.guid == row.guid
-  r.pb:SetShown(kind == "item" and not posting)
-  r.posting:SetShown(posting or kind == "posting")
-  r.check:SetShown(posted)
-  r.postedText:SetShown(posted)
-  if posted then r.postedText:SetText("Posted " .. DURS[row.dur]) end
-  if kind == "item" and not posting then arm(r, row, price, chosen, blizz) else r.pb.post = nil end
-end
-
--- The ruler (9.3) ---------------------------------------------------------------------------------------------------
-local TICK = { same = C.gold, other = C.body, cheap = C.sec }
-local function setRuler(row, price, chosen)
-  local mm = row.m
-  local pts = Core.sellChoices(mm.r)
-  local u = Core.sellRuler(price, mm.L, mm.band, mm.r.fair, pts, W)
-  RU.u = u
-  -- point labels: all but the chosen one, left to right, each 6 px after the one before, hidden past W
-  local order = {}
-  for i, p in ipairs(u.points) do order[i] = p end
-  table.sort(order, function(a, b) return a.x < b.x end)
-  local x0 = -6
-  for _, l in pairs(RU.labels) do l:Hide() end
-  for _, p in ipairs(order) do
-    local l = RU.labels[p.name]
-    if p.name ~= chosen then
-      l:SetText(LABEL[p.name])
-      local w = l:GetStringWidth()
-      local left = math.max(x0 + 6, math.floor(p.x - w / 2 + 0.5), 0)
-      if left + w <= W then
-        l:SetPoint("TOPLEFT", left, 0)
-        l:Show()
-        x0 = left + w
-      end
-    end
-  end
-  -- every choice on the floor (held at break-even): their labels are all under the marker, so say it once
-  local all = chosen ~= nil and #order > 1
-  for _, p in ipairs(order) do if p.p ~= mm.r.floor then all = false end end
-  RU.all:SetShown(all)
-  if all then
-    RU.all:SetText(mm.basis and "All choices are at break-even" or "All choices are at the vendor price + 1c")
-    local w = RU.all:GetStringWidth()
-    RU.all:SetPoint("TOPLEFT", math.max(0, math.min(W - w, math.floor(u.price - w / 2 + 0.5))), 0)
-  end
-  RU.marker:SetPoint("TOPLEFT", u.price - 5, -16)
-  RU.fairTick:SetShown(u.fair ~= nil)
-  if u.fair then RU.fairTick:SetPoint("TOPLEFT", u.fair - 1, -18) end
-  for i, t in ipairs(RU.ticks) do
-    local k = u.ticks[i]
-    t:SetShown(k ~= nil)
-    if k then
-      t:SetColorTexture(ui.rgb(TICK[k.kind]))
-      t:SetHeight(k.kind == "cheap" and 8 or 14)
-      t:SetPoint("TOPLEFT", k.x - 1, k.kind == "cheap" and -25 or -22)
-    end
-  end
-  for _, b in pairs(RU.pts) do b:Hide() end
-  local drawn = {}
-  table.sort(order, function(a, b)
-    local ca, cb = a.name == chosen, b.name == chosen
-    if ca ~= cb then return ca end
-    return a.x < b.x
-  end)
-  for _, p in ipairs(order) do
-    local free = true
-    for _, x in ipairs(drawn) do if math.abs(x - p.x) < 12 then free = false end end
-    local b = RU.pts[p.name]
-    if free then -- a point on another (the same price, near enough) is that point
-      drawn[#drawn + 1] = p.x
-      b.p = p.p
-      b:SetPoint("TOPLEFT", p.x - 6, -23)
-      b.dot:SetColorTexture(ui.rgb(p.name == chosen and C.gold or C.off))
-      b:Show()
-    elseif p.name ~= chosen then
-      RU.labels[p.name]:Hide()
-    end
-  end
-  local band = u.band
-  RU.band:SetShown(band ~= nil)
-  RU.bandTip:SetShown(band ~= nil)
-  RU.bandLabel:SetShown(band ~= nil)
-  if band then
-    RU.band:SetPoint("TOPLEFT", band[1], -26)
-    RU.band:SetWidth(band[2] - band[1])
-    local words = m(mm.band[1]) .. "-" .. m(mm.band[2])
-    RU.bandTip.tipText = "This item's median listed price per scan day: " .. words .. " (listings, not sales)"
-    RU.bandLabel:SetText("listed " .. words)
-    local bw = RU.bandLabel:GetStringWidth()
-    RU.bandLabel:SetPoint("TOPLEFT", math.max(52, math.min(W - 52 - bw, math.floor((band[1] + band[2]) / 2 - bw / 2 + 0.5))), -53)
-  end
-  RU.mark:SetText((chosen and (LABEL[chosen] .. " ") or "") .. m(price, "price") .. (mm.r.fair and (" · " .. pctOf(price, mm.r.fair) .. "%") or ""))
-  local mw = RU.mark:GetStringWidth()
-  local lo, hi = u.price < 60 and 46 or 0, u.price > W - 60 and W - 46 or W
-  RU.mark:SetPoint("TOPLEFT", math.max(lo, math.min(hi - mw, math.floor(u.price - mw / 2 + 0.5))), -38)
-  RU.lo:SetText(m(u.lo))
-  RU.hi:SetText(m(u.hi))
-end
-
--- Similar listed now (9.6) ------------------------------------------------------------------------------------------
-local simItems = {} -- the list's rows: { e } most expensive first, with { yours = price } slotted in
-local function simList(row, price)
-  for i = #simItems, 1, -1 do simItems[i] = nil end
-  local mm = row.m
-  local only = S.same[row.guid]
-  local placed = not (price and price > 0) -- no price: no "yours" row
-  for i = #mm.L, 1, -1 do
-    local e = mm.L[i]
-    if not only or e.same then
-      if not placed and e.p < price then simItems[#simItems + 1], placed = { yours = price }, true end
-      simItems[#simItems + 1] = { e = e }
-    end
-  end
-  if not placed and #simItems > 0 then simItems[#simItems + 1] = { yours = price } end
-end
-
-local function baseName(id) return C_Item.GetItemInfo(id) or ("Item " .. id) end
-
--- Detail (9) --------------------------------------------------------------------------------------------------------
-local function boxValue()
-  local b = D.boxes
-  return (tonumber(b[1]:GetText()) or 0) * 10000 + (tonumber(b[2]:GetText()) or 0) * 100 + (D.copper and tonumber(b[3]:GetText()) or 0)
-end
-local function setBoxes(p)
-  local b = D.boxes
-  for i = 1, 3 do if b[i]:HasFocus() then return end end -- never under the cursor
-  local on = p and p > 0
-  b[1]:SetText(on and tostring(math.floor(p / 10000)) or "")
-  b[2]:SetText(on and ("%02d"):format(math.floor(p / 100) % 100) or "")
-  b[3]:SetText(on and D.copper and ("%02d"):format(p % 100) or "")
-end
-
-local function fillDetail()
-  local row = selRow()
-  local kind = row and row.kind
-  local priced = kind == "item" and row.m ~= nil
-  for _, f in ipairs(D.priced) do f:SetShown(priced) end
-  D.nothing:SetShown(row == nil)
-  D.stackL:SetShown(kind == "stack")
-  D.stackR:SetShown(kind == "stack")
-  D.postedR:SetShown(kind == "posted" or kind == "posting")
-  D.name:SetShown(row ~= nil)
-  D.meta:SetShown(row ~= nil)
-  D.why:SetShown(row ~= nil and kind ~= "stack")
-  if not row then return end
-  local c = row.quality and ITEM_QUALITY_COLORS[row.quality]
-  D.name:SetText((c and c.hex or "|cffffffff") .. row.name .. "|r")
-  local price, chosen = priceOf(row)
-  ui.styled(D.name, FONTS[14][2])
-  if kind == "stack" then
-    D.name:SetWidth(400)
-    D.meta:SetText("Stackable: sell it in Blizzard's Sell tab")
-    return
-  end
-  if not priced then
-    D.name:SetWidth(400)
-    D.meta:SetText(metaOf(row, price, chosen))
-    D.why:SetText(whyOf(row, price, chosen))
-    return
-  end
-  local mm = row.m
-  local fx = mm.fx
-  -- name and meta
-  local ck = D.checkItem
-  local li = S.liveItem[row.id]
-  ck:SetEnabled(QF.ahOpen == true)
-  ck.tipText = not QF.ahOpen and AH_ONLY or ("Asks the AH for every live listing of this item (all suffixes). Sends 1 search."
-    .. (li and (" Last checked " .. ago(QF.now() - li.at) .. ".") or ""))
-  local room = 404 - 8 - ck:GetWidth()
-  D.name:SetWidth(room)
-  ui.styled(D.name, FONTS[14][2])
-  if D.name:GetStringWidth() > room then ui.styled(D.name, FONTS[12][2]) end
-  local p = {}
-  local slot = fx.inv and fx.inv > 0 and C_Item.GetItemInventorySlotInfo(fx.inv)
-  if slot and slot ~= "" then p[#p + 1] = slot end
-  if fx.req then p[#p + 1] = "Req. " .. fx.req end
-  if fx.ilvl then p[#p + 1] = "ilvl " .. fx.ilvl end
-  if row.lot then p[#p + 1] = row.lot.farmed and "farmed" or ("you paid " .. m(mm.basis, "price")) end
-  D.meta:SetText(table.concat(p, " · "))
-  -- List at and the row's duration
-  setBoxes(price)
-  for _, b in ipairs(D.boxes) do b.edge:show(mm.r.step == 3) end
-  D.dur:set(durOf(row.guid))
-  -- the ruler, the reasoning, history and deposit
-  setRuler(row, price or 0, chosen)
-  D.why:SetText(whyOf(row, price, chosen))
-  D.hist.tipText, D.dep.tipText = historyOf(row), depositLine(row) -- the full lines, should they end in "..."
-  D.hist:SetText(D.hist.tipText)
-  D.dep:SetText(D.dep.tipText)
-  -- Similar listed now
-  local cn, why = D.checkNow, nil
-  if not QF.ahOpen then why = AH_ONLY
-  elseif not mm.gear then why = "Only for armor and weapons: use Check this item now"
-  elseif not fx.req then why = "Its required level isn't known yet" end
-  cn:SetEnabled(why == nil)
-  cn.tipText = why or "Asks the AH for this type, slot, quality and level range. Sends 1 search."
-  local only = S.same[row.guid] == true
-  local q = QNAME[fx.q or row.quality or 1] or ""
-  local tail = ", " .. (mm.gear and mm.range or "any level") .. ", " .. (only and "this suffix" or "any suffix")
-  D.scope.tipText = q .. " " .. nounOf(mm) .. tail
-  D.scope:SetText(D.scope.tipText)
-  if D.scope:GetStringWidth() > 296 then D.scope:SetText((nounOf(mm):gsub("^%l", string.upper)) .. tail) end
-  D.within:SetText("within " .. mm.x)
-  D.minus:SetEnabled(mm.x > 0)
-  D.plus:SetEnabled(mm.x < 10)
-  D.sameBox:SetChecked(only)
-  for _, f in ipairs(D.gearOnly) do f:SetShown(mm.gear) end -- other goods: no level range or suffix to narrow
-  simList(row, price)
-  local sfx = QF.sfxOfKey(row.key)
-  D.list.empty:SetText(mm.src.stale and not mm.li and "No scan in the last 3 days: press Scan, or Check now for live prices."
-    or not mm.gear and "None of this item was listed at your last scan. Check this item now for live prices."
-    or only and ('None ends in "' .. (sfx or "this suffix") .. '" in ' .. (mm.range or "range") .. ", so nothing to undercut.")
-    or ("Nothing similar was listed at your last scan in " .. (mm.range or "range") .. ". Widen the range or press Check now."))
-  D.list.row = row
-  D.list.refresh()
-  local lv = mm.src.full ~= nil and mm.src
-  local live = lv and ("Live, " .. ago(QF.now() - lv.at) .. ": the lowest per item and suffix (all a browse returns).")
-  if lv and not lv.full then
-    live = lines12(live .. " First 500 only.", 296) <= 2 and (live .. " First 500 only.")
-      or ("Live, " .. ago(QF.now() - lv.at) .. ": the lowest per item and suffix. First 500 only.")
-  end
-  D.cap:SetText(live
-    or mm.src.at and ("From your last scan, " .. ui.ago(QF.now() - mm.src.at) .. ": every similar listing, as a buyer sees them.") or "")
-end
-
--- Your auctions (12) ------------------------------------------------------------------------------------------------
+-- Your auctions (P3 12, unchanged) --------------------------------------------------------------------------------
 local function unitPrice(amount, qty) return math.floor(amount / math.max(qty or 1, 1)) end
-local function nameOf(a) return a.itemLink and QF.itemName(a.itemLink) or ("Item " .. a.itemKey.itemID) end
+local function aucName(a) return a.itemLink and QF.itemName(a.itemLink) or ("Item " .. a.itemKey.itemID) end
 
 -- sold / lowest / undercut against the lowest other listing an item search showed in the last 15 min, else
 -- unchecked; cancelled for one cancelled this visit
-local function statusOf(a)
+local function statusOfAuction(a)
   local yours = a.buyoutAmount and unitPrice(a.buyoutAmount, a.quantity)
   if a.status == Enum.AuctionStatus.Sold then return "sold", yours end -- its price stays on its row, in sec
   local k = fresh(Core.itemKeyString(a.itemKey))
@@ -825,7 +734,7 @@ local function statusOf(a)
   if not (yours and k) then return "unchecked", yours end
   return (not k.low or yours <= k.low) and "lowest" or "undercut", yours, k
 end
-S.statusOf = statusOf -- for the Ideas cards (QF.ideas)
+S.statusOf = statusOfAuction -- for the Ideas cards (QF.ideas)
 
 -- What Check next walks: active owned items with a buyout, one per ItemKey, not commodities (an item search can't
 -- price them); and which is next: the first with no check in 15 min, else the oldest check. k: how many are fresh.
@@ -861,7 +770,7 @@ local function timeLeft(a, st)
   return left < 3600 and (math.ceil(left / 60) .. " min left") or (math.ceil(left / 3600) .. " h left")
 end
 
--- The relist rule (12.4): relisting at the lowest pays when the gap after the cut covers the cancel cost and a new
+-- The relist rule (P3 12.4): relisting at the lowest pays when the gap after the cut covers the cancel cost and a new
 -- deposit at the default duration.
 local function relistOf(a, yours, low)
   local cost = QF.ahOpen and C_AuctionHouse.GetCancelCost(a.auctionID) or 0
@@ -877,7 +786,7 @@ local function aucMeta(a, st, yours, k)
     local pays, gap, fees = relistOf(a, yours, k.low)
     return (pays and "Relisting pays: " or "Relisting doesn't pay: ") .. short(gap) .. " gap, " .. short(fees) .. " fees", true
   end
-  local p, name = {}, nameOf(a)
+  local p, name = {}, aucName(a)
   local fx = QF.factsFor(a.itemKey.itemID)
   local slot = fx.inv and fx.inv > 0 and C_Item.GetItemInventorySlotInfo(fx.inv)
   if slot and slot ~= "" then p[#p + 1] = slot end
@@ -902,10 +811,15 @@ local function endCancel(msg)
   live()
 end
 
+local function selLook(r)
+  r.sel = ui.fill(r, "5a8cff", 0.22, "BACKGROUND")
+  r.selEdge = ui.edge(r, "96beff", 1, 0.55)
+end
+
 local function fillAuc(r, a)
-  local st, yours, k = statusOf(a)
+  local st, yours, k = statusOfAuction(a)
   local link, id = a.itemLink, a.itemKey.itemID
-  ui.setItem(r, nameOf(a), C_Item.GetItemQualityByID(link or id), C_Item.GetItemIconByID(id))
+  ui.setItem(r, aucName(a), C_Item.GetItemQualityByID(link or id), C_Item.GetItemIconByID(id))
   ui.styled(r.name, FONTS[14][2])
   if r.name:GetStringWidth() > 286 then ui.styled(r.name, FONTS[12][2]) end
   local sel = S.aSel == a.auctionID
@@ -949,7 +863,7 @@ local function fillAuc(r, a)
     or not C_AuctionHouse.CanCancelAuction(a.auctionID) and "Blizzard won't cancel this one"
     or GetMoney() < cost and ("Not enough gold to cancel (" .. say .. ")") or nil
   b:SetEnabled(why == nil)
-  b.auctionID, b.cost, b.name, b.link = not why and a.auctionID or nil, cost, nameOf(a), link
+  b.auctionID, b.cost, b.name, b.link = not why and a.auctionID or nil, cost, aucName(a), link
   b.tooltipText = why or ("Cancels this one auction for " .. say .. "; the item comes back by mail. AH action: 1 cancel.")
 end
 
@@ -970,16 +884,16 @@ local function fillStrip()
     A.sText:SetTextColor(ui.rgb(C.sec))
     return
   end
-  local st, yours, k = statusOf(a)
+  local st, yours, k = statusOfAuction(a)
   local q = C_Item.GetItemQualityByID(a.itemLink or a.itemKey.itemID)
   local c = q and ITEM_QUALITY_COLORS[q]
-  A.sName:SetText((c and c.hex or "|cffffffff") .. nameOf(a) .. "|r")
+  A.sName:SetText((c and c.hex or "|cffffffff") .. aucName(a) .. "|r")
   A.sName:SetWidth(math.min(300, A.sName:GetStringWidth()))
   local p = { "" }
   local fx = QF.factsFor(a.itemKey.itemID)
   local slot = fx.inv and fx.inv > 0 and C_Item.GetItemInventorySlotInfo(fx.inv)
   if slot and slot ~= "" then p[#p + 1] = slot end
-  local lot = lotOf(nameOf(a))
+  local lot = lotOf(aucName(a))
   if lot then
     p[#p + 1] = lot.farmed and "farmed" or ("paid " .. m(lot.cost))
     p[#p + 1] = lot.posts <= 1 and "posted once" or ("posted " .. lot.posts .. "×")
@@ -1008,7 +922,7 @@ local function paintAuctions()
   A.next = nxt
   local cb = A.checkBtn
   cb:SetEnabled(#list > 0)
-  cb.tipText = #list == 0 and "Every auction was checked in the last 15 min." or ("Checks " .. nameOf(nxt) .. ". Sends 1 search.")
+  cb.tipText = #list == 0 and "Every auction was checked in the last 15 min." or ("Checks " .. aucName(nxt) .. ". Sends 1 search.")
   A.checked:SetText(#list > 0 and ("Checked " .. k .. " of " .. #list) or "")
   local owned = S.owned
   local sold = 0
@@ -1022,7 +936,7 @@ local function paintAuctions()
   fillStrip()
 end
 
--- Paint and refresh ------------------------------------------------------------------------------------------------
+-- Paint (4-12) ----------------------------------------------------------------------------------------------------
 local function fitSeg(s, pad)
   local x = 0
   for _, b in ipairs(s.parts) do
@@ -1034,6 +948,453 @@ local function fitSeg(s, pad)
   s:SetWidth(x - 1)
 end
 
+-- A font string set for one use: size, colour token, text, at x from its parent's left (right-aligned there with
+-- how == "right"), or x px after another font string (how); as wide as its text, up to max (then it ends in "...").
+local function put(fs, px, token, text, x, how, max)
+  ui.styled(fs, { FONTS[px][token == "gold" and 1 or 2], token })
+  fs:SetText(text)
+  fs:ClearAllPoints()
+  local parent = fs:GetParent()
+  if how == "right" then
+    fs:SetJustifyH("RIGHT")
+    fs:SetPoint("RIGHT", parent, "LEFT", x, 0)
+  else
+    fs:SetJustifyH("LEFT")
+    if how then fs:SetPoint("LEFT", how, "RIGHT", x, 0) else fs:SetPoint("LEFT", parent, "LEFT", x, 0) end
+  end
+  fs:SetWidth(0) -- unconstrained, to measure the whole text
+  fs:SetWidth(math.min(max or 718, math.ceil(fs:GetStringWidth()) + 2))
+  fs:Show()
+  return fs
+end
+
+local function qhex(q) local c = q and ITEM_QUALITY_COLORS[q]; return c and c.hex or "|cffffffff" end
+
+-- One line of the list (7.5): every part hidden, then the kind's own shown and set.
+local V = {} -- what the lines read: the focused row, its quality and suffix, its nearby groups
+local COL = { lvl = 400, n = 466, lo = 590, med = 710 } -- group 3's columns (Level and Listed from the left, money right-aligned)
+local function sfxWords() return V.sfx and ("with " .. quoted(V.sfx)) or "without a suffix" end
+local function fillLine(l, it)
+  for _, fs in ipairs(l.fs) do fs:Hide() end
+  for _, t in ipairs(l.parts) do t:Hide() end
+  l:SetAlpha(1)
+  l.act, l.tipText, l.it = nil, nil, it
+  local f, kind, row = l.fs, it.kind, V.row
+  local function bg(hex, a) l.bg:set(hex, a); l.bg:Show() end
+  local function bar(w) l.bar:SetWidth(w); l.bar:Show() end
+  local function chev(x, open)
+    if open then
+      l.chev:ClearAllPoints()
+      l.chev:SetPoint("LEFT", x, 0)
+      l.chev:Show()
+    else
+      put(f[8], 14, "gold", ">", x)
+    end
+  end
+  if kind == "g1" then
+    local g = it.g
+    bg(C.gold, 0.14); bar(4)
+    put(f[1], 14, "gold", "This item" .. (V.sfx and (" · " .. V.sfx) or ""), 12)
+    put(f[2], 12, g.gold and "gold" or "body", g.count, 8, f[1])
+    put(f[3], 12, "sec", g.summary, 710, "right", 710 - 12 - f[1]:GetWidth() - 8 - f[2]:GetWidth() - 16)
+    l.tipText = (V.sfx and ("Your exact item with your suffix: the listings a " .. quoted(V.sfx) .. " buyer compares first.")
+      or "This item: the listings a buyer compares first.")
+      .. (g.onlyYours and " Only your own listing has this suffix: no other seller to undercut." or "")
+  elseif kind == "g3" then
+    local g = it.g
+    bg(C.head, 1); l.under:Show()
+    chev(4, not QF.db.opt.sellFold3)
+    put(f[1], 14, "gold", "Similar items · " .. (V.sfx or "no suffix"), 18)
+    put(f[2], 12, "body", g.title, 8, f[1], COL.lvl - 4 - 18 - f[1]:GetWidth() - 8)
+    local range = V.nb.range
+    put(f[3], 12, "gold", range and (range:gsub("^%l", string.upper)) or "Level", COL.lvl)
+    put(f[4], 12, "gold", "Listed", COL.n)
+    put(f[5], 12, "gold", "Cheapest", COL.lo, "right")
+    put(f[6], 12, "gold", "Median", COL.med, "right")
+    l.tipText = "Similar " .. nounOf(row.m) .. " " .. sfxWords() .. ": same armor type, slot and quality, "
+      .. (range or "any level") .. ". " .. plural(g.listings, "listing") .. " over " .. plural(g.items, "item") .. "; "
+      .. g.cheaper .. " of them " .. (g.cheaper == 1 and "is" or "are") .. " cheaper than yours. Only listings "
+      .. sfxWords() .. " are shown and counted here; fair value and the suggestion still count every suffix. Closest "
+      .. "level first, then cheapest; one row per item. Click to fold or open. Sends nothing."
+    l.act = function() QF.db.opt.sellFold3 = not QF.db.opt.sellFold3; paint() end
+  elseif kind == "listing" then
+    bg(C.gold, 0.05)
+    local name = row.name
+    local n = it.n > 1 and (" ×" .. it.n) or ""
+    put(f[1], 14, "white", qhex(V.quality) .. name .. n .. "|r", 22, nil, 390)
+    if it.mine then
+      l.badge:ClearAllPoints()
+      l.badge:SetPoint("LEFT", 412, 0)
+      l.badge:Show()
+    end
+    local words = type(it.band) == "number" and BAND[it.band] or it.band == "live" and "live" or it.band or ""
+    put(f[2], 12, "sec", words, 476)
+    put(f[3], 14, it.mine and "body" or "white", ex(it.p), 710, "right")
+    local when = type(it.band) == "number" and (BAND_TIP[it.band] .. " at your last scan")
+      or it.band == "live" and "live: the cheapest of this item and suffix now" or (it.band and (it.band .. " now")) or ""
+    l.tipText = name .. " · " .. ex(it.p) .. " · " .. plural(it.n, "listing") .. " at this price · " .. when
+      .. (it.mine and " · your own listing, not counted" or "")
+  elseif kind == "marker" then
+    bg(C.gold, 0.10); bar(3)
+    put(f[1], 12, "gold", ">", 8)
+    put(f[2], 12, "gold", it.text, 22, nil, 450)
+    put(f[3], 12, "gold", row.kind == "posted" and "posted" or "not listed yet", 476)
+    put(f[4], 14, "gold", ex(it.p), 710, "right")
+    l.tipText = "Where your price would sit, cheapest first, as a buyer sees them."
+  elseif kind == "more" then
+    bg(C.gold, 0.05)
+    put(f[1], 12, "gold", it.text, 22)
+    l.tipText = "Shows every listing of this item with your suffix. Sends nothing."
+    local guid = row.guid
+    l.act = function() S.showAll[guid] = true; paint() end
+  elseif kind == "none" then
+    bg(C.gold, 0.05)
+    put(f[1], 12, "gold", it.text, 22, nil, 690)
+  elseif kind == "note" then
+    put(f[1], 12, it.warn and "warn" or "sec", it.text, 22, nil, 690)
+  elseif kind == "similar" then
+    if it.k % 2 == 0 then bg("ffffff", 0.035) end
+    if not it.counted then l:SetAlpha(0.88) end
+    local name = nameOf(it.id)
+    local bw = it.mine and l.badge:GetWidth() + 4 or 0
+    put(f[1], 14, "white", qhex(V.quality) .. name .. "|r", 18, nil, COL.lvl - 10 - 18 - bw)
+    if it.mine then
+      l.badge:ClearAllPoints()
+      l.badge:SetPoint("LEFT", f[1], "RIGHT", 4, 0)
+      l.badge:Show()
+    end
+    local d = it.dl and (it.dl > 0 and ("+" .. it.dl) or tostring(it.dl))
+    local b = S.browsed[it.id]
+    local kl = b and b.ilvl -- a browse-only item: the key's item level, shown only (never in L)
+    put(f[2], 12, "body", it.lvl and (it.lvl .. " (" .. d .. ")") or kl and ("ilvl " .. kl) or "-", COL.lvl)
+    put(f[3], 14, "body", tostring(it.n), COL.n)
+    put(f[4], 14, "white", m(it.lo), COL.lo, "right")
+    put(f[5], 14, "body", it.med and m(it.med) or "-", COL.med, "right")
+    local lvl, ps = QF.factsFor(it.id, nil, nil, true), {}
+    for i = 1, math.min(#it.ps, 6) do ps[i] = ex(it.ps[i]) end
+    local il = lvl.ilvl or not lvl.req and kl
+    l.tipText = name .. (lvl.req and (" · req. " .. lvl.req) or "") .. (il and (" · ilvl " .. il) or "") .. " · "
+      .. plural(it.n, "listing") .. " " .. sfxWords() .. (it.live and (" now, cheapest " .. ex(it.lo))
+        or (" at your last scan: " .. table.concat(ps, ", ") .. (#it.ps > 6 and (" and " .. (#it.ps - 6) .. " more") or "")))
+      .. (it.med and (" · median " .. m(it.med)) or "")
+      .. (it.mine and (" · " .. it.nm .. " of them yours") or "") .. " · " .. (it.counted and "counted in fair value" or "shown only")
+  elseif kind == "divider" then
+    l.top:Show()
+    put(f[1], 12, "body", it.text, 18, nil, 692)
+    l.tipText = it.text
+  elseif kind == "hhead" then
+    bg(C.head, 1)
+    put(f[1], 14, "gold", it.text, 8, nil, 700)
+  elseif kind == "hrow" then
+    put(f[1], 12, "sec", it.a, 22, nil, 96)
+    put(f[2], 12, "body", it.b, 118, nil, 300)
+    if it.m1 then
+      put(f[4], 14, "white", it.m1, 560, "right")
+      if it.l1 then put(f[3], 12, "body", it.l1, 0, "right"); f[3]:ClearAllPoints(); f[3]:SetPoint("RIGHT", f[4], "LEFT", -4, 0) end
+    end
+    if it.m2 then
+      put(f[6], 14, "white", it.m2, 710, "right")
+      if it.l2 then put(f[5], 12, "body", it.l2, 0, "right"); f[5]:ClearAllPoints(); f[5]:SetPoint("RIGHT", f[6], "LEFT", -4, 0) end
+    end
+  elseif kind == "hnote" then
+    put(f[1], 12, "sec", it.text, 22, nil, 690)
+  end
+end
+
+-- Lay the lines out from S.lineOffset, each at its height; a line whose bottom would pass the list's 284 px hides.
+local function layoutLines(items)
+  for _, it in ipairs(items) do it.h = HEIGHT[it.kind] or 26 end
+  local maxOff, h = 0, 0 -- the largest offset that still ends with the last line at the bottom
+  for k = #items, 1, -1 do
+    h = h + items[k].h
+    if h > ROOM then maxOff = k; break end
+  end
+  S.lineOffset = math.max(0, math.min(S.lineOffset, maxOff))
+  local y, shown = 0, 0
+  for i, l in ipairs(B.lines) do
+    local it = items[S.lineOffset + i]
+    local on = it ~= nil and y + it.h <= ROOM
+    l:SetShown(on)
+    if on then
+      l:ClearAllPoints()
+      l:SetPoint("TOPLEFT", B.list, "TOPLEFT", 0, -y)
+      l:SetHeight(it.h)
+      fillLine(l, it)
+      y, shown = y + it.h, shown + 1
+      if GameTooltip:IsOwned(l) then l:GetScript("OnEnter")(l) end -- the line's new tooltip
+    else
+      y = math.huge -- the lines after a hidden one stay hidden
+    end
+  end
+  local t, all = B.track, #items
+  t.thumb:SetShown(all > shown)
+  if all > shown then
+    t.thumb:SetHeight(math.max(16, math.floor(ROOM * shown / all)))
+    t.thumb:ClearAllPoints()
+    t.thumb:SetPoint("TOP", 0, -math.floor(ROOM * S.lineOffset / all))
+  end
+end
+
+-- The queue row (5.2-5.4).
+local function tileTip(row, price, chosen, blizz)
+  local what = row.kind == "posted" and ("posted for " .. DURS[row.dur] .. " at " .. ex(row.price))
+    or posting(row) and "posting" or row.kind == "stack" and "a stack: sell it in Blizzard's Sell tab"
+    or ((chosen and LABEL[chosen]:lower() or "your price") .. " " .. (price and ex(price) or "-"))
+  return row.name .. " · " .. what .. (blizz and " · in Blizzard's Sell tab" or "") .. ". Click to show it. Sends nothing."
+end
+local function fillTile(t, slot)
+  t.slot = slot
+  local row = slot.i and rows[slot.i]
+  t.icon:SetShown(row ~= nil)
+  t.border:SetShown(row ~= nil)
+  t.check:Hide()
+  t.alert:Hide()
+  t.text:ClearAllPoints()
+  if not row then -- a page tile
+    t.edge:set(C.line2)
+    t.tint:Hide()
+    t:SetAlpha(1)
+    t.text:SetPoint("CENTER")
+    t.text:SetWidth(86)
+    t.text:SetJustifyH("CENTER")
+    ui.styled(t.text, { FONTS[12][2], "body" })
+    t.text:SetText(slot.text)
+    t.tipText = "More items: shows " .. (slot.text:gsub("[<>]", ""):gsub("^%s+", ""):gsub("%s+$", "")) .. ". Sends nothing."
+    return
+  end
+  local on = row.guid == S.focus
+  t.edge:set(on and C.gold or C.line2)
+  t.tint:SetShown(on)
+  local kind = row.kind
+  t:SetAlpha(kind == "stack" and 0.6 or kind == "posted" and 0.75 or 1)
+  t.icon:SetTexture(row.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+  local c = row.quality and ITEM_QUALITY_COLORS[row.quality]
+  if kind == "posted" then t.border:SetVertexColor(ui.rgb(C.dim)) else t.border:SetVertexColor(c and c.r or 1, c and c.g or 1, c and c.b or 1) end
+  t.text:SetJustifyH("LEFT")
+  local blizz = kind == "item" and QF.ahOpen and inBlizzardSell(row)
+  t.alert:SetShown(blizz)
+  local price, chosen
+  if kind == "posted" then
+    t.check:Show()
+    t.text:SetPoint("LEFT", 42, 0)
+    t.text:SetWidth(48)
+    ui.styled(t.text, { FONTS[12][2], "plus" })
+    t.text:SetText(DURS[row.dur])
+  else
+    t.text:SetPoint("LEFT", 28, 0)
+    t.text:SetWidth(62)
+    if posting(row) then
+      ui.styled(t.text, { FONTS[12][2], "body" })
+      t.text:SetText("Posting")
+    elseif kind == "stack" then
+      ui.styled(t.text, { FONTS[12][2], "sec" })
+      t.text:SetText("Stack")
+    else
+      price, chosen = priceOf(row)
+      ui.styled(t.text, { FONTS[12][2], on and "white" or "body" })
+      t.text:SetText(price and price > 0 and m(price) or "-")
+    end
+  end
+  t.tipText = tileTip(row, price, chosen, blizz)
+end
+
+local function paintQueue()
+  local n, i = #rows, indexOf(S.focus)
+  Q.empty:SetShown(n == 0)
+  Q.prev:SetShown(n > 0)
+  Q.next:SetShown(n > 0)
+  Q.pos:SetShown(n > 0)
+  if S.page ~= pageFor(math.min(S.page, n), n) then S.page = pageFor(i or 1, n) end -- rows changed: a page start again
+  local slots = pageOf(n, S.page)
+  for k, t in ipairs(Q.tiles) do
+    t:SetShown(slots[k] ~= nil)
+    if slots[k] then fillTile(t, slots[k]) end
+  end
+  local before, later = i and nearest(i, -1), i and nearest(i, 1)
+  Q.prev:SetEnabled(before ~= nil)
+  Q.next:SetEnabled(later ~= nil)
+  Q.prev.tipText = before and "Previous: the item before this one that isn't posted yet. Sends nothing." or "No earlier item to post"
+  Q.next.tipText = later and "Next: the item after this one that isn't posted yet. Sends nothing." or "No later item to post"
+  Q.pos:SetText(i and (i .. " of " .. n) or "")
+end
+
+-- The item header (6.1): icon, name, the meta line (shortened to fit) and Check this item now.
+local function metaOf(row, drop)
+  if row.kind == "stack" then return "Stackable: sell it in Blizzard's Sell tab" end
+  local fx, p = row.m.fx, {}
+  local slot = fx.inv and fx.inv > 0 and C_Item.GetItemInventorySlotInfo(fx.inv)
+  if slot and slot ~= "" then p[#p + 1] = slot end
+  local ty = drop < 2 and fx.class and C_Item.GetItemSubClassInfo(fx.class, fx.sub)
+  if ty and ty ~= "" then p[#p + 1] = ty end
+  if fx.req then p[#p + 1] = "Req. " .. fx.req end
+  if fx.ilvl and drop < 3 then p[#p + 1] = "ilvl " .. fx.ilvl end
+  local lot, basis = row.lot, row.m.basis
+  if lot and lot.farmed then p[#p + 1] = "farmed"
+  elseif basis then
+    p[#p + 1] = "cost " .. ex(basis) .. ((lot and drop < 1) and (" (paid " .. ex(lot.cost) .. ", deposits " .. ex(lot.sunk) .. ")") or "")
+  end
+  return table.concat(p, " · ")
+end
+local function paintHead(row)
+  local c = row.quality and ITEM_QUALITY_COLORS[row.quality]
+  H.icon:SetTexture(row.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+  H.border:SetVertexColor(c and c.r or 1, c and c.g or 1, c and c.b or 1)
+  H.name:SetText(qhex(row.quality) .. row.name .. (row.kind == "stack" and row.count > 1 and (" ×" .. row.count) or "") .. "|r")
+  local ck = H.check
+  ck:SetShown(row.kind ~= "stack")
+  local li = row.m and S.liveItem[row.id]
+  if li and QF.now() - li.at > FRESH then li = nil end
+  ck:SetText(li and ("Checked " .. ago(QF.now() - li.at)) or "Check this item now")
+  ck:SetWidth(math.ceil(ck:GetFontString():GetStringWidth()) + 24)
+  ck:SetEnabled(QF.ahOpen == true and row.m ~= nil)
+  ck.tipText = not QF.ahOpen and AH_ONLY or "Asks the AH for every live listing of this item (all suffixes). Sends 1 search."
+  local room = (row.kind == "stack" and 736 or 736 - ck:GetWidth() - 8) - 46
+  H.meta:SetWidth(0) -- unconstrained while it is measured
+  local full = metaOf(row, 0)
+  H.meta:SetText(full)
+  H.meta.tipText = full
+  for drop = 1, 3 do if H.meta:GetStringWidth() > room then H.meta:SetText(metaOf(row, drop)) end end
+  H.meta:SetWidth(room)
+end
+
+-- The body's header bar (7.1) and its list.
+local function paintBody(row, nb)
+  local nearby = S.body == "nearby"
+  B.view:set(nearby and 1 or 2)
+  B.view.parts[1]:SetText("Nearby listings" .. (nb and (" " .. nb.total) or ""))
+  fitSeg(B.view, 24)
+  for _, f in ipairs(B.nearbyOnly) do f:SetShown(nearby) end
+  B.histCap:SetShown(not nearby)
+  local mm, x = row.m, QF.db.opt.sellRange
+  B.minus:SetEnabled(x > 0)
+  B.plus:SetEnabled(x < 20)
+  B.range:SetText("+-" .. x)
+  local fx = mm and mm.fx
+  local at = fx and (fx.req or fx.ilvl)
+  B.range.tipText = at and ("Showing " .. nb.range .. ". Fair value and the suggestion count " .. mm.range .. ".")
+    or "One level range for every item. Sends nothing."
+  -- Check nearby now (7.6)
+  local cn, why = B.checkNow, nil
+  if not QF.ahOpen then why = AH_ONLY
+  elseif not mm then why = "Nothing to compare for a stack"
+  elseif row.kind ~= "item" then why = row.kind == "posted" and "Already posted" or "Posting: waiting for the server"
+  elseif not mm.gear then why = "Only for armor and weapons: use Check this item now"
+  elseif not fx.req then why = "Its required level isn't known yet" end
+  cn:SetEnabled(why == nil)
+  cn.tipText = why or ("Asks the AH for this type, slot and quality at " .. (nb and nb.range or "this range") .. ". Sends 1 search.")
+  -- the caption: Check's outcome, a live set, the snapshot, or no snapshot
+  local cap, color, tip
+  if S.cap then
+    cap, color, tip = S.cap.text, "warn", S.cap.tip
+  elseif nb and nb.lv then
+    cap, color = "Live, " .. ago(QF.now() - nb.lv.at), "plus"
+    tip = "A browse returns the cheapest listing of each item and suffix, with its count. Medians stay from your last scan."
+      .. (nb.lv.full and "" or " First 500 only.")
+  elseif nb and not nb.snap.stale then
+    local age = ui.ago(QF.now() - nb.snap.at)
+    cap, color, tip = "Last scan, " .. age, "sec", "From your last full scan, " .. age .. ": every listing with your suffix. Nothing was asked for to show this."
+  elseif nb then
+    local any = QF.db.snap[QF.house()] ~= nil
+    cap, color = any and "No scan in 3 days" or "No scan yet", "warn"
+    tip = (any and "No scan in the last 3 days" or "No scan yet") .. ": press Scan, or Check nearby now for live prices."
+  else
+    cap, color, tip = "", "sec", nil
+  end
+  B.cap:SetText(cap)
+  B.cap:SetTextColor(ui.rgb(C[color]))
+  B.cap.tipText = tip
+  B.cap:ClearAllPoints()
+  B.cap:SetPoint("RIGHT", cn, "LEFT", -6, 0)
+  B.cap:SetPoint("LEFT", B.plus, "RIGHT", 6, 0)
+  local items = nearby and (nb and nearbyLines(row, nb) or nearbyLines(row, nil)) or historyLines(row)
+  layoutLines(items)
+end
+
+-- The price strip (8).
+local function setBoxes(p)
+  local b = P.boxes
+  for i = 1, 3 do if b[i]:HasFocus() then return end end -- never under the cursor
+  local on = p and p > 0
+  b[1]:SetText(on and tostring(math.floor(p / 10000)) or "")
+  b[2]:SetText(on and ("%02d"):format(math.floor(p / 100) % 100) or "")
+  b[3]:SetText(on and P.copper and ("%02d"):format(p % 100) or "")
+end
+local function boxValue()
+  local b = P.boxes
+  return (tonumber(b[1]:GetText()) or 0) * 10000 + (tonumber(b[2]:GetText()) or 0) * 100 + (P.copper and tonumber(b[3]:GetText()) or 0)
+end
+
+local CARD_TIP = {
+  suggested = "Your usual price, kept under 3 in 4 similar listings, never below fair value, and 1s under another seller with your suffix.",
+  quick = "1s under the cheapest similar listing at 80% of fair value or more, never above fair.",
+  usual = "Your last sale of this item and suffix, else 1.25x fair value (a default until 10 of your sales record fair value).",
+}
+local function paintStrip(row, price, chosen, blizz, nb)
+  local mm, item = row.m, row.kind == "item" and not posting(row)
+  for k, name in ipairs(CARDS) do
+    local cd = P.cards[k]
+    local p = mm and mm.pts[name]
+    cd:SetEnabled(item and p ~= nil)
+    ui.setKind(cd, item and chosen == name and "secondary" or "quiet")
+    local label = name == "fair" and mm and mm.f.ev and ("Fair · " .. mm.f.ev) or LABEL[name]
+    put(cd.label, 12, not (item and p) and "dim" or chosen == name and "gold" or "body", label, 8)
+    cd.label:ClearAllPoints()
+    cd.label:SetPoint("TOPLEFT", 8, -5)
+    local same = name == "usual" and p and mm.pts.suggested == p
+    if p and not same then -- exact, as Post shows it; table money only when that is over the card's 94 px
+      local tok = item and "white" or "dim"
+      if put(cd.price, 14, tok, ex(p), 8):GetStringWidth() > 94 then put(cd.price, 14, tok, m(p), 8) end
+    else
+      put(cd.price, 12, p and (item and "sec" or "dim") or "dim", same and "= Suggested" or "No fair value", 8)
+    end
+    cd.price:ClearAllPoints()
+    cd.price:SetPoint("TOPLEFT", 8, -21)
+    local f = mm and mm.f
+    cd.tipText = (name == "fair" and (f and f.v and ("Fair value " .. m(f.v) .. ": " .. QF.fairSources(f, true) .. ".") or "No fair value yet.")
+      or CARD_TIP[name]) .. (p and (" " .. LABEL[name] .. ": " .. ex(p) .. ".") or "") .. " Sends nothing."
+  end
+  -- List at, You make, the deposit
+  setBoxes(price)
+  for _, b in ipairs(P.boxes) do if item then b:Enable() else b:Disable() end end -- EditBox: Enable / Disable
+  local mk = row.kind ~= "stack" and make(price, mm and mm.basis)
+  P.make:SetText(mk and ui.signed(mk) or colored("sec", "-"))
+  P.make.tipText = mm and mm.basis and ("After the " .. math.floor(QF.cut() * 100 + 0.5) .. "% cut, over your cost of " .. ex(mm.basis)
+    .. ". The deposit comes back if it sells.") or "No cost is known for it (farmed, or not in your log)."
+  local dur = QF.db.opt.sellDur
+  P.dep:SetShown(row.kind ~= "stack")
+  if row.kind ~= "stack" then
+    local dep = depositOf(row, dur)
+    P.dep:SetText("Deposit " .. m(dep) .. ", back if sold")
+    P.dep.tipText = "Deposit for " .. DURS[dur] .. ", about " .. m(dep) .. "."
+      .. (mm and mm.basis and (" Break-even " .. ex(Core.breakEven(mm.basis, QF.cut())) .. ".")
+        or (mm and (mm.fx.vendor or 0) > 0 and (" · vendor pays " .. m(mm.fx.vendor)) or ""))
+  end
+  P.boxTip = mm and (mm.basis and (" Break-even is " .. ex(Core.breakEven(mm.basis, QF.cut())) .. ".")
+    or ((mm.fx.vendor or 0) > 0 and (" A vendor pays " .. ex(mm.fx.vendor) .. ".")) or "") or ""
+  -- the reason, the duration, Post and its status
+  local why, amber = whyOf(row, price, chosen, nb)
+  P.why:SetText(why)
+  P.why:SetTextColor(ui.rgb(amber and C.warn or C.body))
+  P.dur:set(dur)
+  arm(row, price, chosen, blizz)
+  local text, color, check = statusOf(row, blizz)
+  P.statusCheck:SetShown(check == true)
+  P.status:ClearAllPoints()
+  P.status:SetPoint("TOPLEFT", check and 500 or 486, -92)
+  P.status:SetWidth(check and 226 or 240)
+  P.status:SetText(text)
+  P.status:SetTextColor(ui.rgb(C[color]))
+end
+
+-- Empty bags (12.4).
+local function paintEmpty()
+  local n = S.owned and #S.owned
+  E.body:SetText("Bound items are hidden, and stacks go in Blizzard's own Sell tab. "
+    .. (n and ("Your " .. plural(n, "auction") .. " " .. (n == 1 and "is" or "are")) or "Your auctions are") .. " listed in Your auctions.")
+  ui.relabel(E.btn, n and ("Your auctions (" .. n .. ") >") or "Your auctions >")
+  E.btn:SetWidth(math.ceil(E.btn:GetFontString():GetStringWidth()) + 24)
+end
+
 local function paintNotice()
   local w = S.warn
   N.frame:SetShown(w ~= nil or S.note ~= nil)
@@ -1042,14 +1403,37 @@ local function paintNotice()
   N.name:SetShown(w ~= nil)
   N.tail:SetShown(w ~= nil)
   if w then
-    local c = w.quality and ITEM_QUALITY_COLORS[w.quality]
     N.text:SetText("Blizzard asks you to confirm: ")
-    N.name:SetText((c and c.hex or "|cffffffff") .. w.name .. "|r")
+    N.name:SetText(qhex(w.quality) .. w.name .. "|r")
     N.name:SetWidth(math.min(300, N.name:GetStringWidth()))
-    N.tail:SetText(" at " .. m(w.buyout, "exact"))
+    N.tail:SetText(" at " .. ex(w.buyout))
   elseif S.note then
     N.text:SetText(S.note)
   end
+end
+
+local function paintBags()
+  local n, row = #rows, focusRow()
+  T.order:SetShown(n > 0)
+  ui.relabel(T.order, S.sort == "profit" and "Most profit" or "Bag order")
+  T.order:SetWidth(math.ceil(T.order:GetFontString():GetStringWidth()) + 17)
+  paintQueue()
+  local empty = row == nil
+  H.frame:SetShown(not empty)
+  B.frame:SetShown(not empty)
+  P.frame:SetShown(not empty)
+  E.frame:SetShown(empty)
+  if empty then
+    disableAllPost() -- nothing in view: nothing to post
+    return paintEmpty()
+  end
+  local price, chosen = priceOf(row)
+  local blizz = row.kind == "item" and QF.ahOpen and inBlizzardSell(row)
+  local nb = row.m and nearbyOf(row, price)
+  V.row, V.nb, V.quality, V.sfx = row, nb, row.m and row.m.fx.q or row.quality, row.m and row.m.part ~= "0" and row.m.sfx or nil
+  paintHead(row)
+  paintBody(row, nb)
+  paintStrip(row, price, chosen, blizz, nb)
 end
 
 function paint()
@@ -1061,30 +1445,11 @@ function paint()
   T.view.parts[1]:SetText("In your bags " .. #rows)
   T.view.parts[2]:SetText("Your auctions" .. (S.owned and (" " .. #S.owned) or ""))
   fitSeg(T.view, 24)
-  T.details:SetShown(bagsOn)
-  ui.relabel(T.details, QF.db.opt.sellDetails and "Hide details" or "Show details")
-  T.details:SetWidth(T.details:GetFontString():GetStringWidth() + 24)
-  T.dur:set(QF.db.opt.sellDur)
   paintNotice()
-  if bagsOn then
-    local mode = S.mode
-    for i, md in ipairs(MODES) do if md == mode then T.mode:set(i) end end
-    T.caption:SetText(mode == "suggested" and "Your usual, under 3 in 4 similar" or mode == "quick" and "1s under the cheapest near fair"
-      or mode == "fair" and "What it usually sells for" or ("Your last sale, else " .. ("%.2f"):format(S.markup or 1.25) .. "x fair"))
-    T.mode.tips[4] = "Your last sale of this item and suffix, else your markup x fair value (" .. ("%.2f"):format(S.markup or 1.25) .. "x"
-      .. (S.markupDefault ~= false and ", a default until 10 sales record their fair value" or "") .. ")."
-    ui.relabel(T.sort, S.sort == "profit" and "Sort: Most profit" or "Sort: Bag order")
-    local details = QF.db.opt.sellDetails
-    D.frame:SetShown(details)
-    bagList.track.room = shownRows() * 38
-    bagList.setRows(shownRows())
-    fillDetail()
-  else
-    paintAuctions()
-  end
+  if bagsOn then paintBags() else T.order:Hide(); paintAuctions() end
 end
 
--- The Most profit order (4.4), fixed when chosen or shown: You make, highest first; no basis, then stackables last.
+-- The Most profit order (P3 4.4), fixed when chosen or shown: You make, highest first; no basis, then stackables last.
 local function profitOrder()
   local list = {}
   for i, row in ipairs(rows) do
@@ -1114,32 +1479,38 @@ local function ordered(list)
   return keep
 end
 
--- Rebuild the bag rows and their models (pure reads), then paint.
+-- Rebuild the queue and its models (pure reads), keep the focus on its item (or move it on: 9.4), then paint.
 function refresh()
   if not page then return end
   local list = scanBags()
   local c, led, now = QF.ctx(), QF.ledger(), QF.now()
   S.markup, S.markupN, S.markupDefault = Core.sellMarkup(led.flips)
+  local items, stacks = {}, {}
   for _, row in ipairs(list) do
     if row.kind == "item" then row.m = model(row, c, led, now) end
+    if row.kind == "stack" then stacks[#stacks + 1] = row else items[#items + 1] = row end
   end
-  rows = S.sort == "profit" and S.order and ordered(list) or list
-  if not indexOf(S.sel) then
-    S.sel = nil
-    for _, row in ipairs(rows) do if row.kind == "item" then S.sel = row.guid; break end end
-    S.sel = S.sel or (rows[1] and rows[1].guid)
+  for _, row in ipairs(stacks) do items[#items + 1] = row end -- stacks last, each part in bag order
+  rows = S.sort == "profit" and S.order and ordered(items) or items
+  if not indexOf(S.focus) then -- the focused item left with no post of ours (or nothing was focused yet)
+    local at, pick = math.min(S.focusAt or 1, #rows + 1), nil
+    for k = at, #rows do if postable(rows[k]) then pick = rows[k]; break end end
+    for k = at - 1, 1, -1 do if not pick and postable(rows[k]) then pick = rows[k] end end
+    pick = pick or rows[1]
+    setFocus(pick and pick.guid)
   end
+  S.focusAt = indexOf(S.focus) or S.focusAt
   paint()
 end
 
 -- Clicks that send ---------------------------------------------------------------------------------------------------
--- Check now (9.6): one browse for this type, slot, quality and level range; Snipe is told first (QF.browseTaken).
+-- Check nearby now (7.6): one browse for this type, slot, quality and the Levels range; Snipe is told first.
 local function checkNow()
-  local row = selRow()
-  if not (row and row.kind == "item") then return end
-  if not QF.ahOpen then return notice(AH_ONLY) end
-  if not ready() then return notice(BUSY) end
-  local fx, x = row.m.fx, row.m.x
+  local row = focusRow()
+  if not (row and row.kind == "item" and row.m) then return end
+  if not QF.ahOpen then return caption(AH_ONLY, AH_ONLY) end
+  if not ready() then return caption(BUSY, "Busy: the Auction House needs a moment") end
+  local fx, x = row.m.fx, QF.db.opt.sellRange
   if not (row.m.gear and fx.req) then return end
   local classes = fx.class == 4 and { 4, { class = 4, sub = fx.sub }, { class = 4, inv = fx.inv == 20 and 5 or fx.inv } }
     or { { class = fx.class, sub = fx.sub } }
@@ -1149,15 +1520,17 @@ local function checkNow()
   C_AuctionHouse.SendBrowseQuery(q)
   S.check = { guid = row.guid, x = x, waiting = true,
     q = { classes = q.itemClassFilters, qualities = { [quality] = true }, minLevel = q.minLevel, maxLevel = q.maxLevel } }
+  stop(S.capTok)
+  S.cap = nil
   paint()
 end
 
--- Check this item now (9.7): one item search for the generic key (every suffix).
+-- Check this item now (7.6): one item search for the generic key (every suffix).
 local function checkItem()
-  local row = selRow()
-  if not (row and row.kind == "item") then return end
-  if not QF.ahOpen then return notice(AH_ONLY) end
-  if not ready() then return notice(BUSY) end
+  local row = focusRow()
+  if not (row and row.m) then return end
+  if not QF.ahOpen then return caption(AH_ONLY, AH_ONLY) end
+  if not ready() then return caption(BUSY, "Busy: the Auction House needs a moment") end
   C_AuctionHouse.SendSearchQuery(C_AuctionHouse.MakeItemKey(row.id), SORT, true)
   paint()
 end
@@ -1165,18 +1538,26 @@ end
 -- Events --------------------------------------------------------------------------------------------------------------
 local ev = {}
 
+-- A result's time left in the list's words (from its band's top).
+local function leftWords(band)
+  local s = band and select(2, C_AuctionHouse.GetTimeLeftBandInfo(band))
+  if not s then return "live" end
+  return s <= 1800 and BAND[0] or s <= 7200 and BAND[1] or s <= 43200 and BAND[2] or BAND[3]
+end
+
 -- Every item search, ours or Blizzard's: the lowest other listing and the count (Your auctions); a generic key's
--- results are every live listing of that item, all suffixes (Check this item now).
+-- results are every live listing of that item, all suffixes, yours marked (Check this item now).
 function ev.ITEM_SEARCH_RESULTS_UPDATED(itemKey)
   local low, n, list = nil, 0, {}
   for i = 1, C_AuctionHouse.GetNumItemSearchResults(itemKey) do
     local r = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
-    if r and (r.buyoutAmount or 0) > 0 and not r.containsOwnerItem and not r.containsAccountItem then
+    if r and (r.buyoutAmount or 0) > 0 then
       local u = unitPrice(r.buyoutAmount, r.quantity)
-      low, n = math.min(low or u, u), n + 1
-      local key = QF.keyFromLink(r.itemLink)
-      local part = key and key:match("^%d+:(.+)$") or "0"
-      list[#list + 1] = { p = u, id = itemKey.itemID, part = part, sfx = part ~= "0" and QF.sfxName(part) or nil }
+      local mine = r.containsOwnerItem or r.containsAccountItem or false
+      if not mine then low, n = math.min(low or u, u), n + 1 end
+      local part = partOf(QF.keyFromLink(r.itemLink))
+      list[#list + 1] = { p = u, n = 1, id = itemKey.itemID, part = part, sfx = part ~= "0" and QF.sfxName(part) or nil,
+        band = leftWords(r.timeLeft), mine = mine }
     end
   end
   local ks = Core.itemKeyString(itemKey)
@@ -1187,7 +1568,8 @@ function ev.ITEM_SEARCH_RESULTS_UPDATED(itemKey)
 end
 ev.ITEM_SEARCH_RESULTS_ADDED = ev.ITEM_SEARCH_RESULTS_UPDATED -- rows Blizzard's list loads as it scrolls
 
--- Check now's answer: ours only when every row fits what it asked for (as Snipe's check), else someone else's.
+-- Check nearby now's answer: ours only when every row fits what it asked for (as Snipe's check), else someone else's.
+-- Your own rows are kept, marked (7.6).
 function ev.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
   local ck = S.check
   if not (ck and ck.waiting) then return end
@@ -1197,17 +1579,24 @@ function ev.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
     local k = b.itemKey
     local info = C_AuctionHouse.GetItemKeyInfo(k)
     if not Core.fits(ck.q, QF.factsFor(k.itemID, k, info and info.quality)) then
-      return notice("Replaced by another search: press Check now again")
+      return caption("Replaced: press again", "Replaced by another search: press Check nearby now again")
     end
   end
   local asks, list = QF.ledger().asks, {}
   for _, b in ipairs(res) do
     local k, own = b.itemKey, false
     for _, p in ipairs(b.containsOwnerItem and asks[k.itemID] or NONE) do if p == b.minPrice then own = true end end
-    if not own and (b.minPrice or 0) > 0 then
+    if (b.minPrice or 0) > 0 then
       local sx, info = k.itemSuffix or 0, C_AuctionHouse.GetItemKeyInfo(k)
       if sx > 0 and info and info.itemName then QF.learnSuffix(info.itemName, nil, true, nil, sx) end -- as Snipe: its suffix's name
-      list[#list + 1] = { p = b.minPrice, id = k.itemID, part = sx == 0 and "0" or ("~" .. sx), sfx = QF.db.sfxId[sx] }
+      local fx = QF.factsFor(k.itemID, nil, nil, true)
+      if info and info.itemName then -- its base name (its suffix name off the end) and, with no stored level, the key's
+        local name, sn = info.itemName, QF.db.sfxId[sx]
+        if sx > 0 and sn and name:sub(-#sn - 1) == " " .. sn then name = name:sub(1, -#sn - 2) end
+        S.browsed[k.itemID] = { name = name, ilvl = not (fx.req or fx.ilvl) and (k.itemLevel or 0) > 0 and k.itemLevel or nil }
+      end
+      list[#list + 1] = { p = b.minPrice, n = b.totalQuantity or 1, id = k.itemID, part = sx == 0 and "0" or ("~" .. sx),
+        sfx = QF.db.sfxId[sx], band = "live", lvl = fx.req or fx.ilvl, mine = own or nil }
     end
   end
   S.live[ck.guid] = { x = ck.x, at = QF.now(), full = C_AuctionHouse.HasFullBrowseResults(), list = list }
@@ -1216,7 +1605,7 @@ end
 function ev.AUCTION_HOUSE_BROWSE_FAILURE()
   if S.check and S.check.waiting then
     S.check.waiting = false
-    notice("The search failed: press Check now again")
+    caption("Failed: press again", "The search failed: press Check nearby now again")
   end
 end
 
@@ -1240,10 +1629,10 @@ function ev.AUCTION_HOUSE_POST_WARNING()
   if S.pend then warned(); live() else S.warnAt = GetTime() end
 end
 local function failed()
-  if S.pend then release("The post failed: see Blizzard's message") else S.errAt = GetTime() end
+  if S.pend then release("The post failed: see Blizzard's message.") else S.errAt = GetTime() end
 end
 ev.AUCTION_HOUSE_POST_ERROR = failed
-ev.UI_ERROR_MESSAGE = failed -- any message: a late CREATED still books the right item (11.4)
+ev.UI_ERROR_MESSAGE = failed -- any message: a late CREATED still books the right item (P3 11.4)
 -- Most failures (not enough gold, item not found, busy) come here, not as POST_ERROR.
 function ev.AUCTION_HOUSE_SHOW_ERROR()
   if not S.pend and S.cancel then return endCancel("The cancel failed: see Blizzard's message") end
@@ -1296,18 +1685,18 @@ QF.onAH(function(open)
   end
   live()
 end)
-ui.onTick[#ui.onTick + 1] = function() if page and page:IsVisible() then paint() end end -- gold, the AH throttle
+ui.onTick[#ui.onTick + 1] = function() if page and page:IsVisible() then paint() end end -- gold, the throttle, the hold
 
--- Ledger's "Sell >" and an Ideas card's "Open in Sell": the bags view with that item's first row selected and in view;
--- nothing sent (pick is accepted: both callers select).
+-- Ledger's "Sell >" and an Ideas card's "Open in Sell": the bags view with that item in focus, on its Nearby
+-- listings; nothing sent.
 function QF.showSell(name)
   if not page then return end
   S.view = "bags"
   if page:IsVisible() then refresh() else ui.showTab("sell") end -- its OnShow refreshes
   for _, row in ipairs(rows) do
     if row.name == name then
-      S.sel = row.guid
-      reveal(row.guid)
+      setFocus(row.guid)
+      S.body, S.lineOffset = "nearby", 0
       return paint()
     end
   end
@@ -1323,15 +1712,6 @@ local function actionButton(parent)
   return b
 end
 
--- A quiet button in 12 px.
-local function small(parent, w, h, label, onClick)
-  local b = ui.btn(parent, "quiet", w, h, label, onClick)
-  b:SetNormalFontObject(FONTS[12][2])
-  b:SetHighlightFontObject(FONTS[12][2])
-  b:SetDisabledFontObject(FONTS[12][3])
-  return b
-end
-
 local function words(parent, px, token, t)
   local fs = ui.text(parent, px, token)
   fs:SetText(t or "")
@@ -1343,6 +1723,7 @@ local function tipped(fs) -- a font string's own tooltip (fs.tipText), on a fram
   ui.tip(f, function() return fs.tipText end)
   return f
 end
+local function at(f, parent, x, y) f:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -y) end
 
 -- A table's scroll track (Snipe's): a thumb as tall as the share of rows shown, placed by the offset.
 local function track(box, count)
@@ -1359,6 +1740,7 @@ local function track(box, count)
   t.thumb = t:CreateTexture(nil, "ARTWORK")
   t.thumb:SetWidth(8)
   t.thumb:SetColorTexture(ui.rgb(C.frame))
+  if not count then return t end
   local inner = box.refresh
   box.refresh = function()
     inner()
@@ -1371,67 +1753,7 @@ local function track(box, count)
       t.thumb:SetPoint("TOP", 0, -math.floor(t.room * box.offset / all))
     end
   end
-end
-
--- A row's selection look (Snipe's).
-local function selLook(r)
-  r.sel = ui.fill(r, "5a8cff", 0.22, "BACKGROUND")
-  r.selEdge = ui.edge(r, "96beff", 1, 0.55)
-end
-
-local function makeBag(r)
-  r.icon:SetPoint("LEFT", r, "TOPLEFT", 5, -19)
-  r.name:ClearAllPoints()
-  r.name:SetPoint("TOPLEFT", 42, -4)
-  r.name:SetWidth(294)
-  selLook(r)
-  r.meta = ui.line(r, FONTS[12][2], 294)
-  r.meta:SetPoint("TOPLEFT", 42, -21)
-  -- List at: a box that selects the row (the price boxes are in the detail)
-  r.box = CreateFrame("Button", nil, r)
-  r.box:SetSize(100, 28)
-  r.box:SetPoint("TOPLEFT", 338, -5)
-  ui.fill(r.box, "000000")
-  r.boxEdge = ui.edge(r.box, C.frame)
-  r.boxText = ui.line(r.box, FONTS[14][2], 92, "RIGHT")
-  r.boxText:SetPoint("RIGHT", -4, 0)
-  r.box:RegisterForClicks("LeftButtonUp")
-  r.box:SetScript("OnClick", function() pick(r.item) end)
-  r.at = words(r, 12, "sec")
-  r.at:SetPoint("RIGHT", r, "TOPLEFT", 434, -19)
-  -- Among similar
-  r.rankTip = CreateFrame("Button", nil, r) -- the rank's tooltip; a click selects the row
-  r.rankTip:SetPoint("TOPLEFT", 440, 0)
-  r.rankTip:SetSize(104, 38)
-  r.rankTip:RegisterForClicks("LeftButtonUp")
-  r.rankTip:SetScript("OnClick", function() pick(r.item) end)
-  ui.tip(r.rankTip, function(self) return self.tipText end)
-  r.rank = words(r.rankTip, 14, "body")
-  r.rank:SetPoint("TOPRIGHT", r, "TOPLEFT", 538, -4)
-  r.from = words(r.rankTip, 12, "sec")
-  r.from:SetPoint("TOPRIGHT", r, "TOPLEFT", 538, -21)
-  -- You make
-  r.make = words(r, 14, "white")
-  r.make:SetPoint("RIGHT", r, "TOPLEFT", 626, -19)
-  -- Post (rule 1): one shared OnClick and PostClick, set once per row frame
-  local pb = CreateFrame("Button", nil, r, "UIPanelButtonTemplate")
-  pb:RegisterForClicks("LeftButtonUp")
-  pb:SetMotionScriptsWhileDisabled(true)
-  pb:SetScript("OnClick", postOnClick)
-  pb:SetScript("PostClick", postPostClick)
-  ui.setKind(pb, "secondary")
-  pb:SetSize(72, 28)
-  pb:SetPoint("TOPLEFT", 640, -5)
-  pb:SetText("Post")
-  r.pb = pb
-  r.posting = words(r, 12, "body", "Posting...")
-  r.posting:SetPoint("CENTER", r, "TOPLEFT", 676, -19)
-  r.check = r:CreateTexture(nil, "ARTWORK")
-  r.check:SetAtlas(ui.CHECK)
-  r.check:SetSize(10, 10)
-  r.check:SetPoint("LEFT", r, "TOPLEFT", 638, -19)
-  r.postedText = words(r, 12, "plus")
-  r.postedText:SetPoint("LEFT", r.check, "RIGHT", 4, 0)
+  return t
 end
 
 local function makeAuc(r)
@@ -1467,358 +1789,316 @@ local function makeAuc(r)
   r.by:SetPoint("TOPLEFT", 520, -23)
 end
 
-function ui.buildSell(pg)
-  page = pg
-  -- the top row (7.2), both views
-  T.view = ui.seg(pg, { "In your bags", "Your auctions" }, 30, function(i)
-    S.view = i == 1 and "bags" or "auctions"
-    paint()
-  end, 140)
-  T.view:SetPoint("TOPLEFT", 12, -73)
-  T.view.tips[1] = "Every sellable item in your bags, priced. Sends nothing."
-  T.view.tips[2] = "Your auctions, their status and Cancel. Sends nothing."
-  T.details = ui.btn(pg, "quiet", 110, 26, "Hide details", function()
-    QF.db.opt.sellDetails = not QF.db.opt.sellDetails
-    paint()
-  end)
-  T.details:SetPoint("LEFT", T.view, "RIGHT", 8, 0)
-  ui.tip(T.details, function()
-    return QF.db.opt.sellDetails and "Fold the detail away to see about 11 rows. Sends nothing."
-      or "Show the ruler, the reasoning and the similar listings. Sends nothing."
-  end)
-  T.dur = ui.seg(pg, DURS, 30, function(i)
-    QF.db.opt.sellDur = i
-    paint()
-  end, 52)
-  T.dur:SetPoint("TOPRIGHT", -12, -73)
-  for i = 1, 3 do T.dur.tips[i] = "QuickFlips' own default for new posts. Blizzard's duration setting is never changed. Sends nothing." end
-  words(pg, 12, "body", "New posts last"):SetPoint("RIGHT", T.dur, "LEFT", -8, 0)
+-- The ▼ art (2b's sort arrow, pointing down) in gold.
+local function arrow(parent)
+  local t = parent:CreateTexture(nil, "ARTWORK")
+  t:SetAtlas(ui.ARROW)
+  t:SetDesaturated(true)
+  t:SetVertexColor(ui.rgb(C.gold))
+  t:SetTexCoord(unpack(ui.ARROW_DOWN))
+  t:SetSize(10, 8)
+  return t
+end
 
-  -- In your bags (7.3)
-  bagsView = CreateFrame("Frame", nil, pg)
-  bagsView:SetAllPoints()
-  local bv = bagsView
-  words(bv, 14, "gold", "Suggest"):SetPoint("LEFT", bv, "TOPLEFT", 12, -122)
-  T.mode = ui.seg(bv, { "Suggested", "Quick", "Fair", "Your usual" }, 30, function(i)
-    S.mode, S.rowMode, S.custom = MODES[i], {}, {}
-    paint()
-  end)
-  T.mode:SetPoint("TOPLEFT", 74, -107)
-  fitSeg(T.mode, 20)
-  T.mode.tips = { "Your usual price, kept under 3 in 4 similar listings and never below fair value.",
-    "1s under the cheapest similar listing at 80% of fair value or more: sells fastest, makes least.", "Fair value.", "" }
-  T.caption = words(bv, 12, "sec")
-  T.caption:SetPoint("LEFT", T.mode, "RIGHT", 8, 0)
-  T.sort = ui.btn(bv, "link", nil, 16, "Sort: Bag order", function()
-    if S.sort == "profit" then
-      S.sort, S.order = "bag", nil
-      refresh()
-    else
-      S.sort = "profit"
-      profitOrder()
-      rows = ordered(rows)
-      paint()
-    end
-  end)
-  T.sort:SetNormalFontObject(FONTS[12][2])
-  T.sort:SetPoint("RIGHT", bv, "TOPLEFT", 748, -122)
-  ui.tip(T.sort, function() return "Bag order, or most profit first (fixed when chosen, so rows never move under the mouse). Sends nothing." end)
-
-  local HT = { "Every sellable item in your bags, in bag order. Bound items are hidden.",
-    "The price this row posts at. Click a row to change it.",
-    "Where your price ranks among every similar listing at your last scan (any suffix, required level within 3, yours left out), "
-      .. "cheapest first: the same listings Blizzard's browse shows.",
-    "What you keep if it sells: the price less the 5% cut and what you paid (with deposits already lost). The deposit comes back." }
-  bagList = ui.makeTable(bv, { cols = { { "Item", nil, HT[1] }, { "List at", 104, HT[2] }, { "Among similar", 104, HT[3] },
-      { "You make", 88, HT[4] }, { "", 88 } }, gap = 0, pad = 10, rows = 11, h = 38, icon = 30, head = 26, headFont = FONTS[12][1],
-    nameFont = FONTS[14][2], hl = "hover", make = makeBag, fill = fillBag, items = function() return rows end,
-    click = function(row) pick(row) end, empty = "No items to sell in your bags. Bound items are hidden.",
-    tip = function(row, r)
-      GameTooltip:SetHyperlink(row.link)
-      if r.metaFull then GameTooltip:AddLine(r.metaFull, 1, 1, 1, true) end
-      local mm = row.m
-      if mm and mm.r.cheap > 0 then
-        GameTooltip:AddLine(mm.r.cheap .. " similar listing" .. (mm.r.cheap == 1 and "" or "s") .. " under " .. m(mm.r.cheapUnder)
-          .. " (under half of fair value, likely sniped soon) are left out of the suggestion. They still count in Among similar and show on the ruler.",
-          1, 1, 1, true)
-      end
-      return true
-    end })
-  bagList:SetPoint("TOPLEFT", 12, -140)
-  bagList:SetWidth(736)
-  bagList.heads[1]:ClearAllPoints()
-  bagList.heads[1]:SetPoint("LEFT", bagList, "TOPLEFT", 43, -14)
-  for k, right in pairs({ [2] = 440, [3] = 544, [4] = 632 }) do
-    bagList.heads[k]:ClearAllPoints()
-    bagList.heads[k]:SetPoint("RIGHT", bagList, "TOPLEFT", 3 + right - 6, -14)
+local function buildQueue(bv)
+  local q = ui.inset(bv)
+  Q.frame = q
+  at(q, bv, 12, 72)
+  q:SetSize(736, 32)
+  local function step(dir)
+    if GetTime() - (S.confirmAt or -9) < 1 then return end -- a double-click's 2nd click on Confirm post lands on >
+    local i = indexOf(S.focus)
+    local r = i and nearest(i, dir)
+    if r then setFocus(r.guid); paint() end
   end
-  ui.styled(bagList.empty, { FONTS[12][2], "sec" })
-  track(bagList, function() return #rows end)
+  Q.prev = ui.btn(q, "quiet", 28, 26, "<", function() step(-1) end)
+  at(Q.prev, q, 3, 3)
+  ui.tip(Q.prev, function(self) return self.tipText end)
+  Q.next = ui.btn(q, "quiet", 28, 26, ">", function() step(1) end)
+  at(Q.next, q, 623, 3)
+  ui.tip(Q.next, function(self) return self.tipText end)
+  Q.tiles = {}
+  for k = 1, 6 do
+    local t = CreateFrame("Button", nil, q)
+    t:SetSize(94, 26)
+    at(t, q, 35 + 98 * (k - 1), 3)
+    ui.fill(t, C.head)
+    t.tint = ui.fill(t, C.gold, 0.12, "BORDER")
+    t.edge = ui.edge(t, C.line2)
+    t.icon = t:CreateTexture(nil, "ARTWORK")
+    t.icon:SetSize(20, 20)
+    t.icon:SetPoint("TOPLEFT", 4, -3)
+    t.border = t:CreateTexture(nil, "OVERLAY")
+    t.border:SetTexture("Interface\\Common\\WhiteIconFrame")
+    t.border:SetAllPoints(t.icon)
+    t.check = t:CreateTexture(nil, "ARTWORK")
+    t.check:SetAtlas(ui.CHECK)
+    t.check:SetSize(10, 10)
+    t.check:SetPoint("LEFT", 28, 0)
+    t.alert = t:CreateTexture(nil, "OVERLAY", nil, 1)
+    t.alert:SetTexture(ui.ALERT)
+    t.alert:SetSize(12, 12)
+    t.alert:SetPoint("TOPLEFT", t.border, "TOPLEFT", -3, 2) -- on the icon's corner: tile (1, -1)
+    t.text = ui.line(t, FONTS[12][2], 62)
+    t:RegisterForClicks("LeftButtonUp")
+    t:SetScript("OnClick", function(self)
+      local s = self.slot
+      if s.page then S.page = s.page elseif rows[s.i] then setFocus(rows[s.i].guid) end
+      paint()
+    end)
+    ui.tip(t, function(self) return self.tipText end)
+    Q.tiles[k] = t
+  end
+  Q.pos = words(q, 14, "white")
+  Q.pos:SetPoint("RIGHT", q, "TOPLEFT", 733, -16)
+  Q.empty = words(q, 12, "sec", "No items to sell in your bags. Bound items are hidden.")
+  Q.empty:SetPoint("LEFT", q, "TOPLEFT", 12, -16)
+  q:EnableMouseWheel(true)
+  q:SetScript("OnMouseWheel", function(_, delta) -- one page; never changes focus
+    local n = #rows
+    if n <= 6 then return end
+    if delta < 0 and lastOf(n, S.page) < n then S.page = lastOf(n, S.page) + 1
+    elseif delta > 0 and S.page > 1 then S.page = S.page == 6 and 1 or S.page - 4 end
+    paint()
+  end)
+end
 
-  -- the detail (9): an inset 736 x 244, the left column 10-410, the right 430-726
-  local d = ui.inset(bv)
-  D.frame = d
-  d:SetPoint("TOPLEFT", 12, -362)
-  d:SetSize(736, 244)
-  local div = d:CreateTexture(nil, "ARTWORK")
-  div:SetColorTexture(ui.rgb(C.line))
-  div:SetPoint("TOPLEFT", 420, -8)
-  div:SetSize(1, 228)
-  D.priced = {}
-  local function priced(f) D.priced[#D.priced + 1] = f; return f end
-  D.name = ui.line(d, FONTS[14][2], 400)
-  D.name:SetPoint("TOPLEFT", 10, -5)
-  D.checkItem = priced(small(d, 120, 24, "Check this item now", checkItem))
-  D.checkItem:SetWidth(D.checkItem:GetFontString():GetStringWidth() + 16)
-  D.checkItem:SetPoint("TOPRIGHT", d, "TOPLEFT", 414, -2)
-  ui.tip(D.checkItem, function(self) return self.tipText end)
-  D.meta = ui.line(d, FONTS[12][2], 400)
-  D.meta:SetTextColor(ui.rgb(C.sec))
-  D.meta:SetPoint("TOPLEFT", 10, -30)
-  D.nothing = words(d, 12, "sec", "Nothing to sell right now.")
-  D.nothing:SetPoint("TOPLEFT", 10, -10)
-  D.stackL = words(d, 12, "body",
-    "QuickFlips posts one item per click. Stacks need Blizzard's own quantity box, so they stay in Blizzard's Sell tab.")
-  D.stackL:SetPoint("TOPLEFT", 10, -50)
-  D.stackL:SetWidth(400)
-  D.stackL:SetJustifyH("LEFT")
-  D.stackL:SetWordWrap(true)
-  D.stackR = words(d, 12, "sec", "Nothing to compare: stacks are priced in Blizzard's Sell tab.")
-  D.stackR:SetPoint("TOPLEFT", 430, -10)
-  D.stackR:SetWidth(296)
-  D.stackR:SetJustifyH("LEFT")
-  D.stackR:SetWordWrap(true)
-  D.postedR = words(d, 12, "sec", "Posted: Your auctions lists it after a Refresh.")
-  D.postedR:SetPoint("TOPLEFT", 430, -10)
-  -- List at: g, s and c boxes with their coins, then "for" and the row's duration (9.2)
-  local lbl = priced(words(d, 12, "gold", "List at"))
-  lbl:SetPoint("LEFT", d, "TOPLEFT", 10, -60)
-  D.copper = C_AuctionHouse.SupportsCopperValues()
-  D.boxes = {}
-  local x = 10 + math.ceil(lbl:GetStringWidth()) + 10
-  for i, c in ipairs({ { 44, 7 }, { 30, 2 }, { 30, 2 } }) do
-    local b = priced(CreateFrame("EditBox", nil, d, "InputBoxTemplate"))
+local function buildHead(bv)
+  local h = CreateFrame("Frame", nil, bv)
+  H.frame = h
+  at(h, bv, 12, 108)
+  h:SetSize(736, 40)
+  H.icon = h:CreateTexture(nil, "ARTWORK")
+  H.icon:SetSize(36, 36)
+  H.icon:SetPoint("TOPLEFT", 0, -2)
+  H.border = h:CreateTexture(nil, "OVERLAY")
+  H.border:SetTexture("Interface\\Common\\WhiteIconFrame")
+  H.border:SetAllPoints(H.icon)
+  H.name = ui.line(h, FONTS[16][2], 500)
+  H.name:SetPoint("TOPLEFT", 46, 0)
+  H.meta = ui.line(h, FONTS[12][2], 500)
+  H.meta:SetTextColor(ui.rgb(C.sec))
+  H.meta:SetPoint("TOPLEFT", 46, -21)
+  tipped(H.meta)
+  H.check = ui.btn(h, "quiet", 160, 28, "Check this item now", checkItem)
+  H.check:SetPoint("TOPRIGHT", 0, -6)
+  ui.tip(H.check, function(self) return self.tipText end)
+end
+
+local function buildBody(bv)
+  local b = ui.inset(bv)
+  B.frame = b
+  at(b, bv, 12, 152)
+  b:SetSize(736, 326)
+  B.view = ui.seg(b, { "Nearby listings", "History" }, 30, function(i)
+    S.body, S.lineOffset = i == 1 and "nearby" or "history", 0
+    paint()
+  end)
+  at(B.view, b, 8, 4)
+  B.view.tips[1] = "Listings with your suffix near this item at your last scan. Sends nothing."
+  B.view.tips[2] = "This item's listing prices, and your sales, log and sales seen with your suffix. Sends nothing."
+  local lv = words(b, 12, "gold", "Levels")
+  lv:SetPoint("LEFT", B.view, "RIGHT", 14, 0)
+  local function step(by)
+    local o = QF.db.opt
+    o.sellRange = math.max(0, math.min(20, o.sellRange + by))
+    refresh() -- group 3 and its range; under decision 1 A no price moves; nothing sent
+  end
+  B.minus = ui.btn(b, "quiet", 24, 24, "-", function() step(-1) end)
+  B.minus:SetPoint("LEFT", lv, "RIGHT", 6, 0)
+  ui.tip(B.minus, function() return "Narrower level range. Sends nothing." end)
+  B.range = ui.line(b, FONTS[14][2], 34, "CENTER")
+  B.range:SetPoint("LEFT", B.minus, "RIGHT", 0, 0)
+  B.rangeTip = tipped(B.range)
+  B.plus = ui.btn(b, "quiet", 24, 24, "+", function() step(1) end)
+  B.plus:SetPoint("LEFT", B.minus, "RIGHT", 34, 0)
+  ui.tip(B.plus, function() return "Wider level range. Sends nothing." end)
+  B.checkNow = ui.btn(b, "secondary", 140, 26, "Check nearby now", checkNow)
+  B.checkNow:SetWidth(math.ceil(B.checkNow:GetFontString():GetStringWidth()) + 24)
+  B.checkNow:SetPoint("TOPRIGHT", -8, -6)
+  ui.tip(B.checkNow, function(self) return self.tipText end)
+  B.cap = ui.line(b, FONTS[12][2], nil, "RIGHT")
+  B.capTip = tipped(B.cap)
+  B.histCap = words(b, 12, "sec", "From your saved scans and your own log. Sends nothing.")
+  B.histCap:SetPoint("LEFT", B.view, "RIGHT", 14, 0)
+  B.nearbyOnly = { lv, B.minus, B.range, B.rangeTip, B.plus, B.checkNow, B.cap, B.capTip }
+  -- the list (7.5): 12 pooled lines, every kind's parts on each
+  local list = CreateFrame("Frame", nil, b)
+  B.list = list
+  at(list, b, 4, 38)
+  list:SetSize(718, ROOM)
+  B.lines = {}
+  for i = 1, 12 do
+    local l = CreateFrame("Button", nil, list)
+    l:SetSize(718, 26)
+    l:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -(i - 1) * 26)
+    l.bg = ui.fill(l, C.head)
+    l.bar = l:CreateTexture(nil, "BORDER")
+    l.bar:SetColorTexture(ui.rgb(C.gold))
+    l.bar:SetPoint("TOPLEFT")
+    l.bar:SetPoint("BOTTOMLEFT")
+    l.under = l:CreateTexture(nil, "BORDER")
+    l.under:SetColorTexture(ui.rgb(C.line2))
+    l.under:SetPoint("BOTTOMLEFT")
+    l.under:SetPoint("BOTTOMRIGHT")
+    l.under:SetHeight(1)
+    l.top = l:CreateTexture(nil, "BORDER")
+    l.top:SetColorTexture(ui.rgb(C.dim))
+    l.top:SetPoint("TOPLEFT")
+    l.top:SetPoint("TOPRIGHT")
+    l.top:SetHeight(1)
+    l.chev = arrow(l)
+    l.fs = {}
+    for k = 1, 8 do l.fs[k] = ui.line(l, FONTS[12][2]) end
+    l.badge = ui.badge(l, "yours", 18)
+    l.badge:set("Yours", "Your own listing at your last scan: shown, never counted in the suggestion or fair value")
+    l.parts = { l.bg, l.bar, l.under, l.top, l.chev, l.badge }
+    local hl = l:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints()
+    hl:SetColorTexture(1, 1, 1, 0.06)
+    l:SetHighlightTexture(hl)
+    l:RegisterForClicks("LeftButtonUp")
+    l:SetScript("OnClick", function(self) if self.act then self.act() end end)
+    ui.tip(l, function(self) return self.tipText end)
+    B.lines[i] = l
+  end
+  list:EnableMouseWheel(true)
+  list:SetScript("OnMouseWheel", function(_, delta) -- one line; layoutLines clamps it
+    S.lineOffset = math.max(0, S.lineOffset - delta)
+    paint()
+  end)
+  B.track = track(b)
+  B.track:ClearAllPoints()
+  at(B.track, b, 722, 38)
+  B.track:SetHeight(ROOM)
+end
+
+local function buildStrip(bv)
+  local s = ui.inset(bv)
+  P.frame = s
+  at(s, bv, 12, 482)
+  s:SetSize(736, 124)
+  P.cards = {}
+  for k, name in ipairs(CARDS) do
+    local cd = ui.btn(s, "quiet", 110, 40, nil, function()
+      local row = focusRow()
+      if not row then return end
+      S.choice[row.guid], S.custom[row.guid] = name, nil
+      paint()
+    end)
+    at(cd, s, 10 + 118 * (k - 1), 8)
+    cd.label = ui.line(cd, FONTS[12][2])
+    cd.price = ui.line(cd, FONTS[14][2])
+    ui.tip(cd, function(self) return self.tipText end)
+    P.cards[k] = cd
+  end
+  P.listAt = words(s, 12, "gold", "List at")
+  P.listAt:SetPoint("LEFT", s, "TOPLEFT", 10, -71)
+  P.copper = C_AuctionHouse.SupportsCopperValues()
+  P.boxes = {}
+  local x = 10 + math.ceil(P.listAt:GetStringWidth()) + 10
+  for i, c in ipairs({ { 52, 4 }, { 38, 2 }, { 38, 2 } }) do
+    local b = CreateFrame("EditBox", nil, s, "InputBoxTemplate")
     b:SetAutoFocus(false)
     b:SetNumeric(true)
     b:SetMaxLetters(c[2])
-    b:SetSize(c[1], 28)
-    b:SetFontObject(FONTS[14][2])
+    b:SetSize(c[1], 34)
+    b:SetFontObject(FONTS[20][2])
     b:SetJustifyH("RIGHT")
-    b:SetPoint("LEFT", d, "TOPLEFT", x, -60)
-    b.edge = ui.edge(b, C.gold)
-    b.edge:show(false)
+    b:SetPoint("LEFT", s, "TOPLEFT", x, -71)
     b:SetScript("OnTextChanged", function(_, user)
-      local row = selRow()
+      local row = focusRow()
       if not (user and row and row.kind == "item") then return end
       S.custom[row.guid] = boxValue()
-      paint() -- this row's List at, rank, You make and Post at once
+      paint() -- the price, You make, the reason and Post (re-armed only through arm's rule)
     end)
     b:SetScript("OnTabPressed", function() -- Tab / Shift-Tab between the shown boxes
-      local n = D.copper and 3 or 2
-      D.boxes[(i + (IsShiftKeyDown() and n - 2 or 0)) % n + 1]:SetFocus()
+      local n = P.copper and 3 or 2
+      P.boxes[(i + (IsShiftKeyDown() and n - 2 or 0)) % n + 1]:SetFocus()
     end)
-    b:SetScript("OnEnterPressed", function() -- the next item row, in view, its gold box focused; never a post
-      local at = indexOf(S.sel)
-      for k = (at or 0) + 1, #rows do
-        if rows[k].kind == "item" then
-          S.sel = rows[k].guid
-          reveal(S.sel)
-          break
-        end
-      end
-      for _, x2 in ipairs(D.boxes) do x2:ClearFocus() end
+    b:SetScript("OnEnterPressed", function() -- keeps the price; never posts, never changes item
+      for _, x2 in ipairs(P.boxes) do x2:ClearFocus() end
       paint()
-      D.boxes[1]:SetFocus()
     end)
     b:SetScript("OnEscapePressed", b.ClearFocus)
-    local coin = priced(d:CreateTexture(nil, "ARTWORK"))
+    ui.tip(b, function() return "Type your own price. Enter keeps it and never posts." .. (P.boxTip or "") .. " Sends nothing." end)
+    local coin = s:CreateTexture(nil, "ARTWORK")
     coin:SetAtlas(COINS[i])
     coin:SetSize(10, 10)
     coin:SetPoint("LEFT", b, "RIGHT", 2, 0)
-    if i == 3 and not D.copper then b:Hide(); coin:Hide(); D.priced[#D.priced - 1], D.priced[#D.priced] = nil, nil end
-    D.boxes[i] = b
-    if i < 3 or D.copper then x = x + c[1] + 18 end
+    if i == 3 and not P.copper then b:Hide(); coin:Hide() end
+    P.boxes[i] = b
+    x = x + c[1] + 18
   end
-  local forText = priced(words(d, 12, "body", "for"))
-  forText:SetPoint("LEFT", d, "TOPLEFT", x, -60)
-  D.dur = priced(ui.seg(d, DURS, 24, function(i)
-    local row = selRow()
-    if row then S.dur[row.guid] = i end
+  P.makeLbl = words(s, 12, "gold", "You make")
+  at(P.makeLbl, s, 264, 55)
+  P.make = words(s, 14, "white")
+  P.make:SetPoint("LEFT", P.makeLbl, "RIGHT", 6, 0)
+  tipped(P.make)
+  P.dep = ui.line(s, FONTS[12][2], 210)
+  P.dep:SetTextColor(ui.rgb(C.sec))
+  at(P.dep, s, 264, 75)
+  tipped(P.dep)
+  P.why = words(s, 12, "body")
+  at(P.why, s, 10, 92)
+  P.why:SetSize(464, 31)
+  P.why:SetJustifyH("LEFT")
+  P.why:SetJustifyV("TOP")
+  P.why:SetWordWrap(true)
+  P.why:SetMaxLines(2)
+  P.durLbl = words(s, 12, "gold", "Post for")
+  P.durLbl:SetPoint("LEFT", s, "TOPLEFT", 486, -23)
+  P.dur = ui.seg(s, DURS, 30, function(i)
+    QF.db.opt.sellDur = i
     paint()
-  end, 40))
-  D.dur:SetPoint("LEFT", forText, "RIGHT", 6, 0)
-  for i = 1, 3 do D.dur.tips[i] = "This item's own duration (others follow New posts last). Sends nothing." end
+  end, 52)
+  P.dur:SetPoint("TOPRIGHT", s, "TOPLEFT", 726, -8)
+  for i = 1, 3 do P.dur.tips[i] = "QuickFlips' own default for every post, saved. Blizzard's duration setting is never changed. Sends nothing." end
+  -- Post (9.1): the one restricted button, its two scripts set once
+  pb = CreateFrame("Button", nil, s, "UIPanelButtonTemplate")
+  pb:RegisterForClicks("LeftButtonUp")
+  pb:SetMotionScriptsWhileDisabled(true)
+  pb:SetScript("OnClick", postOnClick)
+  pb:SetScript("PostClick", postPostClick)
+  ui.setKind(pb, "primary")
+  pb:SetSize(240, 44)
+  at(pb, s, 486, 44)
+  pb:SetText("Post")
+  pb.check = pb:CreateTexture(nil, "OVERLAY")
+  pb.check:SetAtlas(ui.CHECK)
+  pb.check:SetSize(10, 10)
+  pb.check:SetPoint("RIGHT", pb:GetFontString(), "LEFT", -4, 0)
+  P.statusCheck = s:CreateTexture(nil, "ARTWORK")
+  P.statusCheck:SetAtlas(ui.CHECK)
+  P.statusCheck:SetSize(10, 10)
+  at(P.statusCheck, s, 486, 94)
+  P.status = words(s, 12, "sec")
+  at(P.status, s, 486, 92)
+  P.status:SetSize(240, 31)
+  P.status:SetJustifyH("LEFT")
+  P.status:SetJustifyV("TOP")
+  P.status:SetWordWrap(true)
+  P.status:SetMaxLines(2)
+end
 
-  -- the Sell ruler (9.3), 400 x 68 at +80
-  local ru = priced(CreateFrame("Frame", nil, d))
-  RU.frame = ru
-  ru:SetPoint("TOPLEFT", 10, -80)
-  ru:SetSize(W, 68)
-  local function bar(layer, sub, hex, w, h)
-    local t = ru:CreateTexture(nil, layer, nil, sub)
-    t:SetColorTexture(ui.rgb(hex))
-    t:SetSize(w, h)
-    return t
-  end
-  bar("ARTWORK", 0, C.line2, W, 6):SetPoint("TOPLEFT", 0, -26)
-  bar("ARTWORK", 1, "24211d", W - 2, 4):SetPoint("TOPLEFT", 1, -27)
-  RU.band = bar("ARTWORK", 2, C.dim, 3, 6)
-  RU.bandTip = CreateFrame("Frame", nil, ru)
-  RU.bandTip:SetAllPoints(RU.band)
-  ui.tip(RU.bandTip, function(self) return self.tipText end)
-  RU.ticks = {}
-  for i = 1, 80 do RU.ticks[i] = bar("OVERLAY", 0, C.body, 2, 14) end -- Limit: past 80 distinct x the rest are not drawn
-  RU.fairTick = bar("OVERLAY", 1, C.gold, 2, 22)
-  RU.marker = ru:CreateTexture(nil, "OVERLAY", nil, 2)
-  RU.marker:SetAtlas(ui.ARROW)
-  RU.marker:SetDesaturated(true) -- white, whatever the art's own colour
-  RU.marker:SetTexCoord(unpack(ui.ARROW_DOWN))
-  RU.marker:SetSize(10, 8)
-  RU.labels, RU.pts = {}, {}
-  local PT_TIPS = { quick = "1s under the cheapest similar listing at 80% of fair value or more.",
-    fair = "Fair value.", suggested = "Your usual price, kept under 3 in 4 similar listings and never below fair value.",
-    usual = "Your last sale of this item and suffix, else your markup x fair value." }
-  for _, name in ipairs(MODES) do
-    RU.labels[name] = words(ru, 12, name == "fair" and "gold" or "body", LABEL[name])
-    local b = CreateFrame("Button", nil, ru)
-    b:SetSize(12, 12)
-    ui.edge(b, C.gold, 2)
-    b.dot = b:CreateTexture(nil, "ARTWORK")
-    b.dot:SetPoint("TOPLEFT", 2, -2)
-    b.dot:SetPoint("BOTTOMRIGHT", -2, 2)
-    b:RegisterForClicks("LeftButtonUp")
-    b:SetScript("OnClick", function()
-      local row = selRow()
-      if not row then return end
-      S.rowMode[row.guid], S.custom[row.guid] = name, nil
-      paint()
-    end)
-    ui.tip(b, function(self) return LABEL[name] .. " " .. m(self.p or 0, "price") .. ": " .. PT_TIPS[name] .. " Sends nothing." end)
-    RU.pts[name] = b
-  end
-  RU.all = words(ru, 12, "sec")
-  RU.mark = words(ru, 12, "white")
-  RU.lo = words(ru, 12, "sec")
-  RU.lo:SetPoint("TOPLEFT", 0, -53)
-  RU.hi = words(ru, 12, "sec")
-  RU.hi:SetPoint("TOPRIGHT", 0, -53)
-  RU.bandLabel = words(ru, 12, "sec")
+local function buildEmpty(bv)
+  local e = ui.inset(bv)
+  E.frame = e
+  at(e, bv, 12, 108)
+  e:SetSize(736, 498)
+  E.title = words(e, 16, "gold", "Nothing to sell in your bags")
+  E.title:SetPoint("TOP", 0, -200)
+  E.body = words(e, 12, "body")
+  E.body:SetPoint("TOP", E.title, "BOTTOM", 0, -12)
+  E.body:SetWidth(460)
+  E.body:SetJustifyH("CENTER")
+  E.body:SetWordWrap(true)
+  E.btn = ui.btn(e, "quiet", 160, 28, "Your auctions >", function() S.view = "auctions"; paint() end)
+  E.btn:SetPoint("TOP", E.body, "BOTTOM", 0, -12)
+  ui.tip(E.btn, function() return "Your auctions, their status and Cancel. Sends nothing." end)
+end
 
-  -- the reasoning (+150), history (+199) and deposit (+217)
-  D.why = words(d, 12, "body")
-  D.why:SetPoint("TOPLEFT", 10, -150)
-  D.why:SetSize(400, 47)
-  D.why:SetJustifyH("LEFT")
-  D.why:SetJustifyV("TOP")
-  D.why:SetWordWrap(true)
-  D.why:SetMaxLines(3)
-  D.hist = priced(ui.line(d, FONTS[12][2], 400))
-  D.hist:SetTextColor(ui.rgb(C.sec))
-  D.hist:SetPoint("TOPLEFT", 10, -199)
-  priced(tipped(D.hist))
-  D.dep = priced(ui.line(d, FONTS[12][2], 400))
-  D.dep:SetTextColor(ui.rgb(C.sec))
-  D.dep:SetPoint("TOPLEFT", 10, -217)
-  priced(tipped(D.dep))
-
-  -- Similar listed now (9.6)
-  priced(words(d, 14, "gold", "Similar listed now")):SetPoint("TOPLEFT", 430, -8)
-  D.checkNow = priced(ui.btn(d, "secondary", 100, 24, "Check now", checkNow))
-  D.checkNow:SetWidth(D.checkNow:GetFontString():GetStringWidth() + 20)
-  D.checkNow:SetPoint("TOPRIGHT", d, "TOPLEFT", 726, -3)
-  ui.tip(D.checkNow, function(self) return self.tipText end)
-  D.scope = priced(ui.line(d, FONTS[12][2], 296))
-  D.scope:SetTextColor(ui.rgb(C.sec))
-  D.scope:SetPoint("TOPLEFT", 430, -34)
-  priced(tipped(D.scope))
-  local function step(by)
-    local row = selRow()
-    if not (row and row.m) then return end
-    S.x[row.guid] = math.max(0, math.min(10, row.m.x + by))
-    refresh() -- this row's L, price, rank and ruler again; nothing sent
-  end
-  D.minus = priced(ui.btn(d, "quiet", 24, 24, "-", function() step(-1) end))
-  D.minus:SetPoint("TOPLEFT", 430, -52)
-  ui.tip(D.minus, function() return "Narrower level range. Sends nothing." end)
-  D.within = priced(ui.line(d, FONTS[14][2], 62, "CENTER"))
-  D.within:SetPoint("LEFT", D.minus, "RIGHT", 0, 0)
-  D.plus = priced(ui.btn(d, "quiet", 24, 24, "+", function() step(1) end))
-  D.plus:SetPoint("LEFT", D.minus, "RIGHT", 62, 0)
-  ui.tip(D.plus, function() return "Wider level range. Sends nothing." end)
-  D.sameBox = priced(CreateFrame("CheckButton", nil, d, "UICheckButtonTemplate"))
-  D.sameBox:SetSize(16, 16)
-  D.sameBox:SetPoint("LEFT", D.plus, "RIGHT", 12, 0)
-  words(D.sameBox, 12, "body", "Same suffix only"):SetPoint("LEFT", D.sameBox, "RIGHT", 4, 0)
-  D.sameBox:SetScript("OnClick", function(self)
-    local row = selRow()
-    if row then S.same[row.guid] = self:GetChecked() and true or nil end
-    paint()
-  end)
-  ui.tip(D.sameBox, function() return "Lists only the same suffix; the price and rank still use every similar listing. Sends nothing." end)
-  D.gearOnly = { D.minus, D.within, D.plus, D.sameBox }
-  D.list = priced(ui.makeTable(d, { cols = { {} }, rows = 5, h = 25, hl = "hover", items = function() return simItems end,
-    make = function(r)
-      r.name:ClearAllPoints()
-      r.name:SetPoint("LEFT", r, "TOPLEFT", 6, -12)
-      ui.styled(r.name, FONTS[12][2])
-      r.price = words(r, 14, "white")
-      r.price:SetPoint("RIGHT", r, "TOPRIGHT", -8, -12)
-      r.note = words(r, 12, "sec")
-      r.note:SetPoint("RIGHT", r.price, "LEFT", -6, 0)
-      r.mine = ui.fill(r, C.gold, 0.08)
-      r.bar = r:CreateTexture(nil, "ARTWORK")
-      r.bar:SetColorTexture(ui.rgb(C.gold))
-      r.bar:SetPoint("TOPLEFT")
-      r.bar:SetPoint("BOTTOMLEFT")
-      r.bar:SetWidth(2)
-    end,
-    fill = function(r, it)
-      local row = D.list.row
-      local fair = row.m.r.fair
-      r.mine:SetShown(it.yours ~= nil)
-      r.bar:SetShown(it.yours ~= nil)
-      if it.yours then
-        r.name:SetText(colored("gold", "> Yours at this price"))
-        r.note:SetText("")
-        r.price:SetText(colored("gold", m(it.yours, "price")))
-      else
-        local e = it.e
-        local cheap = fair and e.p * 2 < fair
-        local c = row.quality and ITEM_QUALITY_COLORS[row.quality]
-        r.note:SetText(cheap and "not counted" or e.same and colored("gold", "same suffix") or "")
-        r.price:SetText(cheap and colored("sec", m(e.p, "price")) or m(e.p, "price"))
-        r.name:SetText((c and c.hex or "|cffffffff") .. baseName(e.id) .. (e.sfx and (" " .. e.sfx) or "") .. "|r")
-        local room = 290 - 6 - 8 - r.price:GetStringWidth() - 6 - (r.note:GetText() ~= "" and r.note:GetStringWidth() + 6 or 0)
-        if e.sfx and r.name:GetStringWidth() > room then -- "Glorious Shoulder Pads · Knight": the suffix's own word
-          r.name:SetText((c and c.hex or "|cffffffff") .. baseName(e.id) .. " · " .. e.sfx:gsub("^of the ", ""):gsub("^of ", "") .. "|r")
-        end
-      end
-      r.name:SetWidth(math.max(20, 290 - 6 - 8 - r.price:GetStringWidth() - 6 - (r.note:GetText() ~= "" and r.note:GetStringWidth() + 6 or 0)))
-    end,
-    tip = function(it)
-      if it.yours then GameTooltip:SetText("Your price: " .. m(it.yours, "price") .. ". Above it the dearer listings, below it the cheaper ones.", 1, 1, 1, 1, true); return true end
-      local e, fair = it.e, D.list.row.m.r.fair
-      local req = QF.factsFor(e.id).req
-      GameTooltip:SetText(baseName(e.id) .. (e.sfx and (" " .. e.sfx) or "") .. (req and (" · Req. " .. req) or "") .. " · " .. m(e.p, "price")
-        .. (fair and e.p * 2 < fair and " · under half of fair, likely sniped soon: not counted in the suggestion" or e.same and " · same suffix" or ""),
-        1, 1, 1, 1, true)
-      return true
-    end, empty = "" }))
-  D.list:SetPoint("TOPLEFT", 430, -78)
-  D.list:SetWidth(296)
-  ui.styled(D.list.empty, { FONTS[12][2], "sec" })
-  D.list.empty:SetWidth(280)
-  D.list.empty:SetWordWrap(true)
-  D.cap = priced(words(d, 12, "sec"))
-  D.cap:SetPoint("TOPLEFT", 430, -211)
-  D.cap:SetWidth(296)
-  D.cap:SetJustifyH("LEFT")
-  D.cap:SetWordWrap(true)
-  D.cap:SetMaxLines(2)
-  D.cap.tipText = "The rank and the ticks use these; the listed-price history stays from your last scan."
-  priced(tipped(D.cap))
-
-  -- Your auctions (12)
+local function buildAuctions(pg)
   aucView = CreateFrame("Frame", nil, pg)
   aucView:SetAllPoints()
   local av = aucView
@@ -1831,7 +2111,7 @@ function ui.buildSell(pg)
     end
     paint()
   end)
-  A.refresh:SetPoint("TOPLEFT", 12, -109)
+  A.refresh:SetPoint("TOPLEFT", 12, -74)
   ui.tip(A.refresh, function() return "Asks the Auction House for your auctions. Sends 1 request." end)
   A.checkBtn = ui.btn(av, "secondary", 132, 30, "Check next", function()
     local a = A.next
@@ -1840,7 +2120,7 @@ function ui.buildSell(pg)
     elseif not ready() then S.status, S.statusWarn = BUSY, true
     else
       C_AuctionHouse.SendSearchQuery(a.itemKey, SORT, true)
-      S.waiting, S.status, S.statusWarn = Core.itemKeyString(a.itemKey), "Checking " .. nameOf(a) .. "...", false
+      S.waiting, S.status, S.statusWarn = Core.itemKeyString(a.itemKey), "Checking " .. aucName(a) .. "...", false
     end
     paint()
   end)
@@ -1849,16 +2129,16 @@ function ui.buildSell(pg)
   A.checked = words(av, 12, "sec")
   A.checked:SetPoint("LEFT", A.checkBtn, "RIGHT", 8, 0)
   A.status = ui.line(av, FONTS[12][2], 360, "RIGHT")
-  A.status:SetPoint("RIGHT", av, "TOPLEFT", 748, -123)
+  A.status:SetPoint("RIGHT", av, "TOPLEFT", 748, -88)
   local AT = { "Your auctions as the Auction House lists them, cheapest first. Rows never re-sort.",
     "Your buyout and the time it has left.",
     "The cheapest other listing of this item (same item level and suffix) seen in an item search in the last 15 min, yours left out.",
     "Lowest, Undercut, Sold or Not checked.", "What Blizzard charges to cancel each one." }
   A.list = ui.makeTable(av, { cols = { { "Item", nil, AT[1] }, { "Your price", 92, AT[2] }, { "Lowest now", 92, AT[3] },
-      { "Status", 98, AT[4] }, { "Cancel (cost)", 106, AT[5] } }, gap = 0, pad = 10, rows = 10, h = 38, icon = 30, head = 26,
+      { "Status", 98, AT[4] }, { "Cancel (cost)", 106, AT[5] } }, gap = 0, pad = 10, rows = 11, h = 38, icon = 30, head = 26,
     headFont = FONTS[12][1], nameFont = FONTS[14][2], cellFont = FONTS[14][2], hl = "hover", fill = fillAuc,
     items = function() return S.owned or NONE end, click = function(a) S.aSel = a.auctionID; paint() end, empty = "",
-    tip = function(a) if a.itemLink then GameTooltip:SetHyperlink(a.itemLink) else GameTooltip:SetText(nameOf(a)) end return true end,
+    tip = function(a) if a.itemLink then GameTooltip:SetHyperlink(a.itemLink) else GameTooltip:SetText(aucName(a)) end return true end,
     make = makeAuc })
   for _, r in ipairs(A.list.rows) do
     local b = actionButton(r)
@@ -1878,7 +2158,7 @@ function ui.buildSell(pg)
     end)
     r.cancel = b
   end
-  A.list:SetPoint("TOPLEFT", 12, -140)
+  A.list:SetPoint("TOPLEFT", 12, -108)
   A.list:SetWidth(736)
   A.list.heads[1]:ClearAllPoints()
   A.list.heads[1]:SetPoint("LEFT", A.list, "TOPLEFT", 43, -14)
@@ -1892,7 +2172,7 @@ function ui.buildSell(pg)
   A.list.heads[5]:SetPoint("RIGHT", A.list, "TOPLEFT", 3 + 716, -14)
   ui.styled(A.list.empty, { FONTS[12][2], "sec" })
   track(A.list, function() return #(S.owned or NONE) end)
-  A.list.track.room = 10 * 38
+  A.list.track.room = 11 * 38
   local strip = ui.inset(av)
   strip:SetPoint("TOPLEFT", 12, -556)
   strip:SetSize(736, 50)
@@ -1903,12 +2183,57 @@ function ui.buildSell(pg)
   A.sMeta:SetPoint("LEFT", A.sName, "RIGHT", 0, 0)
   A.sText = ui.line(strip, FONTS[12][2], 716)
   A.sText:SetPoint("TOPLEFT", 10, -27)
+end
 
-  -- the notice bar (7.4), over the Suggest row and the auctions controls row, above them
+function ui.buildSell(pg)
+  page = pg
+  -- the header strip (4.2): the view switch and Order; UI.lua lays out the house, the scan line and Scan
+  T.view = ui.seg(pg, { "In your bags", "Your auctions" }, 30, function(i)
+    S.view = i == 1 and "bags" or "auctions"
+    paint()
+  end, 140)
+  T.view:SetPoint("TOPLEFT", 12, -35)
+  T.view.tips[1] = "Every sellable item in your bags, one at a time. Sends nothing."
+  T.view.tips[2] = "Your auctions, their status and Cancel. Sends nothing."
+  T.order = ui.btn(pg, "link", nil, 16, "Bag order", function()
+    if S.sort == "profit" then
+      S.sort, S.order = "bag", nil
+      refresh()
+    else
+      S.sort = "profit"
+      profitOrder()
+      rows = ordered(rows)
+      S.focusAt = indexOf(S.focus) or S.focusAt
+      local i = indexOf(S.focus)
+      if i then S.page = pageFor(i, #rows) end
+      paint()
+    end
+  end)
+  T.order:GetFontString():ClearAllPoints()
+  T.order:GetFontString():SetPoint("LEFT", 2, 0)
+  T.order:SetPoint("LEFT", T.view, "RIGHT", 8, 0)
+  T.orderArrow = arrow(T.order)
+  T.orderArrow:SetPoint("LEFT", T.order:GetFontString(), "RIGHT", 3, 0)
+  ui.tip(T.order, function()
+    return "Bag order, or most profit first. The order is set when you choose it and never changes under the mouse. Sends nothing."
+  end)
+
+  -- In your bags (4.3)
+  bagsView = CreateFrame("Frame", nil, pg)
+  bagsView:SetAllPoints()
+  buildQueue(bagsView)
+  buildHead(bagsView)
+  buildBody(bagsView)
+  buildStrip(bagsView)
+  buildEmpty(bagsView)
+  buildAuctions(pg)
+
+  -- the notice bar (4.1): over the queue row and the auctions controls row, above them; Confirm post and "<name> is
+  -- not in your bags" only
   local nb = CreateFrame("Frame", nil, pg)
   N.frame = nb
   nb:SetFrameStrata("HIGH")
-  nb:SetPoint("TOPLEFT", 12, -106)
+  nb:SetPoint("TOPLEFT", 12, -72)
   nb:SetSize(736, 32)
   ui.fill(nb, "15120f")
   ui.fill(nb, C.warn, 0.10, "BORDER")
@@ -1933,7 +2258,7 @@ function ui.buildSell(pg)
   confirm:SetScript("PostClick", function()
     if not S.warn then return end
     local p = S.warn
-    S.warn = nil
+    S.warn, S.confirmAt = nil, GetTime()
     stop(p.tok)
     p.tok = after(5, giveUp(p))
     refresh()
@@ -1950,6 +2275,8 @@ function ui.buildSell(pg)
   end)
   pg:SetScript("OnHide", function() S.posted, S.released = {}, {} end) -- the placeholders go with the page
   -- the page's parts by name (the layout preview's paths and the tests read them)
-  pg.bags, pg.bagList, pg.detail, pg.ruler, pg.auctions, pg.aucList, pg.notice, pg.confirm = bagsView, bagList, d, ru, aucView, A.list, nb, confirm
-  pg.top, pg.D, pg.A, pg.RU = T, D, A, RU
+  pg.top, pg.bags, pg.queue, pg.head, pg.body, pg.strip, pg.empty = T, bagsView, Q.frame, H.frame, B.frame, P.frame, E.frame
+  pg.Q, pg.H, pg.B, pg.P, pg.E, pg.A = Q, H, B, P, E, A
+  pg.post, P.post = pb, pb
+  pg.auctions, pg.aucList, pg.notice, pg.confirm = aucView, A.list, nb, confirm
 end

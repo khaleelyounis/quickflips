@@ -18,9 +18,9 @@ local function defaults()
             keepDays = 14, defaultMaxPct = 0.6, defaultMinProfit = 10000, sound = true,
             dailyCap = 0, itemCap = 0, tiedCap = 0, -- bankroll caps in gold, 0 = off (UI.lua, IdeasUI.lua)
             alert = 1, dealChat = 1, loginSummary = 1, -- 1 = on: the sale alert, the new-deal line, the login summary
-            size = 1, dock = true, sim = 3, sellDur = 2, sellDetails = true }, -- the panel's Size and docking (pos: where it
-            -- floats, UIParent units, nil until dragged), similar items within sim levels (decision D3), the Sell tab's
-            -- default duration and its Hide / Show details
+            size = 1, dock = true, sim = 3, sellDur = 2, sellRange = 10, sellFold3 = false },
+            -- the panel's Size and docking (pos: where it floats, UIParent units, nil until dragged), similar items within
+            -- sim levels (decision D3), the Sell tab's default duration, its Levels range (0-20) and its similar-items fold
     h = { F = {}, G = {} }, -- base item (itemID or "p:<species>") -> Core history string
     snap = {}, -- house -> the last scan: { t, n, u, i = { [base item] = Core.snapEncode string } } (Scan.lua apply)
     sales = { F = {}, G = {} }, -- base item -> scan-detected sales, Core.salesPush string (Scan.lua apply)
@@ -449,20 +449,35 @@ local function similar(id, fx, c)
   return m
 end
 
+-- Your posts that were up at the house's last snapshot (docs/V2_SELL_FOCUS_SPEC.md 7.2), by itemID (Core.yoursAt):
+-- the listings of that scan that are yours. NONE without a fresh snapshot. Memoized on the ledger table and the
+-- snapshot's time, so a new log or a new scan builds it again.
+local mineMemo = {}
+local function yoursAt(led, house, today)
+  local snap = QF.db.snap[house]
+  if not (led and led.events and Core.snapFresh(snap, today)) then return NONE end
+  local m = mineMemo
+  if m.led ~= led or m.t ~= snap.t or m.house ~= house then
+    m.led, m.t, m.house, m.mine = led, snap.t, house, Core.yoursAt(Ledger.upAt(led.events, snap.t))
+  end
+  return m.mine
+end
+
 -- What fair value reads from the game and the ledger: a scan reads it once at its start, Snipe once per batch.
--- simX: the similar-items level window (a search's own; nil: opt.sim).
+-- simX: the similar-items level window (a search's own; nil: opt.sim). mine: your listings at the last scan (7.2).
 function QF.ctx(simX)
-  local db, house = QF.db, QF.house()
+  local db, house, today = QF.db, QF.house(), QF.today()
   local led = QF.ledger and QF.ledger()
-  return { house = house, today = QF.today(), copperOK = C_AuctionHouse.SupportsCopperValues(), simX = simX or db.opt.sim,
+  return { house = house, today = today, copperOK = C_AuctionHouse.SupportsCopperValues(), simX = simX or db.opt.sim,
     asks = led and led.asks or NONE, sales = led and led.sales or NONE, cancels = led and led.cancels or NONE,
-    noScan = next(db.h[house]) == nil or next(db.items) == nil }
+    mine = yoursAt(led, house, today), noScan = next(db.h[house]) == nil or next(db.items) == nil }
 end
 
 -- The Sell tab's similar listings (docs/V2_PHASE3_SPEC.md 5.1): every listing at the last scan of every item of id's
 -- similar-items group within x levels, id itself included (a buyer sees its other suffixes too), or of id alone for
--- goods without a group; one { p, id, part, sfx } per listing (part: the snapshot group, "0" for none), your own asks
--- left out, cheapest first. { list = {}, stale = true } without a snapshot of the last 3 days.
+-- goods without a group; one { p, band, id, part, sfx, lvl, mine } per listing (band: its time-left band 0-3; part: the
+-- snapshot group, "0" for none; lvl: its required level, else item level; mine: one of your posts up at the scan,
+-- docs/V2_SELL_FOCUS_SPEC.md 7.2), cheapest first. { list = {}, stale = true } without a snapshot of the last 3 days.
 function QF.similarListings(id, fx, x, c)
   c = c or QF.ctx()
   local snap = QF.db.snap[c.house]
@@ -479,21 +494,17 @@ function QF.similarListings(id, fx, x, c)
       if mid ~= id and Core.near(fx, a, x) then mids[#mids + 1] = mid end
     end
   end
-  local list, asks = {}, c.asks or NONE
+  local list, mode = {}, QF.lvlMode()
   for _, mid in ipairs(mids) do
-    local own = {}
-    for _, p in ipairs(asks[mid] or NONE) do own[p] = (own[p] or 0) + 1 end
+    local req, ilvl = levels(facts[mid] or NONE, mode)
     for part, toks in pairs(Core.snapDecode(snap.i[tostring(mid)])) do
       for _, tok in ipairs(toks) do
-        local p = math.floor(tok / 4)
-        if (own[p] or 0) > 0 then
-          own[p] = own[p] - 1
-        else
-          list[#list + 1] = { p = p, id = mid, part = part, sfx = part ~= "0" and QF.sfxName(part) or nil }
-        end
+        list[#list + 1] = { p = math.floor(tok / 4), band = tok % 4, id = mid, part = part,
+          sfx = part ~= "0" and QF.sfxName(part) or nil, lvl = req or ilvl }
       end
     end
   end
+  Core.markYours(list, c.mine or NONE) -- in token order per item and part: one post marks one listing
   table.sort(list, function(a, b) return a.p < b.p end)
   local at = fx.req or fx.ilvl
   local m = { list = list, gear = g ~= nil, at = snap.t,
@@ -538,7 +549,9 @@ function QF.fair(hk, id, c, price, fx)
     fx = fx or QF.factsFor(id)
     sim = similar(id, fx, c)
   end
-  local f = Core.fair({ own = Core.ownLayer(hist, c.today, id and c.asks[id] or nil, price, QF.snapListed(c.house, hk, c.today)),
+  local mine = id and c.mine and c.mine[id]
+  local f = Core.fair({ own = Core.ownLayer(hist, c.today, id and c.asks[id] or nil, price, QF.snapListed(c.house, hk, c.today),
+      mine and mine.prices),
     sim = sim and sim.prices, sales = id and c.sales[id] or nil, scan = QF.scanSalePrices(c.house, hk, c.today),
     factor = QF.sfxFactor(c.house, fx) })
   f.hist, f.st, f.range, f.gear, f.sfx = hist, Core.stats(hist, c.today), sim and sim.range, sim ~= nil, fx and fx.sfx

@@ -474,8 +474,9 @@ end
 -- This item's own prices (all suffixes). Value: median of the daily medians over 7 days, ask-median days skipped.
 -- Weight: its listings in the last scan (listed: the snapshot's sorted prices) less one per open post's price and
 -- one at the judged price; >= 3, max 10. Without a fresh snapshot (listed nil): the newest day's count (within 3
--- days) less your open posts and one at a matching minimum.
-function C.ownLayer(hist, today, asks, price, listed)
+-- days) less your open posts and one at a matching minimum. mine (a non-empty list): your asks of the posts up at
+-- the snapshot's time (docs/V2_SELL_FOCUS_SPEC.md 7.3), taken from listed in place of asks; the median skip keeps asks.
+function C.ownLayer(hist, today, asks, price, listed, mine)
   local pts, meds, has = C.decode(hist), {}, false
   for _, p in ipairs(pts) do
     if p.d > today - 7 then
@@ -489,7 +490,7 @@ function C.ownLayer(hist, today, asks, price, listed)
   if listed then
     rest = {}
     for i = 1, #listed do rest[i] = listed[i] end
-    for _, x in ipairs(asks or {}) do
+    for _, x in ipairs(mine and #mine > 0 and mine or asks or {}) do
       local i = indexOf(rest, x)
       if i then table.remove(rest, i) end
     end
@@ -1053,12 +1054,6 @@ end
 -- Sell pricing (docs/V2_PHASE3_SPEC.md 6) ---------------------------------------------------------------
 -- Money in copper. L = the similar listings { p, same, base } (5): same suffix, the row's own base item.
 
-local ORD = { "st", "nd", "rd" }
-function C.ordinal(n)
-  local t = n % 100
-  return n .. (t >= 11 and t <= 13 and "th" or ORD[n % 10] or "th")
-end
-
 -- The markup over sold flips with an ask and a fair value: their median ask / fair (2 decimals) from 10 such flips;
 -- 1.25 and default = true below that.
 function C.sellMarkup(flips)
@@ -1158,45 +1153,204 @@ function C.sellRank(L, price)
   return k, #L + 1, from
 end
 
-function C.rankText(k, n)
-  if n == 1 then return "None similar" end
-  if k == 1 then return "Cheapest of " .. n end
-  if k == n then return "Top of " .. n end
-  return C.ordinal(k) .. " of " .. n
+-- Sell focus: which listings are yours, and the nearby listings (docs/V2_SELL_FOCUS_SPEC.md 7) -----------------
+
+-- Your posts up at a scan (Ledger's L.upAt) by itemID: prices = their asks (C.ownLayer's mine), at["<part>:<price>"]
+-- = how many; part = the key's suffix part ("0": none), as the snapshot names its groups.
+function C.yoursAt(posts)
+  local out = {}
+  for _, p in ipairs(posts) do
+    local id = C.itemIDFromKey(p.key)
+    if id then
+      local m, k = out[id] or { prices = {}, at = {} }, (p.key:match("^%d+:(.+)$") or "0") .. ":" .. p.ask
+      out[id] = m
+      m.prices[#m.prices + 1] = p.ask
+      m.at[k] = (m.at[k] or 0) + 1
+    end
+  end
+  return out
 end
 
--- The lowest and highest daily median listed price over the last 7 days of an h string, or nil.
-function C.listedBand(hist, today)
-  local lo, hi
-  for _, p in ipairs(C.decode(hist)) do
-    if p.d > today - 7 and p.med > 0 then lo, hi = math.min(lo or p.med, p.med), math.max(hi or p.med, p.med) end
+-- Sets e.mine on the listings { p, id, part } that are yours (C.yoursAt): same item, suffix part and unit price; one
+-- post marks one listing at most, the first in list order.
+function C.markYours(list, mine)
+  local used = {}
+  for _, e in ipairs(list) do
+    local m, k = mine[e.id], e.part .. ":" .. e.p
+    local u = e.id .. ":" .. k
+    if m and (used[u] or 0) < (m.at[k] or 0) then
+      used[u] = (used[u] or 0) + 1
+      e.mine = true
+    end
   end
-  return lo, hi
+  return list
 end
 
--- The Sell ruler over W px (9.3). band = { lo, hi } or nil, points = C.sellChoices(r). Ticks: one per distinct x,
--- the highest kind there (same > other > cheap; a listing under fair / 2 is cheap whatever its suffix).
-local KIND = { cheap = 1, other = 2, same = 3 }
-function C.sellRuler(price, L, band, fair, points, W)
-  local mn, mx = price, price
-  local function span(v) if v then mn, mx = math.min(mn, v), math.max(mx, v) end end
-  for _, e in ipairs(L) do span(e.p) end
-  if band then span(band[1]); span(band[2]) end
-  span(fair)
-  for _, pt in ipairs(points) do span(pt[2]) end
-  local lo, hi = math.floor(mn * 9 / 50000) * 5000, math.ceil(mx * 21 / 100000) * 5000 -- x 0.9 and x 1.05, exactly
-  if hi == lo then hi = lo + 5000 end
-  local function X(v) return math.max(0, math.min(W, math.floor((v - lo) * W / (hi - lo) + 0.5))) end
-  local at, ticks = {}, {}
-  for _, e in ipairs(L) do
-    local x, kind = X(e.p), fair and e.p * 2 < fair and "cheap" or e.same and "same" or "other"
-    if not at[x] or KIND[kind] > KIND[at[x]] then at[x] = kind end
+-- One group's listing lines: by price, suffix part, band, yours last; neighbours equal in all four merge (n summed).
+local function listingLines(list)
+  table.sort(list, function(a, b)
+    if a.p ~= b.p then return a.p < b.p end
+    if a.part ~= b.part then return (a.part or "") < (b.part or "") end
+    local x, y = tostring(a.band), tostring(b.band)
+    if x ~= y then return x < y end
+    return not a.mine and b.mine == true
+  end)
+  local lines, last = {}, nil
+  for _, e in ipairs(list) do
+    local mine = e.mine == true
+    if last and last.p == e.p and last.part == e.part and last.band == e.band and last.mine == mine then
+      last.n = last.n + (e.n or 1)
+    else
+      last = { kind = "listing", p = e.p, n = e.n or 1, id = e.id, part = e.part, sfx = e.sfx, band = e.band,
+        mine = mine }
+      lines[#lines + 1] = last
+    end
   end
-  for x, kind in pairs(at) do ticks[#ticks + 1] = { x = x, kind = kind } end
-  table.sort(ticks, function(a, b) return a.x < b.x end)
-  local pts = {}
-  for i, pt in ipairs(points) do pts[i] = { name = pt[1], p = pt[2], x = X(pt[2]) } end
-  local b1 = band and X(band[1])
-  return { lo = lo, hi = hi, X = X, ticks = ticks, fair = fair and X(fair), price = X(price), points = pts,
-    band = band and { b1, math.max(b1 + 3, X(band[2])) } }
+  return lines
+end
+
+-- A group's counts: n listings (n summed), others = not yours, cheapest of those, lo / hi of all, k cheaper than price
+-- (a snapshot listing counts its n, a live row 1) and km of them yours, cheaper = not yours under price.
+local function tally(list, price)
+  local t, notMine = { n = 0, others = 0, k = 0, km = 0 }, {}
+  for _, e in ipairs(list) do
+    local c = e.n or 1
+    t.n, t.lo, t.hi = t.n + c, math.min(t.lo or e.p, e.p), math.max(t.hi or e.p, e.p)
+    if e.p < price then
+      local w = type(e.band) == "number" and c or 1
+      t.k = t.k + w
+      if e.mine then t.km = t.km + w end
+    end
+    if not e.mine then
+      t.others, t.cheapest = t.others + c, math.min(t.cheapest or e.p, e.p)
+      notMine[#notMine + 1] = e
+    end
+  end
+  t.cheaper = C.sellRank(notMine, price) - 1
+  return t
+end
+
+-- The lines with the marker before the first one at or above price, else after them all.
+local function withMarker(lines, marker, price)
+  local out, put = {}, false
+  for _, l in ipairs(lines) do
+    if not put and l.p >= price then out[#out + 1], put = marker, true end
+    out[#out + 1] = l
+  end
+  if not put then out[#out + 1] = marker end
+  return out
+end
+
+-- o = { id, part ("0": none), sfx, lvl, ilvl (lvl is an item level), price, posted, simX, range, own, sim, live,
+-- showAll, money }: own = this base item's entries (every suffix), sim = the other items' snapshot entries within
+-- range, live = browse entries of other items or nil; an entry is { p, n, id, part, sfx, band (0-3, or words), lvl,
+-- mine }. money(c, mode) formats the summaries (default C.moneyText). Only your suffix is shown (ledger 207): group 1
+-- is this item's listings with it, group 3 the similar items that have one, each counted over those listings alone.
+-- Out: g1, g3 (their counts, words and lines) and total. Pure reads: it sends nothing and sets no price (decision 1 A).
+function C.sellNearby(o)
+  local price, part, money = o.price, o.part or "0", o.money or C.moneyText
+  local own1 = {}
+  for _, e in ipairs(o.own or {}) do
+    if e.part == part then own1[#own1 + 1] = e end
+  end
+  local function marker(t)
+    local s = t.k == 0 and "cheapest here" or (t.k .. " cheaper above" .. (t.km == 0 and ""
+      or (t.k == 1 and ", yours" or (", " .. t.km .. " of them yours"))))
+    return { kind = "marker", k = t.k, km = t.km, p = price,
+      text = (o.posted and "Posted at · " or "Your price · ") .. s }
+  end
+
+  -- group 1: this item with your suffix, at most 4 lines
+  local t1 = tally(own1, price)
+  local g1 = { n = t1.n, others = t1.others, cheapest = t1.cheapest, onlyYours = t1.n > 0 and t1.others == 0 }
+  g1.gold = t1.others == 0
+  g1.count = t1.n == 0 and "none listed" or (t1.n .. " listed" .. (g1.onlyYours and " · only yours" or ""))
+  g1.summary = t1.others > 0
+    and ((t1.n > t1.others and "cheapest not yours " or "cheapest ") .. money(t1.cheapest, "exact"))
+    or g1.onlyYours and "no other seller to undercut" or ""
+  if t1.n == 0 then
+    g1.lines = { { kind = "none", text = part == "0" and "None of this item is listed: yours would be the only one."
+      or ("None listed with " .. (o.sfx and ('"' .. o.sfx .. '"') or "your suffix")
+        .. ": yours would be the only one.") } }
+  else
+    local lines, more = listingLines(own1), nil
+    if #lines > 3 and not o.showAll then
+      local m, lo, hi = 0, lines[3].p, lines[#lines].p
+      for i = 3, #lines do m = m + lines[i].n end
+      more = { kind = "more", m = m, lo = lo, hi = hi, text = "+" .. m .. " more, " .. money(lo, "table")
+        .. (hi > lo and (" to " .. money(hi, "table")) or "") .. " · show all" }
+      lines = { lines[1], lines[2] }
+    end
+    g1.lines = withMarker(lines, marker(t1), price)
+    if more then g1.lines[#g1.lines + 1] = more end
+  end
+
+  -- group 3: one row per similar item with a listing of your suffix (by part, or by name as P3 5.2; no suffix:
+  -- the listings without one), its numbers over those listings only; closest level first, then cheapest. An item
+  -- the browse returned is the browse's: with no row of your suffix there, it is not listed now.
+  local function same(e) return e.part == part or (o.sfx ~= nil and e.sfx == o.sfx) end
+  local function collect(list)
+    local by, seen = {}, {}
+    for _, e in ipairs(list or {}) do
+      if e.id ~= o.id then
+        seen[e.id] = true
+        if same(e) then
+          local b = by[e.id] or {}
+          by[e.id] = b
+          b[#b + 1] = e
+        end
+      end
+    end
+    return by, seen
+  end
+  local snap, rows = collect(o.sim), {}
+  local live, inLive = collect(o.live)
+  local function add(id, list, med)
+    local r, notMine = { kind = "similar", id = id, n = 0, med = med, ps = {}, live = list == live[id] or nil }, {}
+    for _, e in ipairs(list) do
+      local c = e.n or 1
+      r.n, r.lo, r.lvl = r.n + c, math.min(r.lo or e.p, e.p), r.lvl or e.lvl
+      r.ps[#r.ps + 1] = e.p
+      if e.mine then r.mine, r.nm = true, (r.nm or 0) + 1 else notMine[#notMine + 1] = e end -- nm: how many yours
+    end
+    table.sort(r.ps)
+    r.cheaper = C.sellRank(notMine, price) - 1
+    r.dl = r.lvl and o.lvl and r.lvl - o.lvl
+    r.d = r.dl and math.abs(r.dl) or math.huge
+    r.counted = r.d <= o.simX
+    rows[#rows + 1] = r
+  end
+  for id, list in pairs(snap) do
+    local ps = {}
+    for i, e in ipairs(list) do ps[i] = e.p end
+    if not inLive[id] then add(id, list, C.median(ps)) elseif live[id] then add(id, live[id], C.median(ps)) end
+  end
+  for id, list in pairs(live) do
+    if not snap[id] then add(id, list, nil) end
+  end
+  table.sort(rows, function(a, b)
+    if a.d ~= b.d then return a.d < b.d end
+    if a.lo ~= b.lo then return a.lo < b.lo end
+    return a.id < b.id
+  end)
+  local g3 = { items = #rows, listings = 0, cheaper = 0, lines = {} }
+  for _, r in ipairs(rows) do g3.listings, g3.cheaper = g3.listings + r.n, g3.cheaper + r.cheaper end
+  g3.title = #rows == 0 and "none listed"
+    or ((#rows == 1 and "1 item" or (#rows .. " items")) .. " · " .. g3.cheaper .. " cheaper")
+  local lv, x = o.ilvl and "ilvl " or "req. ", o.range or 0
+  if #rows == 0 then
+    g3.none = (part == "0" and "No similar item without a suffix" or ("Nothing with "
+      .. (o.sfx and ('"' .. o.sfx .. '"') or "your suffix"))) .. " is listed within +-" .. x .. " levels."
+  end
+  -- the +-3 divider: before the first row not counted, else after the last; only when the range is wider
+  local div = o.lvl and x > o.simX and #rows > 0 and { kind = "divider", text = "Above the line: "
+    .. lv .. (o.lvl - o.simX) .. "-" .. (o.lvl + o.simX)
+    .. ", counted in fair value and the suggestion (every suffix). Below: shown only." }
+  local function put(l) g3.lines[#g3.lines + 1] = l end
+  for _, r in ipairs(rows) do
+    if div and not g3.div and not r.counted then put(div); g3.div = #g3.lines end
+    put(r)
+  end
+  if div and not g3.div then put(div); g3.div = #g3.lines end
+  return { g1 = g1, g3 = g3, total = g1.n + g3.listings }
 end

@@ -523,3 +523,74 @@ T("replay: r.cancels gets { key, ask, t } from a cancel of a posted lot; none fr
   eq(r.open[1].posted, false, "unposted by the mail"); eq(r.open[1].ask, nil)
   eq(r.open[1].sunk, 110, "the deposit and the fee")
 end)
+
+-- L.upAt: your posts up at a scan's time (docs/V2_SELL_FOCUS_SPEC.md 7.2, 15.2)
+local function post(t, name, key, amt, dur, qty)
+  return { t = t, e = "post", name = name, key = key, amt = amt, dur = dur, qty = qty }
+end
+local function names(list)
+  local t = {}
+  for i, p in ipairs(list) do t[i] = p.name .. "@" .. p.t .. (p.closed and ("/" .. p.closed) or "") end
+  return table.concat(t, " ")
+end
+
+T("upAt: posted before T, its duration not run out, not closed before T", function()
+  local T0 = 100000
+  local up = L.upAt({
+    post(T0 - 100, "A", "1:b1", 500, 1), -- 2 h, up
+    post(T0, "B", "2:b1", 500, 1), -- posted at T: not up
+    post(T0 + 60, "C", "3", 500, 3), -- after T
+    post(T0 - 7200, "D", "4", 500, 1), -- 2 h ran out exactly at T: not up
+    post(T0 - 7199, "E", "5", 500, 1), -- 1 s left at T: up
+    post(T0 - 28800, "F", "6", 500, 2), post(T0 - 28799, "G", "7", 500, 2), -- 8 h: out at T / 1 s left
+    post(T0 - 86399, "H", "8", 500, 3), post(T0 - 86399, "I", "9", 500), -- 24 h; no dur counts as 24 h
+    post(T0 - 86400, "J", "10", 500),
+  }, T0)
+  eq(names(up), "A@99900 E@92801 G@71201 H@13601 I@13601")
+  eq(up[1].key, "1:b1"); eq(up[1].ask, 500); eq(up[1].dur, 1); eq(up[4].dur, 3); eq(up[5].dur, nil)
+end)
+
+T("upAt: a sale, expiry or cancel logged before T closes the post; at or after T it stays up, with closed", function()
+  local T0 = 100000
+  local log = {}
+  for i, e in ipairs({ "sold", "expired", "cancel" }) do
+    log[#log + 1] = post(T0 - 1000, "Before " .. e, "1:b" .. i, 900, 2)
+    log[#log + 1] = { t = T0 - 1, e = e, name = "Before " .. e }
+    log[#log + 1] = post(T0 - 1000, "At " .. e, "2:b" .. i, 900, 2)
+    log[#log + 1] = { t = T0, e = e, name = "At " .. e }
+    log[#log + 1] = post(T0 - 1000, "After " .. e, "3:b" .. i, 900, 2)
+    log[#log + 1] = { t = T0 + 5, e = e, name = "After " .. e }
+  end
+  log[#log + 1] = post(T0 - 1000, "Fee", "4", 900, 2)
+  log[#log + 1] = { t = T0 - 500, e = "fee", name = "Fee", cost = 100 } -- a fee closes nothing (the cancel mail does)
+  log[#log + 1] = { t = T0 - 400, e = "buy", name = "Fee", amt = 10 }
+  eq(names(L.upAt(L.sortEvents(log), T0)), "At sold@99000/sold After sold@99000/sold At expired@99000/expired "
+    .. "After expired@99000/expired At cancel@99000/cancel After cancel@99000/cancel Fee@99000")
+end)
+
+T("upAt: closes pair FIFO per name; a post without key or amt is paired but not returned; asks are per unit", function()
+  local up = L.upAt({
+    post(1000, "Ring", "5:b2", 3000, 3), post(2000, "Ring", "5:b2", 4000, 3), post(3000, "Ring", "5:b2", 5000, 3),
+    { t = 4000, e = "sold", name = "Ring" }, -- closes the oldest open one: 3000
+    post(5000, "Belt", nil, 900, 3), post(6000, "Belt", "6", 800, 3), { t = 7000, e = "expired", name = "Belt" },
+    post(8000, "Cape", "7", nil, 3), post(8500, "Hat", nil, 700, 3), -- Hat: still open at T, but no key
+    post(9000, "Ore", "8", 1000, 3, 4), post(9500, "Ore", "8", 999, 3, 0),
+    { t = 10000, e = "sold", name = "Nobody" }, -- no open post: nothing to close
+  }, 50000)
+  eq(names(up), "Ring@2000 Ring@3000 Belt@6000 Ore@9000 Ore@9500")
+  eq(up[1].ask, 4000, "the oldest (3000) was the one sold"); eq(up[2].ask, 5000)
+  eq(up[4].ask, 250, "unit ask: amt / qty"); eq(up[5].ask, 999, "qty 0 counts as 1")
+end)
+
+T("upAt on the real sample: the posts up at the 23:49 scan", function()
+  local F = dofile(root .. "/tests/fixtures/sell_nearby.lua")
+  local up = L.upAt(L.sortEvents(F.log), F.scanAt)
+  local t = {}
+  for i, p in ipairs(up) do t[i] = p.key .. "=" .. p.ask .. (p.closed and ("/" .. p.closed) or "") end
+  -- Jade's 8 h post at 19:46 (expiry logged 04:00) and the four 22:5x posts (expiries at 04:10) were up, closed later;
+  -- the five 23:00 posts are still open. Hyperion's 2 h post at 19:16 ran out at 21:16; every past sale closed before
+  -- the scan, but the Holy Wrath Jade posted after it.
+  eq(table.concat(t, " "), "14920:b12753=69999/expired 10382:b12759=259999/expired 10380:b12753=39899/expired "
+    .. "10128:b12754=69999/expired 10168:b12755=69999/expired 14967:b12754=53500 14904:b12753=89999 14919:b12759=79999 "
+    .. "14935:b12755=89999 10379:b12755=119999")
+end)

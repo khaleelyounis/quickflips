@@ -702,12 +702,6 @@ local function makeTable(parent, t)
     end
     if box.empty then box.empty:SetShown(#all == 0) end
   end
-  -- The visible room: n rows of the t.rows built (the rows past it hide, as any row that doesn't fit).
-  function box.setRows(n)
-    room = n * t.h
-    box:SetHeight(head + room + 3)
-    box.refresh()
-  end
   box:EnableMouseWheel(true)
   box:SetScript("OnMouseWheel", function(_, delta)
     box.offset = box.offset - delta
@@ -1406,16 +1400,34 @@ local function scanLabel()
   return sc.running and "Scanning..." or (QF.ahOpen and left > 0) and ("Next scan in %d:%02d"):format(math.floor(left / 60), left % 60)
     or "Scan", QF.ahOpen and not sc.running and left <= 0
 end
+-- On the Sell tab its view switch takes the strip's left (docs/V2_SELL_FOCUS_SPEC.md 4.2): the house and the short
+-- scan line stack at the right, 8 px left of Scan, which fits its label; elsewhere today's points, text and width.
 local function header()
+  local sell = shown == "sell"
   houseText:SetText((QF.house() == "G" and "Goblin AH" or "Faction AH") .. " · " .. math.floor(QF.cut() * 100 + 0.5) .. "% cut")
   local snap = QF.db.snap and QF.db.snap[QF.house()]
   local age = snap and math.max(0, QF.now() - snap.t)
-  scanText:SetText(not snap and "No scan yet: Scan prices every item (about a minute)"
+  local long = not snap and "No scan yet: Scan prices every item (about a minute)"
     or age > 3 * 3600 and ("|cff" .. C.warn .. "Prices are from " .. ago(age) .. ": Scan|r")
-    or ("Last scan " .. date("%H:%M", snap.t) .. " · " .. ago(age) .. " · " .. num(snap.n or 0) .. " listings"))
+    or ("Last scan " .. date("%H:%M", snap.t) .. " · " .. ago(age) .. " · " .. num(snap.n or 0) .. " listings")
+  scanText.long = long
+  scanText:SetText(not sell and long or not snap and "No scan yet"
+    or ((age > 3 * 3600 and ("|cff" .. C.warn) or "") .. "Last scan " .. date("%H:%M", snap.t) .. " · " .. ago(age)
+      .. (age > 3 * 3600 and "|r" or "")))
   local label, on = scanLabel()
   relabel(scanBtn, label)
   scanBtn:SetEnabled(on)
+  local w = sell and math.max(72, math.ceil(scanBtn:GetFontString():GetStringWidth()) + 24) or 164
+  scanBtn:SetWidth(w)
+  houseText:ClearAllPoints()
+  scanText:ClearAllPoints()
+  if sell then
+    houseText:SetPoint("TOPRIGHT", -(w + 8), -3)
+    scanText:SetPoint("TOPRIGHT", -(w + 8), -18)
+  else
+    houseText:SetPoint("LEFT")
+    scanText:SetPoint("CENTER")
+  end
   if card then
     relabel(card.buttons.scan, label == "Scan" and "Scan now" or label)
     card.buttons.scan:SetEnabled(on)
@@ -2479,6 +2491,7 @@ local function showTab(name)
   options:Hide()
   for k, page in pairs(pages) do page:SetShown(k == name) end
   paintTabs()
+  header() -- the strip's own layout on the Sell tab
 end
 
 -- Options opens in place of the current page; the gear, "< Back" and any tab close it.
@@ -2755,7 +2768,10 @@ local function create()
   scanText:SetPoint("CENTER")
   local scanTip = CreateFrame("Frame", nil, hd)
   scanTip:SetAllPoints(scanText)
-  tip(scanTip, function() return "Fair values come from your last full scan. Scan again for fresher prices." end)
+  tip(scanTip, function()
+    local why = "Fair values come from your last full scan. Scan again for fresher prices."
+    return shown == "sell" and ((scanText.long or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") .. ". " .. why) or why
+  end)
   scanBtn = btn(hd, "quiet", 164, 28, "Scan", function()
     QF.startScan()
     header()

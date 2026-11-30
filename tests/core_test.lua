@@ -1173,18 +1173,6 @@ end
 local LOFTY_L = listings({ { { 62100, 64500, 70000 }, false, true }, { { 18700, 22000, 70000, 70000, 75000, 79000 } },
   { { 25500, 79900, 79900, 95000 } }, { { 50000 } }, { { 100000 } } })
 
-T("sell: ordinal and rankText", function()
-  local want = { [1] = "1st", [2] = "2nd", [3] = "3rd", [4] = "4th", [10] = "10th", [11] = "11th", [12] = "12th", [13] = "13th",
-    [20] = "20th", [21] = "21st", [22] = "22nd", [23] = "23rd", [100] = "100th", [101] = "101st", [111] = "111th", [112] = "112th",
-    [113] = "113th", [122] = "122nd" }
-  for n, s in pairs(want) do eq(C.ordinal(n), s) end
-  eq(C.rankText(1, 1), "None similar")
-  eq(C.rankText(1, 3), "Cheapest of 3")
-  eq(C.rankText(5, 5), "Top of 5")
-  eq(C.rankText(12, 16), "12th of 16")
-  eq(C.rankText(2, 3), "2nd of 3")
-end)
-
 T("sell: sellRank counts every listing, yours included and before equal prices", function()
   local k, n, from = C.sellRank(LOFTY_L, 79800)
   eq(k, 12, "Lofty: 11 cheaper, cheap ones included"); eq(n, 16, "15 listings + yours"); eq(from, 18700)
@@ -1192,7 +1180,6 @@ T("sell: sellRank counts every listing, yours included and before equal prices",
   eq(k, 2, "ties: yours first"); eq(n, 5); eq(from, 100)
   k, n, from = C.sellRank({}, 5000)
   eq(k, 1); eq(n, 1); eq(from, nil)
-  eq(C.rankText(C.sellRank({}, 5000)), "None similar")
 end)
 
 T("sell: sellMarkup is the median ask / fair from 10 flips, else the 1.25 default", function()
@@ -1246,7 +1233,7 @@ T("sell: sellPrice on the Sell mockup's rows (6.4)", function()
   eq(r.cap, 79900); eq(r.target, 79800); eq(r.price, 79800, "Lofty 7g 98s")
   eq(r.capped, true); eq(r.fairFloor, false); eq(r.rival, nil); eq(r.quick, 62000); eq(r.step, nil)
   eq(r.held, false); eq(r.floor, 28389)
-  eq(C.rankText(C.sellRank(LOFTY_L, r.price)), "12th of 16")
+  eq(C.sellRank(LOFTY_L, r.price), 12, "12th of 16")
   eq(C.sellRank(LOFTY_L, r.usual), 14, "Your usual would be 14th")
 
   local CL = listings({ { { 125000, 57500, 27500, 225600 }, false, true } })
@@ -1277,7 +1264,7 @@ T("sell: sellPrice on the Sell mockup's rows (6.4)", function()
   local HL = listings({ { { 45000, 52500 }, false, true } })
   r = sell(nil, 31000, HL)
   eq(r.step, 2); eq(r.cheapest, 45000); eq(r.price, 44900, "Hyperion Gauntlets 4g 49s"); eq(r.quick, nil); eq(r.fair, nil)
-  eq(C.rankText(C.sellRank(HL, r.price)), "Cheapest of 3")
+  eq(C.sellRank(HL, r.price), 1, "the cheapest of 3")
 
   local VL = listings({ { { 49900, 79900 }, false, true }, { { 21000, 22000, 23000, 24000, 25000, 26000, 28000, 30000, 32000,
     34000, 35000, 36000, 37000, 38000, 39000, 40000, 45000 } } })
@@ -1344,48 +1331,344 @@ T("sell: sellChoices floors every point; Quick and Fair need fair value, Your us
   eq(names(C.sellChoices(sell(nil, 31000, HL, { last = 50050, copperOK = false }))), "suggested=44900 usual=50100")
 end)
 
-T("sell: listedBand is the low and high daily median of the last 7 days", function()
-  eq(select(2, C.listedBand(C.encode({ pt(98, 60000, 64500, 3, 0), pt(99, 61000, 62100, 2, 0) }), 100)), 64500)
-  local lo, hi = C.listedBand(C.encode({ pt(93, 1000, 1000, 1, 0), pt(98, 60000, 64500, 3, 0), pt(99, 61000, 62100, 2, 0) }), 100)
-  eq(lo, 62100, "7 days back ignored"); eq(hi, 64500)
-  lo, hi = C.listedBand(C.encode({ pt(94, 1000, 90000, 1, 0), pt(99, 0, 0, 0, 0) }), 100)
-  eq(lo, 90000, "6 days back counts; a 0 median is no listing"); eq(hi, 90000)
-  eq(C.listedBand("", 100), nil); eq(C.listedBand(nil, 100), nil)
-  eq(C.listedBand(C.encode({ pt(90, 1, 500, 1, 0) }), 100), nil)
+-- Sell focus: which listings are yours and the nearby groups (docs/V2_SELL_FOCUS_SPEC.md 7, 15.2) ----------------
+T("ownLayer with mine: the posts up at the scan leave listed in place of asks; the median skip keeps asks", function()
+  local listed = { 30000, 43000, 52000, 69999, 79999 }
+  local h = C.encode({ pt(100, 30000, 69999, 5, 0), pt(101, 30000, 43000, 5, 0) })
+  eq(C.ownLayer(h, 101, {}, nil, listed).n, 5)
+  eq(C.ownLayer(h, 101, {}, nil, listed, { 69999 }).n, 4, "your expired post's listing at the scan leaves")
+  eq(C.ownLayer(h, 101, { 43000 }, nil, listed, { 69999 }).n, 4, "an open ask made after the scan no longer removes one")
+  eq(C.ownLayer(h, 101, { 43000 }, nil, listed).n, 4, "mine nil: today's removal of asks")
+  eq(C.ownLayer(h, 101, { 43000 }, nil, listed, {}).n, 4, "mine empty: today's removal of asks")
+  eq(C.ownLayer(h, 101, {}, nil, listed, { 69999, 69999 }).n, 4, "each listing removed once")
+  eq(C.ownLayer(h, 101, {}, 30000, listed, { 69999 }).n, 3, "the judged price still leaves")
+  eq(C.ownLayer(h, 101, { 69999 }, nil, listed, { 43000 }).v, 43000, "the ask-median day is still skipped by asks")
+  eq(C.ownLayer(h, 101, {}, nil, listed, { 69999 }).v, C.median({ 69999, 43000 }), "mine does not skip a median day")
+  eq(#listed, 5, "listed unchanged")
 end)
 
-T("sell: sellRuler on Lofty (9.3), the tick dedupe, equal ends and the clamp", function()
-  local L = listings({ { { 62100, 64500, 70000 }, false, true }, { { 18700, 22000, 70000, 70000, 75000, 79000 } },
-    { { 25500, 79900, 79900, 95000 } }, { { 50000 } }, { { 100000 } } })
-  L[15].same = true -- the 100,000 is the same suffix (above the target: no rival): its tick draws gold
-  local r = sell(69900, 26969, L)
-  local R = C.sellRuler(r.price, L, { 62100, 64500 }, 69900, C.sellChoices(r), 400)
-  eq(R.lo, 15000); eq(R.hi, 105000); eq(R.fair, 244); eq(R.price, 288)
-  eq(R.band[1], 209); eq(R.band[2], 220)
-  local xs = {}
-  for i, p in ipairs(R.points) do xs[i] = p.name .. "=" .. p.x end
-  eq(table.concat(xs, " "), "quick=209 fair=244 suggested=288 usual=321")
-  eq(R.X(18700), 16); eq(R.X(100000), 378)
-  eq(#R.ticks, 12, "15 listings, 12 distinct x")
-  local tx = {}
-  for i, t in ipairs(R.ticks) do tx[i] = t.x .. t.kind:sub(1, 1) end
-  eq(table.concat(tx, " "), "16c 31c 47c 156o 209o 220o 244o 267o 284o 288o 356o 378s")
-  eq(R.X(-1e6), 0, "clamped at 0"); eq(R.X(1e9), 400, "clamped at W")
-  -- kinds at one x: same > other > cheap; a cheap listing is cheap whatever its suffix
-  local function kinds(L2, fair)
-    local t = {}
-    for i, k in ipairs(C.sellRuler(10000, L2, nil, fair, {}, 400).ticks) do t[i] = k.x .. k.kind end
-    return table.concat(t, " ")
+T("yoursAt / markYours: item, suffix part and unit price; one post marks one listing", function()
+  local m = C.yoursAt({ { key = "14920:b12753", ask = 69999 }, { key = "14920:b12753", ask = 69999 },
+    { key = "14920:b12759", ask = 79999 }, { key = "777", ask = 500 }, { key = "p:42", ask = 9 } })
+  eq(table.concat(m[14920].prices, ","), "69999,69999,79999"); eq(m[14920].at["b12753:69999"], 2)
+  eq(m[14920].at["b12759:79999"], 1); eq(m[777].at["0:500"], 1, "no suffix: part 0"); eq(m[42], nil, "a pet key has no item")
+  local function L(...)
+    local out = {}
+    for i, e in ipairs({ ... }) do out[i] = { id = e[1], part = e[2], p = e[3] } end
+    return C.markYours(out, C.yoursAt({ { key = "14920:b12753", ask = 69999 } }))
   end
-  eq(kinds({ { p = 4990 }, { p = 5000 } }, 10000), "133other")
-  eq(kinds({ { p = 5000 }, { p = 4990 } }, 10000), "133other")
-  eq(kinds({ { p = 4990 }, { p = 5000, same = true }, { p = 5000 } }, 10000), "133same")
-  eq(kinds({ { p = 4990, same = true } }, 10000), "133cheap")
-  eq(kinds({ { p = 4990 } }, nil), "133other", "no fair value: nothing is cheap")
-  R = C.sellRuler(0, {}, nil, nil, {}, 400)
-  eq(R.lo, 0); eq(R.hi, 5000, "equal ends widened by 5,000"); eq(#R.ticks, 0); eq(R.band, nil); eq(R.fair, nil)
-  R = C.sellRuler(44900, {}, nil, nil, { { "suggested", 44900 }, { "usual", 60000 } }, 400)
-  eq(R.lo, 40000, "no L: the price and points"); eq(R.hi, 65000)
-  R = C.sellRuler(10000, {}, { 10000, 10000 }, nil, {}, 400)
-  eq(R.band[2] - R.band[1], 3, "a one-price band is 3 px wide")
+  local function marks(list)
+    local t = {}
+    for i, e in ipairs(list) do t[i] = e.mine and "Y" or "-" end
+    return table.concat(t)
+  end
+  eq(marks(L({ 14920, "b12753", 69999 })), "Y")
+  eq(marks(L({ 14920, "b12753", 69999 }, { 14920, "b12753", 69999 })), "Y-", "one post marks one listing, the first")
+  eq(marks(L({ 14920, "b12755", 69999 }, { 14920, "0", 69999 })), "--", "same price, other suffix: not yours")
+  eq(marks(L({ 14920, "b12753", 69998 }, { 14921, "b12753", 69999 })), "--", "other price, other item: not yours")
+  eq(marks(C.markYours({ { id = 1, part = "0", p = 5 } }, {})), "-", "no posts up")
+  -- two items with the same suffix part and price, one post of each: both yours (one count per item)
+  local two = { { id = 14920, part = "b12753", p = 69999 }, { id = 14921, part = "b12753", p = 69999 } }
+  C.markYours(two, C.yoursAt({ { key = "14920:b12753", ask = 69999 }, { key = "14921:b12753", ask = 69999 } }))
+  eq(marks(two), "YY", "each item's post marks its own listing")
+end)
+
+-- The real sample as the glue builds it: the snapshot through Core.snapEncode / snapDecode, one entry per listing
+-- { p, n = 1, id, part, sfx, band, lvl = req }, yours marked by the posts up at the scan (Ledger.upAt).
+local LG, NB = ns.Ledger, dofile(root .. "/tests/fixtures/sell_nearby.lua")
+local NB_SFX, NB_SNAP = {}, NB.snap(C)
+for name, part in pairs(NB.SFX) do NB_SFX[part] = name end
+local function nbEntries(id, mine)
+  local out, lvl = {}, C.itemDecode(NB.items[id][2]).req
+  for part, toks in pairs(C.snapDecode(NB_SNAP[tostring(id)])) do
+    for _, tok in ipairs(toks) do
+      out[#out + 1] = { p = math.floor(tok / 4), band = tok % 4, n = 1, id = id, part = part, sfx = NB_SFX[part], lvl = lvl }
+    end
+  end
+  return C.markYours(out, mine)
+end
+-- A bag item: its entries (own, the others of its group within 10 levels), the pricing L (within opt.sim = 3, this
+-- item included, yours left out, same per P3 5.2), the Suggested price and the nearby groups at that price.
+local function nbItem(b, mine)
+  local fx = C.itemDecode(NB.items[b.id][2])
+  local g, part, own, sim, L = C.simGroup(fx.class, fx.sub, fx.inv, fx.q), NB.SFX[b.sfx], nbEntries(b.id, mine), {}, {}
+  for id, it in pairs(NB.items) do
+    local f = C.itemDecode(it[2])
+    if id ~= b.id and C.simGroup(f.class, f.sub, f.inv, f.q) == g and C.near(fx, f, 10) then
+      for _, e in ipairs(nbEntries(id, mine)) do sim[#sim + 1] = e end
+    end
+  end
+  for _, list in ipairs({ own, sim }) do
+    for _, e in ipairs(list) do
+      if not e.mine and math.abs(e.lvl - fx.req) <= 3 then
+        L[#L + 1] = { p = e.p, same = e.part == part or e.sfx == b.sfx, base = e.id == b.id, id = e.id }
+      end
+    end
+  end
+  local flips = LG.replay(LG.sortEvents(NB.log)).flips
+  local key, basis = b.id .. ":" .. part, b.paid + b.dep
+  local r = C.sellPrice({ fair = b.fair.v, L = L, last = C.lastSale(flips, key, NB.now), markup = C.sellMarkup(flips),
+    basis = basis, vendor = fx.vendor, cut = NB.cut, copperOK = true })
+  local nb = C.sellNearby({ id = b.id, part = part, sfx = b.sfx, lvl = fx.req, price = r.price, simX = 3, range = 10,
+    own = own, sim = sim })
+  return r, L, nb, math.floor(r.price * (1 - NB.cut)) - basis, sim
+end
+local NB_MINE = C.yoursAt(LG.upAt(LG.sortEvents(NB.log), NB.scanAt))
+local function lineText(l)
+  if l.kind == "listing" then
+    return l.p .. (l.n > 1 and ("x" .. l.n) or "") .. ":" .. l.band .. (l.mine and " Yours" or "")
+  end
+  return l.text or l.kind
+end
+local function lineTexts(lines)
+  local t = {}
+  for i, l in ipairs(lines) do t[i] = lineText(l) end
+  return table.concat(t, " | ")
+end
+
+-- group 3 as "id dl n lo med" per row and "|" for the divider
+local function g3Text(nb)
+  local t = {}
+  for i, l in ipairs(nb.g3.lines) do
+    t[i] = l.kind == "divider" and "|" or (l.id .. " " .. (l.dl and string.format("%+d", l.dl) or "?") .. " " .. l.n .. " "
+      .. l.lo .. " " .. tostring(l.med))
+  end
+  return table.concat(t, ", ")
+end
+
+T("sellNearby on the real sample: Suggested, L, You make; group 1, your-suffix group 3, the marker and the +-3 divider (15.2)", function()
+  eq(C.sellMarkup(LG.replay(LG.sortEvents(NB.log)).flips), NB.markup, "under 10 sales with a fair value: the default")
+  local want = {
+    { 66700, 41, 26, 69999, nil, nil, 67, 37417, "1 listed · only yours", "no other seller to undercut", true,
+      "Your price · cheapest here | 69999:2 Yours", 5, 9, 4, 3, "5 items · 4 cheaper", 5,
+      "10133 +1 2 69999 69999, 10208 -1 2 69999 69999, |, 9970 -6 3 7275 60606, 14900 -6 1 26199 26199, "
+      .. "14945 -6 1 31999 31999" },
+    { 39900, 42, 28, 60000, 40000, nil, 70, 19312, "4 listed", "cheapest not yours 4g 00s 00c", false,
+      "39899:2 Yours | Your price · 1 cheaper above, yours | 40000x2:1 | 40000:2", 4, 5, 4, 2, "4 items · 4 cheaper", 4,
+      "10386 +2 1 30000 30000, |, 10165 -5 1 32500 32500, 14926 -7 1 44999 44999, 14959 -8 2 30199 30199" },
+    { 63600, 37, 10, 65000, 63700, nil, 47, 24457, "2 listed", "cheapest not yours 4g 57s 99c", false,
+      "45799:2 | Your price · 1 cheaper above | 69999:2 Yours", 5, 5, 3, 2, "5 items · 3 cheaper", 5,
+      "10203 -2 1 63700 63700, |, 10164 +4 1 120000 120000, 10086 -5 1 27599 27599, 14939 -8 1 50000 50000, "
+      .. "9966 -9 1 44399 44399" },
+    { 75799, 39, 55, 80399, 75899, nil, 94, 50103, "1 listed · only yours", "no other seller to undercut", true,
+      "69999:2 Yours | Your price · 1 cheaper above, yours", 6, 9, 1, 3, "6 items · 1 cheaper", 6,
+      "14925 +1 1 75899 75899, 10279 +2 2 90000 93650, |, 14935 +4 1 89999 89999, 10379 +5 3 104499 104499, "
+      .. "10207 -7 1 89900 89900, 14907 -8 1 45995 45995" },
+    { 294600, 22, 47, 174800, nil, nil, 69, 228109, "1 listed · only yours", "no other seller to undercut", true,
+      "259999:2 Yours | Your price · 1 cheaper above, yours", 1, 1, 1, 2, "1 item · 1 cheaper", 1,
+      "10280 -3 1 139999 139999, |" },
+    { 99899, 23, 0, nil, nil, 1, 23, 32069, "none listed", "", true,
+      'None listed with "of the Knight": yours would be the only one.', 4, 7, 4, 2, "4 items · 4 cheaper", 4,
+      "10383 -2 3 99999 99999, |, 14971 -6 2 83499 87999, 14963 -10 1 42500 42500, 10245 -10 1 47199 47199" },
+  }
+  for i, b in ipairs(NB.bag) do
+    local w, name = want[i], NB.items[b.id][1]
+    local r, L, nb, make, sim = nbItem(b, NB_MINE)
+    eq(r.price, w[1], name .. " Suggested"); eq(r.counted, w[2], name .. " counted"); eq(r.cheap, w[3], name .. " cheap")
+    eq(r.cap, w[4], name .. " cap"); eq(r.rival, w[5], name .. " rival"); eq(r.step, w[6], name .. " step")
+    eq(#L, w[7], name .. " L"); eq(make, w[8], name .. " You make")
+    eq(nb.g1.count, w[9], name .. " g1 count"); eq(nb.g1.summary, w[10], name .. " g1 summary")
+    eq(nb.g1.gold, w[11], name .. " g1 gold"); eq(lineTexts(nb.g1.lines), w[12], name .. " g1 lines")
+    eq(nb.g2, nil, name .. ": no other-suffix group (ledger 207)")
+    eq(nb.g3.items, w[13], name .. " items"); eq(nb.g3.listings, w[14], name .. " listings")
+    eq(nb.g3.cheaper, w[15], name .. " cheaper"); eq(nb.g3.div, w[16], name .. " divider after the +-3 items")
+    eq(nb.g3.title, w[17], name .. " g3 title"); eq(nb.total, nb.g1.n + nb.g3.listings, name .. " total: your suffix only")
+    eq(g3Text(nb), w[19], name .. " group 3 rows")
+    -- every row is an item with your suffix, over those listings only; every such item has its row
+    local want3, part = {}, NB.SFX[b.sfx]
+    for _, e in ipairs(sim) do
+      if e.part == part then
+        local t = want3[e.id] or { n = 0, cheaper = 0 }
+        want3[e.id] = t
+        t.n, t.lo = t.n + 1, math.min(t.lo or e.p, e.p)
+        if not e.mine and e.p < r.price then t.cheaper = t.cheaper + 1 end
+      end
+    end
+    local seen = 0
+    for _, l in ipairs(nb.g3.lines) do
+      if l.kind == "similar" then
+        local t = want3[l.id]
+        seen = seen + 1
+        eq(t ~= nil, true, name .. ": " .. l.id .. " has a listing with your suffix")
+        if t then
+          eq(l.n, t.n, name .. " " .. l.id .. " n"); eq(l.lo, t.lo, name .. " " .. l.id .. " lo")
+          eq(l.cheaper, t.cheaper, name .. " " .. l.id .. " cheaper")
+          eq(#l.ps, t.n, name .. " " .. l.id .. " prices")
+        end
+      end
+    end
+    local items = 0
+    for _ in pairs(want3) do items = items + 1 end
+    eq(seen, items, name .. ": every item with your suffix has its row")
+    for k = 1, nb.g3.div - 1 do eq(nb.g3.lines[k].counted, true, name .. " above the line") end
+    for k = nb.g3.div + 1, #nb.g3.lines do eq(nb.g3.lines[k].counted, false, name .. " below the line") end
+    eq(nb.g3.lines[nb.g3.div].text, "Above the line: req. " .. (C.itemDecode(NB.items[b.id][2]).req - 3) .. "-"
+      .. (C.itemDecode(NB.items[b.id][2]).req + 3) .. ", counted in fair value and the suggestion (every suffix). Below: shown only.")
+    eq(nb.g3.none, nil)
+    -- the first view (284 px): g1 header and lines, the g3 header, then similar rows (7.5)
+    local y, rows = 26 * (2 + #nb.g1.lines), 0
+    for _, l in ipairs(nb.g3.lines) do
+      local hh = l.kind == "divider" and 24 or 26
+      if y + hh > 284 then break end
+      y = y + hh
+      if l.kind == "similar" then rows = rows + 1 end
+    end
+    eq(rows, w[18], name .. " similar rows in the first view")
+  end
+  local _, _, jade = nbItem(NB.bag[1], NB_MINE)
+  eq(jade.total, 10, "Nearby listings 10: 1 + 9 with your suffix")
+  local first = jade.g3.lines[1]
+  eq(first.id, 10133); eq(first.lvl, 47); eq(first.dl, 1); eq(first.n, 2); eq(first.lo, 69999); eq(first.med, 69999)
+  eq(table.concat(first.ps, ","), "69999,69999"); eq(first.counted, true); eq(first.mine, nil)
+  local function nm(k) local l = jade.g3.lines[k]; return NB.items[l.id][1] .. " " .. l.dl .. " " .. l.lo end
+  eq(nm(1) .. ", " .. nm(2), "Revenant Leggings 1 69999, Overlord's Legplates -1 69999", "distance 1 either side, then by id")
+  eq(table.concat(jade.g3.lines[4].ps, ","), "7275,60606,68760", "Embossed Plate Leggings: its three prices")
+  -- Commander's Leggings two levels either side: other suffixes are listed, nothing with yours
+  local b5 = NB.bag[5]
+  local fx = C.itemDecode(NB.items[b5.id][2])
+  local r5, _, _, _, sim5 = nbItem(b5, NB_MINE)
+  local near2 = {}
+  for _, e in ipairs(sim5) do if math.abs(e.lvl - fx.req) <= 2 then near2[#near2 + 1] = e end end
+  eq(#near2 > 0, true, "other suffixes within 2")
+  local nb = C.sellNearby({ id = b5.id, part = NB.SFX[b5.sfx], sfx = b5.sfx, lvl = fx.req, price = r5.price, simX = 3,
+    range = 2, own = {}, sim = near2 })
+  eq(nb.g3.items, 0); eq(nb.g3.title, "none listed"); eq(#nb.g3.lines, 0)
+  eq(nb.g3.none, 'Nothing with "of Holy Wrath" is listed within +-2 levels.')
+end)
+
+T("sellNearby on the real sample: what the Yours-at-scan-time rule changes", function()
+  -- without the rule (nothing yours) Jade's own expired post's listing counts: L 68, counted 42, a rival-free group 1
+  local r, L, nb = nbItem(NB.bag[1], {})
+  eq(#L, 68); eq(r.counted, 42); eq(r.price, 66700, "its price is unchanged")
+  eq(nb.g1.count, "1 listed"); eq(nb.g1.summary, "cheapest 6g 99s 99c")
+  -- Commander's Gauntlets: its own 39899 would be the rival (39799) if it were not yours
+  r = nbItem(NB.bag[2], {})
+  eq(r.rival, 39899); eq(r.price, 39799)
+  -- the other posts of yours with your suffix mark one listing each in the similar rows (Templar's group has three
+  -- such posts; the "of Holy Wrath" one is another suffix, so not shown)
+  local _, _, t = nbItem(NB.bag[4], NB_MINE)
+  local ids = {}
+  for _, l in ipairs(t.g3.lines) do if l.mine then ids[#ids + 1] = l.id end end
+  table.sort(ids)
+  eq(table.concat(ids, ","), "10379,14935")
+  -- a scan a day later, every post closed or run out: nothing is yours
+  eq(next(C.yoursAt(LG.upAt(LG.sortEvents(NB.log), NB.now + 86400))), nil)
+end)
+
+-- A synthetic group: own / sim entries from compact specs
+local function E(p, part, band, mine, id, lvl, n)
+  return { p = p, part = part, band = band, mine = mine, id = id or 1, lvl = lvl, n = n or 1 }
+end
+local function nearby(o)
+  local base = { id = 1, part = "b1", sfx = "of X", lvl = 50, price = 50000, simX = 3, range = 10, own = {}, sim = {} }
+  for k, v in pairs(o) do base[k] = v end
+  if o.part == "0" then base.sfx = nil end -- no suffix, no suffix name (as the glue passes it)
+  return C.sellNearby(base)
+end
+
+T("sellNearby: group 1 merges equal neighbours only, caps at 2 + marker + more, marker at or above the price; no other suffix", function()
+  local nb = nearby({ own = { E(40000, "b1", 1), E(40000, "b1", 1), E(40000, "b1", 2), E(40000, "b2", 1),
+    E(40000, "b1", 1, true), E(50000, "b1", 2) }, showAll = true })
+  eq(lineTexts(nb.g1.lines), "40000x2:1 | 40000:1 Yours | 40000:2 | Your price · 4 cheaper above, 1 of them yours | 50000:2",
+    "bands and owners kept apart; the other suffix left out; marker before the equal price")
+  eq(nb.g1.n, 5); eq(nb.g1.others, 4); eq(nb.g1.cheapest, 40000)
+  eq(nb.g2, nil, "no other-suffix group"); eq(nb.total, 5, "the other suffix is not counted")
+  nb = nearby({ own = { E(30000, "b2", 2), E(40000, "b3", 2) } })
+  eq(nb.g1.count, "none listed"); eq(nb.total, 0, "other suffixes only: nothing")
+  eq(lineTexts(nb.g1.lines), 'None listed with "of X": yours would be the only one.')
+  local six = { E(30000, "b1", 2), E(35000, "b1", 2), E(40000, "b1", 2), E(50000, "b1", 2), E(60000, "b1", 2), E(79999, "b1", 2) }
+  nb = nearby({ own = six, price = 38000 })
+  eq(lineTexts(nb.g1.lines), "30000:2 | 35000:2 | Your price · 2 cheaper above | +4 more, 4g 00s to 7g 99s · show all")
+  eq(nb.g1.lines[4].m, 4); eq(nb.g1.lines[4].lo, 40000); eq(nb.g1.lines[4].hi, 79999); eq(nb.g1.n, 6)
+  nb = nearby({ own = six, price = 31000 })
+  eq(lineTexts(nb.g1.lines), "30000:2 | Your price · 1 cheaper above | 35000:2 | +4 more, 4g 00s to 7g 99s · show all")
+  nb = nearby({ own = six, price = 99999 })
+  eq(nb.g1.lines[3].text, "Your price · 6 cheaper above", "k counts the hidden lines too")
+  nb = nearby({ own = six, price = 38000, showAll = true })
+  eq(#nb.g1.lines, 7, "show all: every line and the marker")
+  nb = nearby({ own = { E(30000, "b1", 2), E(35000, "b1", 2), E(40000, "b1", 2), E(40000, "b1", 2), E(50000, "b1", 2), E(60000, "b1", 2) },
+    price = 38000 })
+  eq(nb.g1.lines[4].text, "+4 more, 4g 00s to 6g 00s · show all", "more counts listings, not lines (40000 x2 is one line)")
+  nb = nearby({ own = { E(30000, "b1", 2), E(35000, "b1", 2), E(40000, "b1", 2) }, price = 99999 })
+  eq(lineTexts(nb.g1.lines), "30000:2 | 35000:2 | 40000:2 | Your price · 3 cheaper above", "3 lines: no cap; marker last")
+  nb = nearby({ own = { E(40000, "b1", 2), E(40000, "b1", 3), E(40000, "b1", 2), E(40000, "b1", 3), E(45000, "b1", 1) } })
+  eq(lineTexts(nb.g1.lines), "40000x2:2 | 40000x2:3 | 45000:1 | Your price · 5 cheaper above", "merged to 3: no cap")
+  nb = nearby({ own = { E(30000, "b1", 2, true), E(31000, "b1", 2, true), E(32000, "b1", 2), E(60000, "b1", 2) } })
+  eq(nb.g1.lines[3].text, "Your price · 3 cheaper above, 2 of them yours"); eq(nb.g1.summary, "cheapest not yours 3g 20s 00c")
+  nb = nearby({ own = { E(40000, "b1", 2) }, posted = true })
+  eq(nb.g1.lines[2].text, "Posted at · 1 cheaper above"); eq(nb.g1.lines[2].p, 50000)
+  nb = nearby({ own = { E(40000, "0", 2) }, part = "0" })
+  eq(nb.g1.count, "1 listed")
+  nb = nearby({ own = { E(40000, "b2", 2) }, part = "0" })
+  eq(lineTexts(nb.g1.lines), "None of this item is listed: yours would be the only one."); eq(nb.g1.gold, true)
+  eq(nb.g1.count, "none listed"); eq(nb.g1.summary, ""); eq(nb.g1.onlyYours, false)
+  -- live rows (a browse: n is its count, band words): n summed, the marker counts each row once
+  nb = nearby({ own = { E(40000, "b1", "live", false, 1, nil, 3), E(60000, "b1", "live", false, 1, nil, 2) } })
+  eq(nb.g1.n, 5); eq(lineTexts(nb.g1.lines), "40000x3:live | Your price · 1 cheaper above | 60000x2:live")
+  eq(nb.total, 5)
+end)
+
+T("sellNearby: group 3 only items with your suffix, over those listings; by level distance then cheapest; the divider; live rows", function()
+  local sim = {
+    E(30000, "b9", 2, false, 20, 53), E(90000, "b1", 2, false, 20, 53), -- d 3: counted, the +-3 edge; only b1 counts
+    E(20000, "b1", 2, false, 21, 54), -- d 4: below the line
+    E(45000, "b1", 2, false, 22, 49), E(46000, "b1", 2, true, 22, 49), E(1000, "b9", 2, false, 22, 49), -- dl -1, one yours
+    E(44000, "b1", 2, false, 23, 51), -- dl +1: a tie at 1, cheaper first
+    E(44000, "b1", 2, false, 24, 49), -- the same distance and price: by id
+    E(10000, "b1", 2, false, 25, nil), -- unknown level: last
+    E(99000, "b1", 2, false, 1, 50), -- the item itself is never similar
+    E(70000, "b8", 2, false, 26, 60, 1), -- your suffix by name on another part (P3 5.2)
+    E(5000, "b9", 2, false, 28, 50), E(6000, "b7", 1, true, 28, 50), -- other suffixes only: no row
+  }
+  sim[11].sfx = "of X"
+  local nb = nearby({ sim = sim })
+  local t = {}
+  for i, l in ipairs(nb.g3.lines) do t[i] = l.kind == "divider" and "|" or (l.id .. (l.dl and ("(" .. l.dl .. ")") or "(?)")) end
+  eq(table.concat(t, " "), "23(1) 24(-1) 22(-1) 20(3) | 21(4) 26(10) 25(?)", "28 has no listing with your suffix")
+  eq(nb.g3.div, 5); eq(nb.g3.items, 7); eq(nb.g3.listings, 8, "your suffix only"); eq(nb.total, 8)
+  local r = nb.g3.lines[3]
+  eq(r.n, 2); eq(r.lo, 45000); eq(r.med, 45500, "the median of your suffix's"); eq(r.mine, true); eq(r.cheaper, 1, "yours not cheaper")
+  eq(r.nm, 1, "how many of them are yours")
+  local two = nearby({ sim = { E(40000, "b1", 2, true, 30, 52), E(41000, "b1", 2, true, 30, 52), E(42000, "b1", 2, false, 30, 52) } })
+  eq(two.g3.lines[1].nm, 2, "two of yours on one row"); eq(two.g3.lines[1].n, 3)
+  eq(table.concat(r.ps, ","), "45000,46000")
+  r = nb.g3.lines[4]
+  eq(r.counted, true, "d = simX is counted"); eq(r.n, 1); eq(r.lo, 90000); eq(r.med, 90000); eq(r.cheaper, 0, "its 30000 is another suffix")
+  eq(nb.g3.lines[6].counted, false); eq(nb.g3.lines[7].n, 1, "your suffix by name"); eq(nb.g3.lines[8].d, math.huge)
+  eq(nb.g3.cheaper, 1 + 1 + 1 + 0 + 1 + 0 + 1, "every not-yours listing with your suffix under 50000"); eq(nb.g3.title, "7 items · 5 cheaper")
+  eq(nearby({ sim = sim, range = 3 }).g3.div, nil, "no divider when range <= simX")
+  eq(nearby({ sim = sim, range = 2 }).g3.div, nil)
+  local within = nearby({ sim = { E(1000, "b1", 2, false, 30, 52), E(2000, "b1", 2, false, 31, 47) } })
+  eq(within.g3.div, 3, "every item within 3: the divider at the end"); eq(within.g3.lines[3].kind, "divider")
+  eq(within.g3.lines[3].text, "Above the line: req. 47-53, counted in fair value and the suggestion (every suffix). Below: shown only.")
+  local il = nearby({ sim = { E(1000, "b1", 2, false, 30, 52) }, ilvl = true })
+  eq(il.g3.lines[2].text:sub(1, 27), "Above the line: ilvl 47-53,")
+  -- nothing with your suffix nearby: no rows, no divider, a plain note
+  local none = nearby({})
+  eq(none.g3.items, 0); eq(none.g3.div, nil); eq(#none.g3.lines, 0); eq(none.g3.title, "none listed")
+  eq(none.g3.none, 'Nothing with "of X" is listed within +-10 levels.')
+  local others = nearby({ sim = { E(1000, "b9", 2, false, 30, 52), E(2000, "b7", 2, false, 31, 50) } })
+  eq(others.g3.items, 0, "other suffixes only: none"); eq(others.total, 0); eq(others.g3.none, none.g3.none)
+  eq(nearby({ ilvl = true, range = 4 }).g3.none, 'Nothing with "of X" is listed within +-4 levels.')
+  eq(nearby({ sfx = false }).g3.none, "Nothing with your suffix is listed within +-10 levels.")
+  eq(nearby({ sim = { E(1000, "b1", 2, false, 30, 52) } }).g3.title, "1 item · 1 cheaper")
+  -- no suffix: the similar items' listings without one
+  local plain = nearby({ sim = { E(1000, "b1", 2, false, 30, 52), E(2000, "0", 2, false, 31, 52) }, part = "0" })
+  eq(plain.g3.items, 1); eq(plain.g3.lines[1].id, 31)
+  eq(nearby({ sim = { E(1000, "b77", 2, false, 30, 52) }, part = "0" }).g3.items, 0,
+    "a listing whose suffix name is unknown is not one without a suffix")
+  eq(nearby({ part = "0" }).g3.none, "No similar item without a suffix is listed within +-10 levels.")
+  -- live: an item the browse returned is the browse's (n, lo, mine), med from the scan; a live-only item added;
+  -- an item the browse returned without your suffix has no row
+  local live = { E(25000, "b1", "live", true, 20, 53, 4), E(40000, "b9", "live", false, 20, 53, 3),
+    E(15000, "b1", "live", false, 27, 47, 2), E(8000, "b9", "live", false, 22, 49, 5), E(9000, "b9", "live", false, 29, 50, 1) }
+  local lv = nearby({ sim = sim, live = live })
+  local by = {}
+  for _, l in ipairs(lv.g3.lines) do if l.id then by[l.id] = l end end
+  r = by[20]
+  eq(r.n, 4); eq(r.lo, 25000); eq(r.mine, true); eq(r.med, 90000, "median from the scan, your suffix"); eq(r.live, true)
+  eq(r.cheaper, 0, "the live rows: only yours under the price")
+  eq(by[27].med, nil); eq(by[27].live, true); eq(by[27].n, 2); eq(by[21].live, nil, "no browse row: the scan's")
+  eq(by[22], nil, "the browse has it, not with your suffix"); eq(by[29], nil, "live-only, another suffix")
+  eq(lv.g3.items, 7)
 end)

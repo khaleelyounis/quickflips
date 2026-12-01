@@ -1,8 +1,8 @@
 -- Mail, toast, deposit and name glue tests (Lua 5.1): lua5.1 tests/glue_mail_test.lua
--- Loads Core, Ledger, Ideas, Data and Mail in TOC order into a strict mock WoW with an inbox. Exit code 1 on any failure.
+-- Loads Core, Ledger, Data and Mail in TOC order into a strict mock WoW with an inbox. Exit code 1 on any failure.
 local root = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\][^/\\]+%.lua$") or "."
 local ADDON = root .. "/QuickFlips/"
-local MINE = { ["Core.lua"] = true, ["Ledger.lua"] = true, ["Ideas.lua"] = true, ["Data.lua"] = true, ["Mail.lua"] = true }
+local MINE = { ["Core.lua"] = true, ["Ledger.lua"] = true, ["Data.lua"] = true, ["Mail.lua"] = true }
 local ALLOWED = { QuickFlipsDB = true, SLASH_QUICKFLIPS1 = true }
 local MAYBE_NIL = { QuickFlipsDB = true }
 local FORBIDDEN = { "TakeInboxMoney", "TakeInboxItem", "AutoLootMailItem", "DeleteInboxItem", "ReturnInboxItem",
@@ -184,8 +184,8 @@ end
 -- Loading ------------------------------------------------------------------------------------------
 local A = newWorld(nil)
 
-T("loads Core, Ledger, Ideas, Data, Mail in TOC order; events before ADDON_LOADED do nothing", function()
-  eq(A.files, "Core.lua,Ledger.lua,Ideas.lua,Data.lua,Mail.lua", "files")
+T("loads Core, Ledger, Data, Mail in TOC order; events before ADDON_LOADED do nothing", function()
+  eq(A.files, "Core.lua,Ledger.lua,Data.lua,Mail.lua", "files")
   A.inbox = { mail("Auction expired: Ore", 0, START + 86400) }
   A.fire("MAIL_INBOX_UPDATE")
   A.fire("CHAT_MSG_SYSTEM", "A buyer has been found for your auction of Ore.")
@@ -622,7 +622,7 @@ T("inbox pass: db.mailMoney is the auction money not taken yet", function()
   eq(M.QF.db.mailMoney, 0, "taken: none left")
 end)
 
-T("login summary: the first PLAYER_ENTERING_WORLD only; 24 h profit, sold, expired, mailbox money, Ideas count", function()
+T("login summary: the first PLAYER_ENTERING_WORLD only; 24 h profit, sold, expired, mailbox money, stale lots (login_summary_stale)", function()
   local Q = newWorld(nil)
   Q.fire("ADDON_LOADED", "QuickFlips")
   local QF, D = Q.QF, 86400
@@ -662,19 +662,28 @@ T("login summary: the first PLAYER_ENTERING_WORLD only; 24 h profit, sold, expir
   eq(#Q.printed, p + 2, "two lines at login")
   eq(Q.printed[p + 1], "|cffffd100QuickFlips|r Since yesterday: |cff1eff00+2000c|r profit, 2 sold, 1 expired. "
     .. "4000c waiting in your mailbox (at your last visit).")
-  eq(Q.printed[p + 2], "|cffffd100QuickFlips|r 2 suggestions in Ideas, including 1 stale lot.", "a stale lot and a trap")
+  eq(Q.printed[p + 2], "|cffffd100QuickFlips|r 1 stale lot in Ledger > Unsold: held over a week or posted 3 times.", "one stale lot")
   QF.db.opt.loginSummary = 0
   Q.fire("PLAYER_ENTERING_WORLD", true, false)
   eq(#Q.printed, p + 2, "loginSummary 0: nothing")
   QF.db.opt.loginSummary, QF.db.mailMoney = 1, 0
-  QF.db.dismissed["TRAP:Loser"] = QF.today() .. "|Avoid Loser"
+  at(Q, START - 8 * D, { e = "buy", name = "Aged", amt = 100 }) -- held over a week: a second stale lot
+  Q.time = START
   Q.fire("PLAYER_ENTERING_WORLD", true, false)
-  eq(Q.printed[p + 4], "|cffffd100QuickFlips|r 1 suggestion in Ideas, including 1 stale lot.", "the trap dismissed")
-  QF.db.dismissed["STALE LOT:Staler"] = QF.today() .. "|Staler: posted 3 times"
-  Q.fire("PLAYER_ENTERING_WORLD", true, false)
-  eq(#Q.printed, p + 5, "no suggestions: one line")
-  eq(Q.printed[p + 5], "|cffffd100QuickFlips|r Since yesterday: |cff1eff00+2000c|r profit, 2 sold, 1 expired.", "no mailbox money")
+  eq(#Q.printed, p + 4, "two lines")
+  eq(Q.printed[p + 3], "|cffffd100QuickFlips|r Since yesterday: |cff1eff00+2000c|r profit, 2 sold, 1 expired.", "no mailbox money")
+  eq(Q.printed[p + 4], "|cffffd100QuickFlips|r 2 stale lots in Ledger > Unsold: held over a week or posted 3 times.", "plural")
+  for _, s in ipairs(Q.printed) do ok(not s:find("Ideas") and not s:find("suggestion"), "no Ideas line: " .. s) end
   for _, c in ipairs(Q.calls) do ok(not c.name:find("^C_AuctionHouse%.Send"), "sent " .. c.name) end
+  -- no stale lot: no line
+  local R = newWorld(nil)
+  R.fire("ADDON_LOADED", "QuickFlips")
+  R.time = START
+  at(R, START - 2 * H, { e = "buy", name = "Fresh", amt = 100 })
+  local q = #R.printed
+  R.fire("PLAYER_ENTERING_WORLD", true, false)
+  eq(#R.printed, q + 1, "the Since yesterday line only")
+  ok(R.printed[q + 1]:find("Since yesterday", 1, true), "Since yesterday")
 end)
 
 T("spentToday: today's buys (server day) only", function()

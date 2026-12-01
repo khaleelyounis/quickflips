@@ -34,7 +34,7 @@ local BANDS = { ["Very low"] = { "76eecb", C.ink, "down" }, Low = { "43c09f", C.
   High = { "a14400", C.white, "up" }, ["Very high"] = { "6f0e0f", C.white, "up", "b4473f" } }
 local BADGES = { new = { "2a2200", "6b5600", "ffd100" }, uncollected = { "1e1030", "5a3a80", "d9a8ff" },
   risky = { "2a0806", "7a2018", "ff8a7a" }, vendor = { "0f2207", "2d5a1a", "8fe36f" }, stale = { "2a1a00", "6b4a00", "ffb84a" },
-  crowd = { "2a1a00", "6b4a00", "ffb84a" },
+  crowd = { "2a1a00", "6b4a00", "ffb84a" }, notin = { "10202a", "2a5470", "8fd0ff" },
   yours = { "1e1b18", "4d4842", "e6e0d6" } }
 -- Glyphs WoW's fonts can't draw, as verified art (4.3). The sort arrow's two states are Blizzard's own tex coords;
 -- if the art points the other way in game, swap these two (open check 11).
@@ -718,7 +718,8 @@ local CLASSNAME = { [Enum.ItemClass.Weapon] = "weapons", [Enum.ItemClass.Recipe]
 local FAV, FAV_OFF = "auctionhouse-icon-favorite", "auctionhouse-icon-favorite-off"
 local STATUS = { closed = "Open the Auction House", busy = "Busy: press again", none = "No saved searches yet",
   opening = "Checking...", target = "Ready to buy", nolisting = "Sold out: someone bought it",
-  gone = "Sold out: next one isn't a deal", replaced = "Replaced by another search" } -- each fits the 248 px line
+  gone = "Sold out: next one isn't a deal", replaced = "Replaced by another search",
+  othersfx = "Only other suffixes listed now" } -- each fits the 248 px line
 local EVN = { Thin = 1, Some = 2, Solid = 3 }
 -- the detail strip's "4 similar plate legs": a noun per InventoryType
 local NOUNS = { [1] = "helms", [2] = "necks", [3] = "shoulders", [16] = "cloaks", [5] = "chests", [20] = "chests", [9] = "bracers",
@@ -737,7 +738,7 @@ local function pct(x) return math.floor(x * 100 + 0.5) .. "%" end
 local function inList(s) for _, x in ipairs(QF.db.searches) do if x == s then return true end end end
 
 -- The search the chips mark, Edit opens and the summary describes: the current one, else the one last chosen
--- (saved, or from Ideas), else the one the next press runs.
+-- (saved, or a temporary one), else the one the next press runs.
 local function shownSearch()
   local st = QF.snipe
   if st.current and inList(st.current) then return st.current end
@@ -1206,6 +1207,12 @@ end
 local function stateNote()
   local st = QF.snipe
   local s, n = st.current, st.n
+  local d = st.opened -- an idea from Explore's Snipe it, until Snipe sends a search of its own (9.4)
+  if d and d.from == "explore" and (st.sentAt or 0) < d.at then
+    return "From Explore: " .. d.name .. ", " .. m(d.row.min, "price") .. " at your last scan. Its item search checks the live "
+      .. "price: Buy is ready only for a listing " .. (d.onlySfx == "0" and "without a suffix" or d.onlySfx) .. " at a deal price.",
+      false, { explore = true }
+  end
   if not s then
     local first = QF.rotating()[1] -- what the press runs
     if not first then
@@ -1263,7 +1270,7 @@ local function stateNote()
   return t, true, { thin = thin ~= nil }
 end
 
-local CARD_ORDER = { "load", "left", "edit", "scan", "thin" } -- left to right
+local CARD_ORDER = { "load", "left", "edit", "scan", "thin", "explore" } -- left to right
 -- The card under the table header: its text, the amber bar, its buttons at the right; returns its height (nil: none).
 local function fillCard()
   local t, bar, on = stateNote()
@@ -1272,7 +1279,7 @@ local function fillCard()
   on = on or {}
   card.bar:SetShown(bar == true)
   local link = card.buttons.thin
-  local stack = on.thin and not (on.load or on.left or on.edit or on.scan) -- a lone link sits under the text (state D)
+  local stack = on.thin and not (on.load or on.left or on.edit or on.scan or on.explore) -- a lone link sits under the text (state D)
   local x, h = -8, 0
   for i = #CARD_ORDER, 1, -1 do
     local b = card.buttons[CARD_ORDER[i]]
@@ -1464,7 +1471,7 @@ local function header()
 end
 
 -- Tab bar (6.6): the design's order; a tab keeps the name of what it shows until its own phase rebuilds it.
-local TABS = { { "snipe", "Snipe" }, { "ideas", "Ideas" }, { "price", "Price check" }, { "sell", "Sell" }, { "ledger", "Ledger" } }
+local TABS = { { "snipe", "Snipe" }, { "explore", "Explore" }, { "price", "Price check" }, { "sell", "Sell" }, { "ledger", "Ledger" } }
 local function paintTabs()
   local st = QF.snipe
   local deals = st and st.current and st.page > 0 and st.n.deals or 0
@@ -1487,6 +1494,12 @@ end
 
 -- Header, status, Next and Buy; runs every second while the panel is shown.
 local function tick()
+  local function statusWhy() -- an Explore idea's item search that held only other suffixes (9.3)
+    local st, o = QF.snipe, QF.snipe.opened
+    if st.status ~= "othersfx" or not (o and o.seen) then return nil end
+    return "Its item search came back with " .. plural(o.seen.other or 0, "listing") .. ", none of them "
+      .. (o.onlySfx == "0" and "without a suffix" or o.onlySfx) .. ": it sold, or the Auction House answered for other suffixes only. Sends nothing."
+  end
   header()
   layoutNext()
   local cap = QF.db.opt.tiedCap
@@ -1494,7 +1507,7 @@ local function tick()
   local over = cap > 0 and tied > math.floor(cap * 10000 + 0.5)
   statusText:SetText(over and ("|cff" .. C.warn .. "Unsold stock over your cap|r") or statusLine())
   statusTip.tipText = over and ("Your unsold stock is " .. m(tied) .. ", over your " .. m(math.floor(cap * 10000 + 0.5))
-    .. " cap (Options). A warning only: Buy still works.") or nil
+    .. " cap (Options). A warning only: Buy still works.") or statusWhy()
   local st = QF.snipe
   local t = st.target
   local fresh = t and GetTime() - t.t <= 120
@@ -1715,12 +1728,14 @@ local function createSnipe(p)
     thin = btn(card, "link", nil, 16, "Give thin deals a full " .. STAR .. " in this search >", function()
       openEditor(QF.snipe.current, { minEv = "Thin" })
     end),
+    explore = btn(card, "quiet", 110, 28, "< Explore", function() QF.ui.showTab("explore") end),
   }
   tip(card.buttons.load, function() return "Gets the next page of this search, the same as " .. keyName() .. ". Sends 1 search." end)
   tip(card.buttons.left, function() return "Lists the rows your filters left out, with the reason. Sends nothing." end)
   tip(card.buttons.edit, function() return "Opens the editor for this search. Sends nothing." end)
   tip(card.buttons.scan, function() return "Full scan of the Auction House. Sends 1 scan (once every 15 min)." end)
   tip(card.buttons.thin, function() return "Opens the editor with Evidence at least set to Thin; nothing changes until you Save. Sends nothing." end)
+  tip(card.buttons.explore, function() return "Back to Explore. Sends nothing." end)
   card:Hide()
 
   -- detail strip (y 449-546)
@@ -2041,10 +2056,12 @@ local function closeEditor()
   refresh()
 end
 
--- Opens the editor on search s (nil: a new one); with = fields to start from (the thin link's minEv), unsaved.
-function openEditor(s, with)
+-- Opens the editor on search s (nil: a new one); with = fields to start from, unsaved: the thin link's minEv on s, or
+-- for a new search every field of with over blank() (Explore's Save as search); note: the status line's words.
+function openEditor(s, with, note)
   E.s = s
   local x = s or blank()
+  if not s and with then for k, v in pairs(with) do x[k] = v end end
   E.types, E.cls, E.q, E.inv, E.all, E.removed, E.armed, E.picker = {}, {}, {}, {}, false, nil, false, false
   E.minEv, E.sound, E.rotate = (with and with.minEv) or x.minEv or "Some", x.sound ~= false, x.rotate ~= false
   local p = Core.searchParts(x)
@@ -2083,7 +2100,7 @@ function openEditor(s, with)
   editor.title:SetText(s and "Edit search" or "New search")
   editor.del:SetShown(s ~= nil)
   relabel(editor.del, "Delete")
-  setStatus(with and with.minEv and "Evidence at least is Thin now: Save to keep it." or nil)
+  setStatus(note or (s and with and with.minEv and "Evidence at least is Thin now: Save to keep it.") or nil)
   editor.pop:Hide()
   morePop:Hide()
   body:Hide()
@@ -2733,16 +2750,11 @@ function refreshOptions()
   end
 end
 
--- An Ideas card's "Create saved search": the defaults plus t, added last and opened in the editor on the Snipe
--- tab, so the user checks it before keeping it. It sends nothing.
-local function addSearch(t)
-  local s, list = blank(), QF.db.searches
-  for k, v in pairs(t) do s[k] = v end
-  list[#list + 1] = s
-  selected = s
+-- Explore's Save as search: the editor on the Snipe tab with the defaults plus t, saved only by its Save. Sends nothing.
+local function newSearch(t, note)
   showTab("snipe")
   refresh()
-  openEditor(s)
+  openEditor(nil, t, note)
 end
 
 local function create()
@@ -2809,12 +2821,10 @@ local function create()
   scanBtn:SetPoint("RIGHT")
   tip(scanBtn, function() return QF.ahOpen and "Full scan of the Auction House. Sends 1 scan (once every 15 min)." or AH_ONLY end)
 
-  -- pages: content runs y 68-610; the re-hosted ones keep their phase 2a layout 16 px lower (11.1); Sell is v2 (phase 3)
-  local REHOSTED = { ideas = true }
+  -- pages: content runs y 68-610; every page is v2 (Sell since phase 3, Explore and Price check since 0.3.0)
   for _, t in ipairs(TABS) do
     local pg = CreateFrame("Frame", nil, panel)
-    pg:SetPoint("TOPLEFT", 0, REHOSTED[t[1]] and -16 or 0)
-    pg:SetPoint("BOTTOMRIGHT")
+    pg:SetAllPoints()
     pages[t[1]] = pg
   end
   local sb = CreateFrame("Frame", nil, pages.snipe) -- the Snipe content; the editor opens in its place
@@ -2825,7 +2835,7 @@ local function create()
   if QF.ui.buildLedger then QF.ui.buildLedger(pages.ledger) end -- LedgerUI.lua
   if QF.ui.buildPrice then QF.ui.buildPrice(pages.price) end -- PriceUI.lua
   if QF.ui.buildSell then QF.ui.buildSell(pages.sell) end -- SellUI.lua
-  if QF.ui.buildIdeas then QF.ui.buildIdeas(pages.ideas) end -- IdeasUI.lua
+  if QF.ui.buildExplore then QF.ui.buildExplore(pages.explore) end -- ExploreUI.lua
   createOptions()
 
   -- tab bar (6.6): our own buttons under the bottom edge (no PanelTemplates, nothing on AuctionHouseFrame)
@@ -2928,7 +2938,7 @@ QF.onAH(function(open)
   end
 end)
 
--- shared with LedgerUI.lua, PriceUI.lua, SellUI.lua and IdeasUI.lua, which fill the other tabs; onTick: run each
+-- shared with LedgerUI.lua, PriceUI.lua, SellUI.lua and ExploreUI.lua, which fill the other tabs; onTick: run each
 -- second while shown. money / exact / signed: QF.money's table, exact and signed text (signed coloured).
 QF.ui = { label = label, line = line, button = button, pick = pick, inset = inset, setItem = setItem, showTab = showTab, pages = pages,
   makeTable = makeTable, MONEY = MONEY, GREY = GREY, RED = RED, onTick = {}, plural = plural, AH_ONLY = AH_ONLY,
@@ -2939,4 +2949,4 @@ QF.ui = { label = label, line = line, button = button, pick = pick, inset = inse
   tip = tip, btn = btn, setKind = setKind, relabel = relabel, seg = seg, square = square, pips = pips, chip = chip,
   badge = badgeOf, vchip = vchip, keycap = keycap, styled = styled, ruler = ruler, funnel = funnel, ARROW = ARROW,
   ARROW_UP = ARROW_UP, ARROW_DOWN = ARROW_DOWN, NOUNS = NOUNS, ago = ago,
-  addSearch = addSearch, select = function(s) selected = s end }
+  num = num, newSearch = newSearch, blank = blank, select = function(s) selected = s end }

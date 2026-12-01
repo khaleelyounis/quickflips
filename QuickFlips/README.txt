@@ -1,4 +1,4 @@
-QuickFlips 0.2.0
+QuickFlips 0.3.0
 ================
 
 An auction house helper for flipping. It scans the whole Auction House to learn
@@ -6,11 +6,12 @@ what items usually sell for, then:
 - adds a "Fair value" line to item tooltips,
 - Snipe: runs your saved searches one key press at a time and stars the
   listings priced well under fair value,
-- Sell: suggests a price for each item in your bags and posts it,
-- Ledger: books your buys and sales and shows your profit,
+- Explore: the flips in your whole last scan, including ones your saved
+  searches miss,
 - Price check: type any item from your scans, pick its suffix and a price,
   and see whether it is a good buy; one click checks the live listings,
-- Ideas: suggestions from your own data.
+- Sell: suggests a price for each item in your bags and posts it,
+- Ledger: books your buys and sales and shows your profit.
 
 Made for World of Warcraft: Forever only (game version 1.60, Interface 16001).
 It will not load on other WoW versions.
@@ -39,10 +40,12 @@ First steps
 3. Bind a key: Esc > Options > Key Bindings > QuickFlips > "Next saved search".
 4. Snipe: make a saved search with "+ New search", then press your key (or
    Next). Click a starred row to check it, then click Buy.
-5. Sell: pick an item from your bags, check the suggested price, click Post.
-6. Ledger: open a mailbox now and then. Sales and expired auctions are booked
+5. Explore: open it after a scan to see underpriced listings across the whole
+   Auction House; Snipe it checks one live.
+6. Price check: type an item name, pick its suffix, type a price, press Enter.
+7. Sell: pick an item from your bags, check the suggested price, click Post.
+8. Ledger: open a mailbox now and then. Sales and expired auctions are booked
    from your mail.
-7. Price check: type an item name, pick its suffix, type a price, press Enter.
 Type /qf help in chat for the commands.
 
 What it never does

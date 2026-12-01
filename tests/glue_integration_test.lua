@@ -392,7 +392,7 @@ local IK = { itemID = 3842, itemLevel = 31, itemSuffix = 0, battlePetSpeciesID =
 
 -- tests ------------------------------------------------------------------------------------------
 T("TOC and Bindings.xml", function()
-  eq(table.concat(files, ","), "Core.lua,Ledger.lua,Ideas.lua,Data.lua,Mail.lua,Scan.lua,Sniper.lua,UI.lua,LedgerUI.lua,PriceUI.lua,SellUI.lua,IdeasUI.lua", "TOC load order")
+  eq(table.concat(files, ","), "Core.lua,Ledger.lua,Data.lua,Mail.lua,Scan.lua,Sniper.lua,UI.lua,LedgerUI.lua,PriceUI.lua,SellUI.lua,ExploreUI.lua", "TOC load order")
   ok(toc:find("## Interface: 16001", 1, true), "interface 16001")
   ok(toc:find("## SavedVariables: QuickFlipsDB", 1, true), "saved variables")
   local xml = readFile(ADDON .. "Bindings.xml")
@@ -410,13 +410,14 @@ T("every cross-file QF name exists once all files are loaded", function()
   for _, k in ipairs({ "hooks", "fire", "say", "now", "today", "house", "cut", "keyFromLink", "idKey", "market",
     "fair", "verdict", "factsFor", "setItem", "ruleOf", "defaultRule", "fairSources", "fairWhy", "fairChanged", "lvlMode",
     "loadMore", "snipeDrop", "rotating", "deposit", "logEvent", "startScan", "scanState", "searchQuery", "openDeal", "togglePanel",
-    "itemName", "fixNames", "ledger", "toggleLedger", "ctx", "hours", "showPrice", "showSell", "itemKeys", "goodBuy", "searchesFor" }) do
+    "itemName", "fixNames", "ledger", "toggleLedger", "ctx", "jobRunning", "recordLive", "showPrice", "showSell", "itemKeys",
+    "goodBuy", "searchesFor" }) do
     eq(type(QF[k]), "function", "QF." .. k)
   end
-  for _, k in ipairs({ "onReady", "onAH", "onScanDone", "onDeals", "onTarget", "onLog", "snipe", "auctionCache", "ui", "sell" }) do
+  for _, k in ipairs({ "onReady", "onAH", "onScanDone", "onLive", "onDeals", "onTarget", "onLog", "snipe", "auctionCache", "ui", "sell", "explore" }) do
     eq(type(QF[k]), "table", "QF." .. k)
   end
-  for _, k in ipairs({ "showMarket", "observed", "itemKeyOf" }) do eq(QF[k], nil, "QF." .. k .. " is retired") end
+  for _, k in ipairs({ "showMarket", "observed", "itemKeyOf", "hours", "mineAt", "ideas" }) do eq(QF[k], nil, "QF." .. k .. " is retired") end
 end)
 
 T("ADDON_LOADED applies defaults over the saved table", function()
@@ -721,7 +722,7 @@ local function etitle() return pc().empty.title.__text end
 T("price check: the third tab; the start state; sends nothing", function()
   local bar = QF.panel.tabBar
   eq(bar.tabs.price.label.__text, "Price check", "key price, label Price check")
-  eq(bar.tabs.price.__points[1][2], bar.tabs.ideas, "the third tab, after Ideas")
+  eq(bar.tabs.price.__points[1][2], bar.tabs.explore, "the third tab, after Explore")
   eq(bar.tabs.market, nil, "no Market tab")
   local from, s0 = #calls, sent()
   click(tabOf("Price check"))
@@ -830,7 +831,7 @@ T("tooltip block (12.1): fair value, typical, sells, good buy, You and Risky in 
   s = tooltip(GIL)
   ok(s:find("You=bought 1g 20s 00c · sold 5g 00s 00c", 1, true), "the newest sale at its ask, nothing held: " .. s)
   tooltip(GIL); tooltip(GIL)
-  eq(replays, built + 1, "one rebuild for the new log entry (Market refresh or tooltip), none per tooltip")
+  eq(replays, built + 1, "one rebuild for the new log entry (a tab refresh or tooltip), none per tooltip")
   local pts = Core.decode(QF.db.h.F["3842"]) -- 6 vanished near expiry, none early: sell-through 13%
   for _, p in ipairs(pts) do p.early, p.late = 0, 0 end
   pts[#pts].late = 6
@@ -2374,62 +2375,6 @@ T("2a hand fixture after a scan (every listing in group 0): no suffix listed and
   restoreWorld()
 end)
 
-T("ideas: QF.ideas builds Ideas.build's input from data already kept; reads only; the slot read once per name", function()
-  local I, S = ns.Ideas, QF.sell
-  local build, got = I.build, nil
-  I.build = function(x) got = x; return build(x) end
-  G._G, G.INVTYPE_LEGS = G, "Legs"
-  local LB, d = link(6100, "Losing Blade"), QF.today()
-  local function pts(min) return Core.encode({ pt(d - 2, min), pt(d - 1, min), pt(d, min) }) end
-  local hG, flooded, owned, salesF = QF.db.h.G["3842"], QF.db.flooded, S.owned, QF.db.sales.F["3842"]
-  QF.db.h.G["3842"] = pts(60000)
-  local sales6200 = QF.db.sales.F["6200"]
-  QF.db.sales.F["3842"] = Core.salesPush(nil, d, { { p = 52000, g = "0" }, { p = 51000, g = "b1" } })
-  QF.db.sales.F["6200"] = Core.salesPush(nil, d, { { p = 61000, g = "b12755" } })
-  QF.db.flooded = { t = W.time, house = "F", list = { { key = "6100", name = "Losing Blade", quality = 2, n = 20, ratio = 2.5 },
-    { key = "6200:b12755", name = "Suffix Blade of the Knight", quality = 2, n = 20, ratio = 2.5 } } }
-  local ik = { itemID = 6100, itemLevel = 20, itemSuffix = 0, battlePetSpeciesID = 0 }
-  S.owned = { { auctionID = 9, itemLink = LB, itemKey = ik, buyoutAmount = 30000, quantity = 1, status = 0 } }
-  S.lows[Core.itemKeyString(ik)] = { low = 25000, n = 3, t = W.time }
-  local from = #calls
-  local cards = QF.ideas()
-  for i = from + 1, #calls do
-    local n = calls[i].name
-    ok(n == "C_AuctionHouse.SupportsCopperValues" or not (n:find("^C_AuctionHouse") or n:find("Create")), "QF.ideas called " .. n)
-  end
-  eq(got.house, "F"); eq(got.cut, QF.db.opt.cut); eq(got.k, QF.db.opt.k); eq(got.copperOK, true)
-  eq(got.searches, QF.db.searches); eq(got.dismissed, QF.db.dismissed); eq(got.today, d); eq(got.now, W.time)
-  local led = QF.ledger()
-  eq(got.flips, led.flips); eq(got.open, led.open); eq(got.items, led.items)
-  local gil = got.info["Green Iron Leggings"]
-  eq(gil.market.F, (QF.market("3842", 3842)), "this house's value"); eq(gil.market.G, 60000, "the goblin AH's from its history")
-  eq(gil.src.G, "Thin", "3 listings there"); eq(gil.vendor, 500); eq(gil.base, "Green Iron Leggings"); eq(gil.slot, "Legs", "INVTYPE_LEGS's text")
-  eq(table.concat(gil.sold, ","), "52000,51000", "this house's scan sales of the item (db.sales)")
-  eq(table.concat(got.info["Suffix Blade of the Knight"].sold, ","), "61000", "a suffix item's sales: read under its base item")
-  local st = Core.stats(select(4, QF.market("3842", 3842)), d)
-  eq(gil.st.listings, st.listings, "Core.stats of this house"); eq(gil.st.str, st.str); ok(gil.st.listings ~= 3, "not the goblin AH's")
-  local lb = got.info["Losing Blade"]
-  eq(lb.slot, nil, "no equip slot"); eq(lb.market.F, nil, "no market value"); eq(lb.vendor, 100)
-  eq(#got.owned, 1); eq(got.owned[1].name, "Losing Blade"); eq(got.owned[1].status, "undercut")
-  eq(got.owned[1].yours, 30000); eq(got.owned[1].low, 25000)
-  eq(got.flooded, QF.db.flooded.list); eq(got.hours.mins[0] ~= nil, true, "QF.hours()")
-  local ids = {}
-  for _, c in ipairs(cards) do ids[c.id] = c end
-  ok(ids["UNDERCUT:Losing Blade"] and ids["FLOODED:Losing Blade"] and ids["TRAP:Losing Blade"], "the held loser's cards")
-  eq(ids["UNDERCUT:Losing Blade"].title, "Losing Blade: lowest is now 2g 50s")
-  EQUIP[3842] = "INVTYPE_CHEST" -- read again, the slot would change
-  I.dismiss(QF.db.dismissed, ids["UNDERCUT:Losing Blade"], QF.today())
-  QF.db.flooded.house = "G"
-  for _, c in ipairs(QF.ideas()) do ok(c.id ~= "UNDERCUT:Losing Blade" and c.kind ~= "FLOODED", c.id .. " still shows") end
-  eq(#got.flooded, 0, "the other house's flood list is left out")
-  eq(got.info["Green Iron Leggings"].slot, "Legs", "slots are cached per name: read once")
-  EQUIP[3842] = "INVTYPE_LEGS"
-  I.build, QF.db.h.G["3842"], QF.db.flooded, S.owned, QF.db.dismissed = build, hG, flooded, owned, {}
-  QF.db.sales.F["3842"], QF.db.sales.F["6200"] = salesF, sales6200
-  S.lows[Core.itemKeyString(ik)] = nil
-  eq(#violations, 0, table.concat(violations, "; "))
-end)
-
 T("audit: restricted calls, queries, Blizzard frames, globals", function()
   eq(#violations, 0, "rule 1/2 violations: " .. table.concat(violations, "; "))
   eq(count("C_AuctionHouse.PlaceBid"), 1, "PlaceBid only from the one Buy click")
@@ -2437,7 +2382,7 @@ T("audit: restricted calls, queries, Blizzard frames, globals", function()
   for _, c in ipairs(calls) do
     ok(not c.name:find("^AuctionHouseFrame:"), "called " .. c.name)
   end
-  for _, f in ipairs({ "Data.lua", "Mail.lua", "Scan.lua", "Sniper.lua", "UI.lua", "LedgerUI.lua", "PriceUI.lua", "SellUI.lua", "IdeasUI.lua" }) do
+  for _, f in ipairs({ "Data.lua", "Mail.lua", "Scan.lua", "Sniper.lua", "UI.lua", "LedgerUI.lua", "PriceUI.lua", "SellUI.lua", "ExploreUI.lua" }) do
     local src = readFile(ADDON .. f)
     for _, bad in ipairs({ "hooksecurefunc", "securecall", "xpcall", "StaticPopup", "AuctionHouseFrame:", "AuctionHouseFrame%.",
       "Auctionator", "MailFrame", "InboxFrame" }) do
@@ -2447,6 +2392,9 @@ T("audit: restricted calls, queries, Blizzard frames, globals", function()
   local allowed = { QuickFlipsDB = true, SLASH_QUICKFLIPS1 = true, QuickFlips_Next = true,
     BINDING_HEADER_QUICKFLIPS = true, BINDING_NAME_QUICKFLIPS_NEXT = true }
   for _, k in ipairs(writes) do ok(allowed[k], "wrote global " .. k) end
+  -- explore_globals_frames: ExploreUI.lua names no frame (writes above: no global; its frames are built once: glue_explore_test)
+  local ex = readFile(ADDON .. "ExploreUI.lua"):gsub("%-%-[^\n]*", "")
+  ok(not ex:find('CreateFrame%(%s*"%w+"%s*,%s*"'), "ExploreUI.lua names a frame")
   eq(type(G.SlashCmdList.QUICKFLIPS), "function", "slash handler")
   for nsName in pairs(API) do -- no addon file wraps a C_ function, so nothing can run before PlaceBid
     for k, fn in pairs(G[nsName]) do eq(fn, API_FNS[nsName .. "." .. k], nsName .. "." .. k .. " is the original") end

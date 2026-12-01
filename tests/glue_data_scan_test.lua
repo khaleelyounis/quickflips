@@ -576,7 +576,7 @@ local function without(rows, drop) -- rows less those drop(r) is true for
   return rows
 end
 
-T("a second scan within 30 min: sales into db.sales; early, late and new into the history point and the hours", function()
+T("a second scan within 30 min: sales into db.sales; early, late and new into the history point", function()
   S.advance(900 - 60 + 1) -- 901 s after the first scan started
   local rows = without(scanRows(), function(r)
     return r.buyout == 9000 -- 7414:b12718, time left 4: its group has no new listing, so sold
@@ -597,12 +597,11 @@ T("a second scan within 30 min: sales into db.sales; early, late and new into th
   eq(point(S, "5500").new, 1)
   p = point(S, "3842"); eq(p.early + p.late + p.new, 0, "unchanged item")
   eq(#S.Core.decode(S.QF.db.h.F["2000"]), 1, "same day merged")
-  ok(S.QF.db.hours.F[today], "an hours row for a pair under 30 min")
 end)
 
-T("a pair over 30 min apart: sales by the band windows; no counters, no hours", function()
+T("a pair over 30 min apart: sales by the band windows; no counters", function()
   S.advance(1801)
-  local p0, hours = point(S, "2000"), S.QF.db.hours.F[S.QF.today()].m
+  local p0 = point(S, "2000")
   local rows = without(scanRows(), function(r)
     return r.buyout == 9000 or r.buyout == 12000 -- 7414:b12721, time left 3 (2 h or more): sold at a 30 min gap
       or (r.id == 3842 and r.buyout == 4000) -- time left 2 (30 min or more): may have expired
@@ -617,7 +616,6 @@ T("a pair over 30 min apart: sales by the band windows; no counters, no hours", 
   eq(S.QF.db.sales.F["2000"], today .. ":1020", "nor a band-0 one")
   local p = point(S, "2000")
   eq(p.early .. p.late .. p.new, p0.early .. p0.late .. p0.new, "no counters over 30 min")
-  eq(S.QF.db.hours.F[today].m, hours, "no hours either")
   ok(S.QF.scanPair.gap > 1800)
 end)
 
@@ -759,73 +757,39 @@ local function dealRows()
   return named(rows)
 end
 
-T("scan deals: link keys passing the default rule, top by profit, names, vendor and fair value from data already read", function()
+local scan2Log, scan2End
+T("a scan writes no deal, flood or hour list (phase 5 retired them); old ones go at load; its commit reads no fair value", function()
   local db = H.QF.db
-  eq(db.scanDeals, nil, "nil until a scan"); eq(db.flooded, nil)
-  eq(type(db.hours.F), "table", "hours default"); eq(type(db.hours.G), "table")
-  -- as many listings before as now (no flood) for 3842 and 5500; the fillers 30 now over 10 before
   db.h.F["3842"], db.h.F["5500"], db.h.F["2000"] = earlier(3, 40000, 9), earlier(3, 50000, 7), earlier(3, 1000, 10)
-  db.h.F["7414"] = earlier(3, 90000, 8) -- the base item: every suffix's prices (8 listed before and now: no flood)
-  db.hours.F[HT - 14] = { m = H.Core.hourAdd(nil, 3, 30, 1) }
-  db.hours.F[HT - 13] = { m = H.Core.hourAdd(nil, 2, 30, 1), [4] = H.Core.hourAdd(nil, 2, 6, 3) }
+  db.h.F["7414"] = earlier(3, 90000, 8)
   H.vendor[3842], H.base[3842] = 500, "Green Iron Leggings"
   H.fire("AUCTION_HOUSE_SHOW")
   H.rows = dealRows()
   H.QF.startScan(); runScan(H)
-  local sd = db.scanDeals
-  local keys = {}
-  for i, x in ipairs(sd.list) do keys[i] = x.key end
-  eq(sd.t, db.lastScan); eq(sd.house, "F")
-  eq(table.concat(keys, ","), "7414:b12718,7414:b12721,5500,3842", "link keys only, by profit (not by price)")
-  local v = sd.list[1]
-  eq(v.name, "Infiltrator Pants of the Eagle"); eq(v.price, 9000); eq(v.market, 90000, "the itemID's fair value")
-  eq(v.source, "Some")
-  eq(v.profit, 85500 - 1 - 9000, "one lost 8 h deposit (1c: no vendor price)")
-  local d = sd.list[4]
-  eq(d.name, "Green Iron Leggings"); eq(d.quality, 2); eq(d.link, link(3842, "Green Iron Leggings"))
-  eq(d.price, 3798); eq(d.market, 40000, "median of the daily medians, 3 earlier days and today"); eq(d.source, "Some")
-  eq(d.profit, 38000 - 100 - 3798, "one lost 8 h deposit from the vendor price read with the base name")
-  eq(sd.list[3].price, 1000, "unit price of a stack"); eq(sd.list[3].profit, 47500 - 1 - 1000)
-  local fl = db.flooded
-  eq(fl.t, db.lastScan); eq(fl.house, "F"); eq(#fl.list, 1)
-  eq(fl.list[1].key, "2000"); eq(fl.list[1].name, "Filler"); eq(fl.list[1].quality, 2); eq(fl.list[1].n, 30)
-  eq(fl.list[1].ratio, 3, "30 now over an average of 10")
-  eq(H.QF.hours().minutes, 30, "no pair yet: the old rows only"); eq(H.QF.hours().days, 1, "today-14 is outside")
-  eq(db.hours.F[HT - 14] ~= nil, true, "nothing pruned without a pair")
-end)
-
-local scan2Log, scan2End
-T("a scan pair adds new and early per class under the scan's server hour, and its minutes once", function()
-  local db = H.QF.db
+  eq(db.scanDeals, nil); eq(db.flooded, nil); eq(db.hours, nil)
+  eq(H.QF.hours, nil, "QF.hours gone"); eq(H.QF.observed, nil); eq(H.QF.mineAt, nil); eq(H.Core.pushTop, nil); eq(H.Core.floodRatio, nil)
+  eq(H.Core.hourAdd, nil); eq(H.Core.hourTotals, nil)
+  -- a second scan within 30 min: the pair's counters still go into the history point
   H.advance(1000)
-  H.hour = 14
   local rows = dealRows()
-  table.remove(rows, 1) -- 7414:b12718's 9000 listing gone with time left: early, Armor (its class from the previous scan)
-  for i = #rows, 1, -1 do
-    if rows[i].id == 2000 and (rows[i].buyout == 1040 or rows[i].buyout == 1020) then table.remove(rows, i) end -- late, early
-  end
-  -- new, Armor: in its own suffix group (a new listing in the fillers' group 0 would make the vanished ones relists)
-  rows[#rows + 1] = { id = 2000, q = 2, count = 1, buyout = 5000, left = 4, link = link(2000, "Filler", 12790), name = "Filler" }
-  rows[#rows + 1] = { id = 5500, q = 2, count = 5, buyout = 9000, left = 4, link = link(5500, "Misc Stack"), name = "Misc Stack" } -- new, Misc
-  rows[#rows + 1] = PET -- new, Battle Pets
+  table.remove(rows, 1) -- 7414:b12718's 9000 listing gone with time left: early
+  rows[#rows + 1] = { id = 5500, q = 2, count = 5, buyout = 9000, left = 4, link = link(5500, "Misc Stack"), name = "Misc Stack" } -- new
+  rows[#rows + 1] = PET
   H.rows = rows
   scan2Log = apiLog(H)
   H.QF.onScanDone(function() scan2End = scan2End or #scan2Log end) -- the scan's end, before the job it restarts
+  local fair, priced = H.QF.fair, 0
+  H.QF.fair = function(...) priced = priced + 1; return fair(...) end
   H.QF.startScan(); runScan(H)
-  local day = db.hours.F[HT]
-  local m, pairs1 = H.Core.hourDecode(day.m)
-  eq(m[14], 17, "1000 s since the last scan, rounded"); eq(pairs1[14], 1, "one pair"); eq(m[13], 0, "not the first scan's hour")
-  local n4, e4 = H.Core.hourDecode(day[4])
-  eq(n4[14], 1, "Armor new"); eq(e4[14], 2, "Armor early (a late one is not counted)")
-  local n15, e15 = H.Core.hourDecode(day[15])
-  eq(n15[14], 1); eq(e15[14], 0)
-  eq(H.Core.hourDecode(day[17])[14], 1, "pets under their own class")
-  eq(db.hours.F[HT - 14], nil, "pruned to keepDays"); ok(db.hours.F[HT - 13], "today-13 kept")
-  local o = H.QF.hours()
-  eq(o.minutes, 47); eq(o.days, 2)
-  eq(H.QF.hours(4).early[14], 2); eq(H.QF.hours(4).early[2], 3, "older day"); eq(H.QF.hours().new[14], 3, "all classes")
-  eq(db.scanDeals.t, db.lastScan, "lists replaced by the newest scan")
-  eq(db.scanDeals.list[1].key, "7414:b12721", "the sold 9000 listing is gone"); eq(#db.scanDeals.list, 3)
+  H.QF.fair = fair
+  eq(priced, 0, "no fair value per key: the judge phase is gone")
+  eq(point(H, "7414").early, 1, "early"); eq(point(H, "5500").new, 1, "new")
+  eq(db.scanDeals, nil); eq(db.hours, nil)
+  -- an old file's lists are removed at load
+  local W = newWorld({ scanDeals = { t = 1, house = "F", list = {} }, flooded = { t = 1, house = "F", list = {} },
+    hours = { F = { [1] = { m = "" } }, G = {} }, dismissed = { ["TRAP:x"] = "1|x" } })
+  login(W)
+  eq(W.QF.db.scanDeals, nil); eq(W.QF.db.flooded, nil); eq(W.QF.db.hours, nil); eq(W.QF.db.dismissed, nil)
 end)
 
 T("no API call per row or key beyond the reads the scan already made", function()
@@ -836,7 +800,7 @@ T("no API call per row or key beyond the reads the scan already made", function(
     if name:find("Replicate") or name:find("C_Item") then last = i end
   end
   local after = tally(log, last + 1, scan2End)
-  for name, n in pairs(after) do ok(false, "commit / factors / apply / judge / finish called " .. name .. " x" .. n) end
+  for name, n in pairs(after) do ok(false, "commit / factors / apply / finish called " .. name .. " x" .. n) end
   local function scanCalls(rows)
     H.advance(900)
     H.rows = rows
@@ -856,19 +820,19 @@ T("no API call per row or key beyond the reads the scan already made", function(
   for name in pairs(base) do ok(plus[name], name .. " missing") end
 end)
 
-T("closing the AH while the scan judges its keys does not abort it", function()
-  local fair, fired = H.QF.fair, false
-  H.QF.fair = function(...)
+T("closing the AH while the scan commits its keys does not abort it", function()
+  local commitDay, fired = H.Core.commitDay, false
+  H.Core.commitDay = function(...)
     if not fired then fired = true; H.fire("AUCTION_HOUSE_CLOSED") end
-    return fair(...)
+    return commitDay(...)
   end
   H.advance(900)
   H.rows = named(scanRows())
   H.printed = {}
   H.QF.startScan(); runScan(H)
-  H.QF.fair = fair
-  ok(fired, "judged"); eq(H.said("aborted"), nil, "not aborted"); ok(H.said("Scan done"), "finished")
-  eq(H.QF.db.scanDeals.t, H.QF.db.lastScan, "lists saved")
+  H.Core.commitDay = commitDay
+  ok(fired, "committing"); eq(H.said("aborted"), nil, "not aborted"); ok(H.said("Scan done"), "finished")
+  eq(H.QF.db.snap.F.t, H.QF.db.lastScan, "the snapshot saved")
 end)
 
 T("closing the AH once the retry pass is armed aborts it", function()
@@ -898,35 +862,9 @@ local function going(rows, id, price) -- six listings at the going price: a fair
   for _ = 1, 6 do rows[#rows + 1] = item(id, price) end
   return rows
 end
-local function listKeys(field)
-  local t = {}
-  for i, x in ipairs(H.QF.db[field].list) do t[i] = x.key end
-  return t
-end
 
-T("scan deals: the default rule drops a price over 60% of market, a profit under 10000 and a vendor-only flip", function()
+T("the commit stays sliced", function()
   H.fire("AUCTION_HOUSE_SHOW")
-  H.advance(901)
-  hist("30001", 100000); hist("30002", 100000); hist("30003", 10000)
-  H.vendor[30004] = 50000 -- above its price, but no history: no market
-  H.rows = going(going(going({ item(30001, 20000), item(30002, 70000), item(30003, 1000), item(30004, 1000) },
-    30001, 100000), 30002, 100000), 30003, 10000)
-  H.QF.startScan(); runScan(H)
-  eq(table.concat(listKeys("scanDeals"), ","), "30001", "only the deal passing both thresholds")
-  ok(H.QF.db.scanDeals.list[1].profit >= 10000, "it passes minProfit")
-end)
-
-T("scan deals: an itemID key is judged at its own cheapest listing, not a variant's, so a deal is listed once", function()
-  H.advance(901)
-  hist("30005", 100000)
-  H.rows = going({ item(30005, 70000), { id = 30005, q = 2, count = 1, buyout = 20000, left = 4,
-    link = link(30005, "Item 30005 of the Bear", 12718), name = "Item 30005 of the Bear" } }, 30005, 100000)
-  H.QF.startScan(); runScan(H)
-  eq(table.concat(listKeys("scanDeals"), ","), "30005:b12718", "the plain key's own 70000 is over the 60% limit")
-  eq(H.QF.db.scanDeals.list[1].price, 20000)
-end)
-
-T("scan lists keep the top 50 deals by profit and the top 30 floods by ratio; commit and judge stay sliced", function()
   H.advance(901)
   local rows = {}
   for i = 1, 51 do -- profit falls as i rises
@@ -939,111 +877,13 @@ T("scan lists keep the top 50 deals by profit and the top 30 floods by ratio; co
     for _ = 1, j + 32 do rows[#rows + 1] = item(32000 + j, 1000) end
   end
   H.rows = rows
-  local fair, commitDay = H.QF.fair, H.Core.commitDay
-  H.QF.fair = function(...) H.ms = H.ms + 1; return fair(...) end -- 1 ms per judged key
-  H.Core.commitDay = function(...) H.ms = H.ms + 1; return commitDay(...) end -- 1 ms per committed key
+  local commitDay, committed = H.Core.commitDay, 0
+  H.Core.commitDay = function(...) H.ms, committed = H.ms + 1, committed + 1; return commitDay(...) end -- 1 ms per committed key
   H.QF.startScan()
   local worst = runScan(H)
-  H.QF.fair, H.Core.commitDay = fair, commitDay
+  H.Core.commitDay = commitDay
   eq(worst <= 5, true, "worst frame " .. worst .. " ms within the 5 ms budget")
-  local d, fl = listKeys("scanDeals"), listKeys("flooded")
-  eq(#d, 50, "50 deals"); eq(d[1], "31001", "best profit first"); eq(d[50], "31050", "the 51st dropped")
-  eq(#fl, 30, "30 floods"); eq(fl[1], "32001", "highest ratio first, not most listed"); eq(fl[30], "32030", "the lowest ratio dropped")
-  eq(H.QF.db.flooded.list[1].n, 33); eq(H.QF.db.flooded.list[1].ratio, 33)
-end)
-
-T("the scan floods a key without a week of history, a pet, and a base item by its history; a suffix variant never", function()
-  H.advance(901)
-  local t = H.QF.today()
-  local old = {} -- 8 to 13 days ago only: inside the flood window, outside the market's 7 days
-  for i = 13, 8, -1 do old[#old + 1] = { d = t - i, min = 1000, med = 1000, n = 1, s = 0, early = 0, late = 0, new = 0 } end
-  H.QF.db.h.F["33001"] = H.Core.encode(old)
-  hist("p:5679", 5000)
-  hist("33002", 1000, 1) -- 6 suffix listings now over 1 before: the base item floods
-  hist("33003", 1000, 10) -- 6 now over 10: no flood
-  local rows = {}
-  for i = 1, 6 do
-    rows[#rows + 1] = item(33001, 1000 + i)
-    rows[#rows + 1] = { id = 82800, q = 3, count = 1, buyout = 5000 + i, left = 4, name = "Pet",
-      link = "|cff0070dd|Hbattlepet:5679:25:3:1200:300:300:0000000000000000|h[Pet]|h|r" }
-    for _, id in ipairs({ 33002, 33003, 33004 }) do
-      local r = item(id, 1000 + i)
-      r.link = link(id, "Item " .. id, 100)
-      if id == 33004 then r.name = "Item 33004 of the Owl" end
-      rows[#rows + 1] = r
-    end
-  end
-  hist("33004", 1000, 1)
-  H.base[33004] = "Item 33004"
-  H.rows = rows
-  H.QF.startScan(); runScan(H)
-  local fl = {}
-  for _, k in ipairs(listKeys("flooded")) do fl[k] = true end
-  ok(fl["33001"], "flooded without a market"); ok(fl["p:5679"], "a pet floods")
-  ok(fl["33002"], "a base item with only suffix listings floods by its own history"); eq(fl["33003"], nil)
-  for _, e in ipairs(H.QF.db.flooded.list) do
-    if e.key == "33002" then eq(e.name, "Item 33002", "under its row's name (no base name cached)"); eq(e.n, 6) end
-    if e.key == "33004" then eq(e.name, "Item 33004", "the base name, not its first row's suffix name") end
-  end
-  ok(fl["33004"], "33004 floods")
-  eq(fl["33002:b100"], nil); eq(fl["33003:b100"], nil, "a suffix variant has no history: it never floods")
-end)
-
-T("a scan pair exactly 30 min apart counts its minutes; 30 min and 1 s apart counts none", function()
-  local function pairScan(gap) -- the last snapshot moved back to gap s before this scan
-    H.advance(901)
-    H.QF.db.snap.F.t = H.time - gap
-    H.rows = named(fillers())
-    H.QF.startScan(); runScan(H)
-  end
-  local m0 = H.QF.hours().minutes
-  pairScan(1800)
-  eq(H.QF.hours().minutes, m0 + 30, "1800 s: a pair of 30 min")
-  pairScan(1801)
-  eq(H.QF.hours().minutes, m0 + 30, "1801 s: no counters")
-end)
-
-T("a scan pair at the goblin house goes to hours.G; F is untouched; hours and observed read the current house", function()
-  local db = H.QF.db
-  local function snap(t)
-    local out = {}
-    for d, day in pairs(t) do for k, v in pairs(day) do out[#out + 1] = d .. "." .. k .. "=" .. v end end
-    table.sort(out)
-    return table.concat(out, "|")
-  end
-  local fBefore, fMin = snap(db.hours.F), H.QF.hours().minutes
-  H.map, H.hour = 1446, 9
-  H.advance(901); H.rows = named(fillers())
-  H.QF.startScan(); runScan(H) -- the previous scan was at F: no pair
-  eq(next(db.hours.G), nil, "a scan after one at the other house pairs nothing")
-  H.advance(901)
-  local rows = named(fillers())
-  rows[#rows + 1] = { id = 2000, q = 2, count = 1, buyout = 7000, left = 4, link = link(2000, "Filler"), name = "Filler" } -- new, Armor
-  H.rows = rows
-  H.QF.startScan(); runScan(H)
-  local day = db.hours.G[math.floor(H.time / 86400)]
-  local m, n = H.Core.hourDecode(day.m)
-  eq(m[9], 15, "901 s pair under the scan's hour"); eq(n[9], 1)
-  eq(H.Core.hourDecode(day[4])[9], 1, "Armor new at G")
-  eq(snap(db.hours.F), fBefore, "F hours untouched")
-  eq(H.QF.hours().minutes, 15, "observed reads G"); eq(H.QF.hours().days, 1)
-  eq(H.QF.hours(4).new[9], 1, "hours reads G")
-  H.map = 1456
-  eq(H.QF.hours().minutes, fMin, "back at F: F's minutes"); eq(H.QF.hours(4).new[9], 0)
-end)
-
-T("a key gone completely books its early under its own class from the previous scan, not Armor", function()
-  H.hour = 20
-  local pet = { id = 82800, q = 3, count = 1, buyout = 5000, left = 4, name = "Pet",
-    link = "|cff0070dd|Hbattlepet:4321:25:3:1200:300:300:0000000000000000|h[Pet]|h|r" }
-  local sword = { id = 12998, q = 2, count = 1, buyout = 45000, left = 3, link = link(12998, "Sword"), name = "Sword" }
-  H.advance(901); H.rows = { sword, pet, fillers()[1] }
-  H.QF.startScan(); runScan(H) -- 3 listings against F's last 30: under half, no pair
-  H.advance(901); H.rows = { fillers()[1], fillers()[2] } -- the sword and the pet gone with time left: early
-  H.QF.startScan(); runScan(H)
-  local day = H.QF.db.hours.F[H.QF.today()]
-  local _, e2 = H.Core.hourDecode(day[2]); local _, e17 = H.Core.hourDecode(day[17]); local _, e4 = H.Core.hourDecode(day[4])
-  eq(e2[20], 1, "Weapon early"); eq(e17[20], 1, "pet early"); eq(e4[20], 0, "nothing under Armor")
+  eq(committed >= 82, true, "every item committed: " .. committed)
 end)
 
 -- Suffixes ------------------------------------------------------------------------------------------
@@ -1450,7 +1290,7 @@ T("noScan, and the no-price and sources texts", function()
   eq(QF.fairSources({ gear = true, name = "of the Knight", why = "none" }), "No price: nothing of the Knight in 3 days")
 end)
 
-T("the scan wipes the fair-value memos at its commit end, so its deals judge similar items at today's prices", function()
+T("the scan wipes the fair-value memos at its commit end, so a fair value after it judges similar items at today's prices", function()
   local meds = { [60000] = { req = 50 } }
   for i = 1, 6 do meds[60000 + i] = { req = 50, p = 100000 } end
   local P = plateWorld(meds)
@@ -1464,9 +1304,7 @@ T("the scan wipes the fair-value memos at its commit end, so its deals judge sim
   for i = 1, 6 do rows[#rows + 1] = item(60000 + i, 50000) end
   P.rows = rows
   QF.startScan(); runScan(P)
-  local d = QF.db.scanDeals.list
-  eq(#d, 1); eq(d[1].key, "60000")
-  eq(d[1].market, 49900, "today's listings of its 6 similar items (its own is the judged one), not the memo's 100000")
+  eq(QF.fair("60000", 60000, nil, 20000).v, 49900, "today's listings of its 6 similar items (its own is the judged one), not the memo's 100000")
   for i = 0, 6 do ITEMS[60000 + i], INV[60000 + i] = nil, nil end
 end)
 
@@ -1525,11 +1363,9 @@ T("2a /reload acceptance: every listing's suffix read back; a sale of one suffix
     local f = R.QF.fair("14928", 14928)
     eq(f.ns, 1); eq(f.ws, 3); ok(R.QF.fairSources(f):find("1 sale", 1, true), "the sale reaches the fair value")
     if gap == 3600 then
-      eq(p.early .. p.late .. p.new, "000", "counters only within 30 min"); eq(next(db.hours.F), nil, "no hours")
+      eq(p.early .. p.late .. p.new, "000", "counters only within 30 min")
     else
       eq(p.early .. p.late .. p.new, "101", "within 30 min: early 1 (the Defender), new 1 (the Wolf at 24000)")
-      eq(R.Core.hourDecode(db.hours.F[today].m)[13], 17, "an hours row for the scan's hour")
-      eq(R.Core.hourDecode(db.hours.F[today][4])[13], 1, "Armor new")
     end
   end
 end)
@@ -1793,18 +1629,15 @@ T("2a suffix factors: 10+ samples per type and name; the Snipe row (by sfxId), t
     plus(W.rows, { row(id, "Cloth " .. id .. " of the Knight", 12755, 10000), row(id, "Cloth " .. id .. " of the Bear", 12722, 10000),
       row(id, "Cloth " .. id .. " of the Wolf", 12726, 10000) })
   end
-  local QF, fair, judged = W.QF, W.QF.fair, nil
-  QF.fair = function(hk, id, c, price, fx) -- the scan judge's call for the 41001:b12755 key (its one 15000 listing)
-    local f = fair(hk, id, c, price, fx)
-    if id == 41001 and price == 15000 then judged = f.v end
-    return f
-  end
+  local QF = W.QF
   QF.startScan(); runScan(W)
-  QF.fair = fair
   local sfx = QF.db.sfx.F["4.4"]
   eq(sfx and sfx["of the Knight"], "1.50:10"); eq(sfx["of the Bear"], "1.00:10")
-  -- the scan judge prices the key by its suffix: its one listing is the judged one, so the 9 similar Knights decide
-  eq(judged, (QF.market("41001:b12755")), "the scan judge: the same value as QF.market (its listing left out or not)")
+  -- the key priced by its suffix at its one 15000 listing (the judged one), so the 9 similar Knights decide
+  local kfx = QF.factsFor(41001, nil, nil, true)
+  kfx.sfx = QF.sfxOfKey("41001:b12755")
+  local judged = QF.fair("41001", 41001, nil, 15000, kfx).v
+  eq(judged, (QF.market("41001:b12755")), "at its listing: the same value as QF.market (its listing left out or not)")
   eq(judged, 15000)
   eq(QF.fair("41001", 41001, nil, 15000, QF.factsFor(41001, nil, nil, true)).v, 10000,
     "without the suffix: the other suffixes, each over its factor (no suffix is 1)")
@@ -1909,8 +1742,7 @@ local function oldDb(today, extra) -- extra: that many more item + suffix keys
                 ["7414:b12718"] = old8({ p(today, 9000, 9000, 1) }), ["7414:s1017:b12755"] = old8({ p(today, 1, 1, 1) }),
                 ["p:1234"] = old8({ p(today, 500, 600, 2) }), ["9999"] = old8({ p(today - 20, 1, 1, 1) }) },
           G = { ["3842"] = old8({ p(today, 4000, 4000, 1) }) } },
-    sold = { F = { ["7414:b12718"] = "9000", ["3842"] = "4000,4100" }, G = {} },
-    hours = { F = { [today] = { m = A.Core.hourAdd(nil, 3, 30, 1) } }, G = {} } }
+    sold = { F = { ["7414:b12718"] = "9000", ["3842"] = "4000,4100" }, G = {} } }
   for i = 1, extra or 0 do db.h.F["7414:b" .. i] = old8({ p(today, i, i, 1) }) end
   return db
 end
@@ -1918,7 +1750,6 @@ end
 T("2a migration: an old file at login; base keys trimmed; db.sold into sales and removed; idempotent; interrupted", function()
   local today = math.floor(1795549090 / 86400)
   local db = oldDb(today)
-  local hours = dump(db.hours)
   local W = newWorld(db)
   W.fire("ADDON_LOADED", "QuickFlips")
   eq(db.v, 1, "not before the job"); eq(W.QF.upkeepRunning(), true)
@@ -1933,7 +1764,6 @@ T("2a migration: an old file at login; base keys trimmed; db.sold into sales and
     ["p:1234"] = today .. ":500:600:2" }), "base keys only, trimmed, pruned")
   eq(db.h.G["3842"], today .. ":4000:4000:1")
   eq(db.sales.F["7414"], today .. ":9000:b12718"); eq(db.sales.F["3842"], today .. ":4000," .. today .. ":4100")
-  eq(dump(db.hours), hours, "hours unchanged")
   W.QF.startScan(); eq(W.count("ReplicateItems"), 1, "after it, one scan sends one")
   local after = dump(db)
   local db2 = db
@@ -2569,7 +2399,7 @@ T("2a /qf stats: snapshot, pair, sales, factors, time left and the saved data's 
   ok(X.said("saved data: about 0.08 MB (history 0.00, snapshot 0.05, items 0.00, sales 0.00, log 0.03, live 0 keys 0.00)"), "saved size, log included")
 end)
 
-T("two scans with a post made between them: the second scan's deals leave it out, as Sell, Snipe and the tooltip do", function()
+T("two scans with a post made between them: the fair value after the second leaves it out, as Sell, Snipe and the tooltip do", function()
   local meds = { [60000] = { req = 50 } }
   for i = 1, 3 do meds[60000 + i] = { req = 50, p = 100000 } end
   local P = plateWorld(meds)
@@ -2593,48 +2423,6 @@ T("two scans with a post made between them: the second scan's deals leave it out
   QF.startScan(); runScan(P) -- scan 2: yours is up
   local fresh = QF.fair("60001", 60001, QF.ctx(), 30000)
   eq(table.concat(fresh.key.prices, ","), "30000,31000", "yours is not market evidence")
-  local deal
-  for _, d in ipairs(QF.db.scanDeals.list) do if d.key == "60001" then deal = d end end
-  ok(deal, "the 30000 is a deal")
-  eq(deal.market, fresh.v, "the scan's judge gives the same value as a fresh look")
-  QF.ledger = nil
-  for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = nil, nil end
-end)
-
-T("a Snipe batch judging between a scan's apply and its judge (its ctx read before the scan) leaves the scan's deals as they are", function()
-  local meds = { [60000] = { req = 50 } }
-  for i = 1, 3 do meds[60000 + i] = { req = 50, p = 100000 } end
-  local P = plateWorld(meds)
-  local QF = P.QF
-  for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = 4, 7 end
-  P.env.C_Item.GetItemInfoInstant = function(id) if ITEMS[id] then return id, "", "", "", 0, ITEMS[id], id >= 60000 and 4 or 0 end end
-  local led = { asks = {}, sales = {}, cancels = {}, outs = {}, byName = {}, events = {} }
-  QF.ledger = function() return led end
-  QF.fairChanged()
-  P.advance(3600)
-  P.fire("AUCTION_HOUSE_SHOW")
-  local others = { item(60001, 30000), item(60001, 31000), item(60000, 90000), item(60002, 100000), item(60003, 100000) }
-  P.rows = others
-  QF.startScan(); runScan(P) -- scan 1: no post of yours
-  P.advance(60)
-  led.events = { { e = "post", name = "Item 60001", key = "60001", t = P.time, dur = 3, amt = 150000, qty = 1 } }
-  led.asks = { [60001] = { 150000 } }
-  QF.fairChanged()
-  P.advance(900)
-  local batch = QF.ctx() -- Snipe's ctx for a batch, read before scan 2: yours as at scan 1
-  local mineAt = QF.mineAt
-  QF.mineAt = function(c) -- the scan's apply wrote the new snapshot and wiped the memos: the batch judges now
-    QF.fair("60001", 60001, batch, 30000)
-    return mineAt(c)
-  end
-  P.rows = plus({ item(60001, 150000) }, others)
-  QF.startScan(); runScan(P) -- scan 2: yours is up
-  QF.mineAt = mineAt
-  local fresh = QF.fair("60001", 60001, QF.ctx(), 30000)
-  local deal
-  for _, d in ipairs(QF.db.scanDeals.list) do if d.key == "60001" then deal = d end end
-  ok(deal, "the 30000 is a deal")
-  eq(deal.market, fresh.v, "the scan's judge reads yours at its own snapshot, not the batch's")
   QF.ledger = nil
   for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = nil, nil end
 end)

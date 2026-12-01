@@ -54,10 +54,10 @@ local CHIP = { lowest = { "Lowest", "1e1b18", "ffd100", "ffd100", true }, underc
 -- moved: the automatic search just answered { guid, price } (its price shown while it waited); one: GUID -> true when
 -- Post takes 1 of several copies (21.4); settle: { p, tok }, the released post of several a late CREATED booked a copy
 -- of, whose other copies settle (21.5).
-local S = { lows = {}, onOwned = QF.hooks(), onLive = QF.hooks(), view = "bags", sort = "bag", armAt = 0, body = "nearby", lineOffset = 0,
+local S = { lows = {}, onLive = QF.hooks(), view = "bags", sort = "bag", armAt = 0, body = "nearby", lineOffset = 0,
   page = 1, choice = {}, custom = {}, showAll = {}, posted = {}, late = {}, released = {}, live = {}, liveItem = {},
   cancelled = {}, browsed = {}, checked = {}, noFresh = {}, one = {}, auto = {} }
-QF.sell = S -- onOwned: after each owned-auctions read (the Ideas tab); onLive(itemKey): after each item search answer (Price check)
+QF.sell = S -- onLive(itemKey): after each item search answer (Price check)
 
 local page, bagsView, aucView, confirm, pb -- pb: the one Post button
 -- the header strip, the queue, the item header, the body, the price strip, empty bags, Your auctions, the notice bar
@@ -689,7 +689,7 @@ local function historyLines(row)
   local function note(t) out[#out + 1] = { kind = "hnote", text = t } end
   local function hrow(a, b, l1, m1, l2, m2) out[#out + 1] = { kind = "hrow", a = a, b = b, l1 = l1, m1 = m1, l2 = l2, m2 = m2 } end
   local function day(t) return date("%b %d", t) end
-  local function noon(d) return d * 86400 + 43200 end -- a scan day's date anywhere (as Market's)
+  local function noon(d) return d * 86400 + 43200 end -- a scan day's date anywhere
   head("Listing prices at your scans · this item, every suffix (listings, not sales)")
   local days = {}
   for _, p in ipairs(Core.decode(db.h[house][tostring(row.id)])) do if p.d > today - 7 and p.n > 0 then days[#days + 1] = p end end
@@ -915,7 +915,6 @@ local function statusOfAuction(a)
   if not (yours and k) then return "unchecked", yours end
   return (not k.low or yours <= k.low) and "lowest" or "undercut", yours, k
 end
-S.statusOf = statusOfAuction -- for the Ideas cards (QF.ideas)
 
 -- What Check next walks: active owned items with a buyout, one per ItemKey, not commodities (an item search can't
 -- price them); and which is next: the first with no check in 15 min, else the oldest check. k: how many are fresh.
@@ -1908,7 +1907,6 @@ function ev.OWNED_AUCTIONS_UPDATED()
     if changed then disarm() end
   end
   live()
-  QF.fire(S.onOwned)
 end
 
 -- Blizzard asks to confirm: our Confirm post, never an automatic confirm. A warning or an error while nothing of ours
@@ -1982,7 +1980,7 @@ QF.onAH(function(open)
 end)
 ui.onTick[#ui.onTick + 1] = function() if page and page:IsVisible() then paint() end end -- gold, the throttle, the hold
 
--- Ledger's "Sell >" and an Ideas card's "Open in Sell": the bags view with that item in focus, on its Nearby
+-- Ledger's "Sell >": the bags view with that item in focus, on its Nearby
 -- listings; nothing sent.
 function QF.showSell(name)
   if not page then return end

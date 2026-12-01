@@ -17,7 +17,7 @@ User facts: UI scale 0.64 (the 760 x 620 panel docks at every Size); Next key F6
 4. **Pure maths in Core.lua** with tests, no WoW call there (`tests/run.lua`'s purity check).
 5. **Time-sliced bulk work.** Nothing in this phase walks a whole table per frame. The name match (5.2) is one pass per keystroke that stops at 5 ms; the name list (5.1) is rebuilt in one pass only on the first keystroke after a scan added names (about 4,000 names, a few ms; a list over 20,000 names would need the 5 ms slicing of the login job).
 6. **Forever names only** (section 20); on-screen text is ASCII plus `·` and `×` (2b 4.5): "Price check >", "-" in ranges, glyphs as the verified art of 2b 4.3.
-7. **Repo hygiene.** No player names, no authoring-tool attributions, no scratch or temp paths, no ledger numbers in user-facing text. Do not commit.
+7. **Repo hygiene.** No player names, no authoring-tool attributions, no temporary-folder paths, no ledger numbers in user-facing text. Do not commit.
 
 ---
 
@@ -589,7 +589,7 @@ Events only read: `ITEM_SEARCH_RESULTS_UPDATED` / `ADDED` (via SellUI's handler 
 | has suffixes taken from the type's factors | G2c (a fixed-stat plate item opens SM) |
 
 ### 18.5 Acceptance
-All suites green (`tests/run.lua` and each glue file), `luac -p` clean on every file, the layout preview's lint only panel>tabBar at Size 100, 115 and 130, the four P13 `OnClick` lines byte-identical to f1f056e, no new global (the integration test's global-write audit), no named frame, no `hooksecurefunc` / `HookScript` added, `grep -n "AuctionHouseFrame" PriceUI.lua` empty, hygiene grep clean (no player names, no tool mentions, no scratch paths).
+All suites green (`tests/run.lua` and each glue file), `luac -p` clean on every file, the layout preview's lint only panel>tabBar at Size 100, 115 and 130, the four P13 `OnClick` lines byte-identical to f1f056e, no new global (the integration test's global-write audit), no named frame, no `hooksecurefunc` / `HookScript` added, `grep -n "AuctionHouseFrame" PriceUI.lua` empty, hygiene grep clean (no player names, no tool mentions, no temporary-folder paths).
 
 ---
 

@@ -206,7 +206,7 @@ local function saleToast(msg)
   if QF.db.opt.sound and SOUNDKIT.LOOT_WINDOW_COIN_SOUND then PlaySound(SOUNDKIT.LOOT_WINDOW_COIN_SOUND) end
 end
 
--- The login summary: the last 24 h of the log, the auction money the last inbox pass saw, and the Ideas count.
+-- The login summary: the last 24 h of the log, the auction money the last inbox pass saw, and the stale lots.
 local function summary()
   local db, now, led, sold, expired = QF.db, QF.now(), QF.ledger(), 0, 0
   if #db.log == 0 and not db.snap[QF.house()] then -- first run: say what to do instead of a row of zeros
@@ -220,11 +220,8 @@ local function summary()
   end
   QF.say("Since yesterday: " .. signed(L.summary(led.flips, now, 1).profit) .. " profit, " .. sold .. " sold, " .. expired
     .. " expired." .. ((db.mailMoney or 0) > 0 and (" " .. money(db.mailMoney) .. " waiting in your mailbox (at your last visit).") or ""))
-  local cards, stale = QF.ideas(), 0
-  for _, c in ipairs(cards) do if c.kind == "STALE LOT" then stale = stale + 1 end end
-  if #cards > 0 then
-    QF.say(plural(#cards, "suggestion") .. " in Ideas" .. (stale > 0 and (", including " .. plural(stale, "stale lot")) or "") .. ".")
-  end
+  local stale = led.hold.stale
+  if stale > 0 then QF.say(plural(stale, "stale lot") .. " in Ledger > Unsold: held over a week or posted 3 times.") end
 end
 
 local frame = CreateFrame("Frame")

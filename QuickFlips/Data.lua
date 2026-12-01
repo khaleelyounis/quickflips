@@ -16,7 +16,7 @@ local function defaults()
     v = 2, lastScan = 0, house = "auto", -- v: 1 until the upkeep job's one-time migration (history per base item)
     opt = { cut = { F = 0.05, G = 0.15 }, k = { 0.05, 0.20, 0.60 }, goblinDepositMult = 5,
             keepDays = 14, defaultMaxPct = 0.6, defaultMinProfit = 10000, sound = true,
-            dailyCap = 0, itemCap = 0, tiedCap = 0, -- bankroll caps in gold, 0 = off (UI.lua, IdeasUI.lua)
+            dailyCap = 0, itemCap = 0, tiedCap = 0, -- bankroll caps in gold, 0 = off (UI.lua, LedgerUI.lua)
             alert = 1, dealChat = 1, loginSummary = 1, -- 1 = on: the sale alert, the new-deal line, the login summary
             size = 1, dock = true, sim = 3, sellDur = 2, sellRange = 10, sellFold3 = false },
             -- the panel's Size and docking (pos: where it floats, UIParent units, nil until dragged), similar items within
@@ -36,11 +36,9 @@ local function defaults()
     sfxBonus = {}, -- "of the Bear" -> { ["b12754"] = QF.today() } link key parts seen with it (QF.learnSuffix)
     sfxId = {}, -- browse itemSuffix id -> "of the Bear" (QF.learnSuffix): suffix matching before names load
     items = {}, -- itemID -> "class:sub:inv:q:req:ilvl:lvl:vendor", an empty field unknown (QF.setItem, from scans)
-    hours = { F = {}, G = {} }, -- day -> Core hour rows from scan pairs (Scan.lua finish)
-    dismissed = {}, -- Ideas card id -> "day|title" (Ideas.dismiss)
     names = {}, -- itemID -> its base name, from each scan's item read (Scan.lua readRow): Price check's lookup
     scanAt = { F = {}, G = {} }, -- day -> the server time of that day's last full scan (Scan.lua finish), 14 days
-  } -- scanDeals, flooded and lvlCheck (Scan.lua finish) stay nil until the first scan
+  } -- lvlCheck (Scan.lua finish) stays nil until the first scan
 end
 
 -- fill missing keys only, recursing into tables both sides have
@@ -58,6 +56,7 @@ end
 function QF.hooks() return setmetatable({}, { __call = function(t, fn) t[#t + 1] = fn end }) end
 function QF.fire(list, ...) for _, fn in ipairs(list) do fn(...) end end
 QF.onReady, QF.onAH, QF.onLog, QF.onScanDone = QF.hooks(), QF.hooks(), QF.hooks(), QF.hooks()
+QF.onLive = QF.hooks() -- QF.recordLive wrote an item's answer: fn(itemID)
 QF.ahOpen, QF.auctionCache = false, {}
 
 function QF.say(msg) print(TAG .. msg) end
@@ -317,6 +316,8 @@ function UNIT.upkeep(j)
 end
 
 function QF.upkeepRunning() return upkeepOn end
+-- The login job in any phase (facts, upkeep or keys): Explore's job yields to it.
+function QF.jobRunning() return J ~= nil end
 
 -- Every reader of facts and groups first: a login job still decoding db.items finishes now (about 12 ms, once).
 function QF.needFacts()
@@ -498,6 +499,7 @@ function QF.recordLive(id, name, prices, n)
   if not item then item = {}; live[hk] = item end
   liveN[house], liveB[house], item[name] = liveN[house] + (old and 0 or 1), b, str
   QF.fairChanged()
+  QF.fire(QF.onLive, id)
 end
 
 -- db.live keeps the answers keep(t) says yes to (a scan: newer than it; the upkeep: within 3 days), and is recounted.
@@ -540,9 +542,6 @@ function QF.ctx(simX)
     led = led, noScan = next(db.h[house]) == nil or next(db.items) == nil }
 end
 
--- c's mine again, from the ledger it read, at the house's snapshot now: a scan's ctx after its apply wrote the new
--- snapshot (a post made since the last scan is yours in it). No game call.
-function QF.mineAt(c) return yoursAt(c.led, c.house, c.today) end
 
 -- The Sell tab's similar listings (docs/V2_PHASE3_SPEC.md 5.1): every listing at the last scan of every item of id's
 -- similar-items group within x levels, id itself included (a buyer sees its other suffixes too), or of id alone for
@@ -637,7 +636,8 @@ local function gearFair(id, c, price, fx, g)
       mids[#items] = mid
     end
   end
-  local f = Core.fairSfx({ t = c.now or QF.now(), sfx = s, items = items, factor = factorsOf(c.house, fx.class .. "." .. fx.sub) })
+  local f = Core.fairSfx({ t = c.now or QF.now(), sfx = s, items = items, factor = factorsOf(c.house, fx.class .. "." .. fx.sub) }, nil,
+    c.memo) -- c.memo: a pass's own (Explore's job), else none
   local lo, hi
   for _, i in ipairs(f.simAt) do
     a.req, a.ilvl = levels(facts[mids[i]], mode)
@@ -656,7 +656,7 @@ end
 
 -- Fair value for one item, for a listing at price (nil: none judged). hk: its h key, tostring(itemID) or
 -- "p:<species>" (pets have no similar items); fx: its facts, QF.factsFor(id) by default, with fx.sfx its suffix name.
--- One model for every caller (Sell, the tooltip, Snipe, scan deals, Ledger, Price check, the logged fair): gear by its
+-- One model for every caller (Sell, the tooltip, Snipe, Explore, Ledger, Price check, the logged fair): gear by its
 -- suffix (gearFair), everything else Core.fair over its own listings and sales, with no similar items.
 function QF.fair(hk, id, c, price, fx)
   c = c or QF.ctx()
@@ -715,7 +715,7 @@ function QF.market(key, itemID, c, price)
   return f.v, f.ev, f.w, f.hist, f
 end
 
--- A saved search's deal rule (its Evidence at least: s.minEv, Some without one); the default rule (tooltip, scan deals).
+-- A saved search's deal rule (its Evidence at least: s.minEv, Some without one); the default rule (tooltip).
 function QF.ruleOf(s) return { maxPct = s.maxPct or 0, minProfit = s.minProfit or 0, minEv = s.minEv or "Some", vendor = s.vendor } end
 function QF.defaultRule()
   local o = QF.db.opt
@@ -839,55 +839,6 @@ function QF.fairWhy(f)
   return "No price: " .. table.concat(p, ", ")
 end
 
--- Scan-pair activity in this house over keepDays (Core.hourTotals); cls nil = every class.
-function QF.hours(cls) return Core.hourTotals(QF.db.hours[QF.house()], QF.today(), QF.db.opt.keepDays, cls) end
-
-
--- The Ideas cards (Ideas.build) from what is already kept: the ledger, both houses' fair values, this house's
--- stats, early prices, flood list and hours, the Sell tab's owned auctions. Pure reads, nothing sent.
-local slots = {} -- name -> its equip slot's label (GetItemInfoInstant's equipLoc), or false for none
-function QF.ideas()
-  local db, c, led = QF.db, QF.ctx(), QF.ledger()
-  local info = {}
-  local function add(name, link, key)
-    key = key or QF.keyFromLink(link)
-    if not name or not key or info[name] then return end
-    local id = Core.itemIDFromKey(key)
-    local x = { market = {}, src = {}, sold = QF.scanSalePrices(c.house, id and tostring(id) or key, c.today) }
-    for _, h in ipairs({ "F", "G" }) do -- the other house: its own history and similar items; your asks and sales are this one's
-      local hc = h == c.house and c or { house = h, today = c.today, copperOK = c.copperOK, simX = c.simX, asks = {}, sales = {} }
-      local v, ev, _, hist = QF.market(key, id, hc)
-      x.market[h], x.src[h] = v, ev
-      if h == c.house then x.st = Core.stats(hist, c.today) end
-    end
-    if id then
-      local base, _, _, _, _, _, _, _, _, _, vendor = C_Item.GetItemInfo(id)
-      x.base, x.vendor = base, vendor
-    end
-    if slots[name] == nil and id then
-      local loc = select(4, C_Item.GetItemInfoInstant(id))
-      slots[name] = loc and loc ~= "" and loc ~= "INVTYPE_NON_EQUIP_IGNORE" and (_G[loc] or loc) or false
-    end
-    x.slot = slots[name] or nil
-    info[name] = x
-  end
-  for name, link in pairs(led.links) do add(name, link) end
-  local owned, S = {}, QF.sell
-  for _, a in ipairs(S and S.owned or {}) do
-    local st, yours, k = S.statusOf(a)
-    local name = a.itemLink and QF.itemName(a.itemLink)
-    if name then
-      owned[#owned + 1] = { name = name, status = st, yours = yours, low = k and k.low }
-      add(name, a.itemLink)
-    end
-  end
-  local fl = db.flooded and db.flooded.house == c.house and db.flooded.list or {}
-  for _, e in ipairs(fl) do add(e.name, nil, e.key) end
-  return ns.Ideas.build({ now = QF.now(), today = c.today, house = c.house, cut = db.opt.cut, k = db.opt.k,
-    copperOK = c.copperOK, flips = led.flips, open = led.open, items = led.items, info = info, owned = owned,
-    flooded = fl, hours = QF.hours(), searches = db.searches, dismissed = db.dismissed })
-end
-
 -- Tooltip
 
 -- The QuickFlips block under Blizzard's lines (docs/V2_PHASE2B_SPEC.md 12.1): label / value lines in plain words.
@@ -1004,6 +955,8 @@ function ev.ADDON_LOADED(name)
     end
   end
   db.opt.minDays = nil -- retired with the median-of-minimums value
+  -- retired in v2 phase 5: the old suggestion cards' dismissals and the scan's deal, flood and hour lists (docs/V2_PHASE5_SPEC.md 13.4, 19)
+  db.dismissed, db.scanDeals, db.flooded, db.hours = nil, nil, nil, nil
   for id, list in pairs(db.mailSeen) do
     if type(list) == "table" then
       for k = #list, 1, -1 do

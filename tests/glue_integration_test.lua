@@ -847,6 +847,12 @@ T("tooltip block (12.1): fair value, typical, sells, good buy, You and Risky in 
   QF.showPrice(QF.ui.ledgerItem("Green Iron Leggings"))
   eq(pc().head.risky.__shown, true, "Risky in Price check's header")
   eq(pc().head.risky.tipText, "Risky: only 13% of its listings sold, over 6 scans", "its reason on hover")
+  -- the sell-through is in Good buy up to: at 13%, 3 posts, so 2 lost deposits of 1s, where 50% would lose 1
+  local rule, mp = PS().search, PS().search.minProfit
+  rule.minProfit = 20000
+  penter()
+  eq(PS().f.v, 42800); eq(PS().good, 20400, "40,660 kept after the cut - 200 lost - 2g profit = 20,460, whole silver")
+  rule.minProfit = mp
   QF.db.h.F["3842"], L.replay, QF.db.snap = saved, replay, snap
   QF.fairChanged()
 end)
@@ -1429,6 +1435,12 @@ T("price check: suggestions from saved names; Enter with a full name; Enter only
   eq(PS().item.sfx, "of the Defender", "any case")
   penter("Lofty")
   eq(PS().item.base, "Lofty Helm", "else the first suggestion (tier 2, A-Z)"); eq(PS().item.sfx, "?")
+  QF.db.names[99950] = "Lofty Legguards" -- a name two itemIDs share
+  QF.fire(QF.onLog, {})
+  penter("Lofty Legguards")
+  eq(PS().item.id, LOFTY, "the lower itemID")
+  QF.db.names[99950] = nil
+  QF.fire(QF.onLog, {})
   eq(sent(), s0, "sends nothing"); eq(#violations, 0, table.concat(violations, "; "))
 end)
 
@@ -1567,6 +1579,22 @@ T("price check: the rule: the row's search, the first matching search, else the 
   eq(#QF.searchesFor(it), 0, "a known name that lacks it does not")
   open.text, open.ilvlMin, it.name = "", 56, nil
   eq(#QF.searchesFor(it), 0, "under the item level range")
+  -- through Price check: the listing's name reaches Name has
+  open.text, open.ilvlMin = "templar", 0
+  penter("Lofty Legguards of the Defender")
+  eq(PS().isDefault, true, "Name has templar: not Lofty Legguards of the Defender")
+  open.text = "lofty"
+  penter()
+  eq(PS().search, open, "Name has lofty finds it")
+  -- a Snipe entry: its row's search and its row's facts, whatever matches first
+  QF.db.searches = { twin, PLATE }
+  QF.showPrice(LOFTY_D)
+  eq(PS().search, LOFTY_D.search, "the row's search, not the first match (Plate twin)")
+  local d2 = {}
+  for k, v in pairs(LOFTY_D) do d2[k] = v end
+  d2.quality = 3
+  QF.showPrice(d2)
+  eq(PS().fx.q, 3, "the row's quality")
   QF.db.searches = searches
 end)
 
@@ -1629,6 +1657,12 @@ T("price check: the answer repaints live and arms Snipe's Buy on your suffix onl
   W.time = t0
   runTickers()
   eq(pshown(pc().buyLink), true)
+  QF.showPrice({ key = tostring(PLAIN), name = "Plain Boots" }) -- another item: the check was about Lofty
+  eq(PS().item.id, PLAIN)
+  eq(pshown(pc().buyLink), false, "no Buy it in Snipe > for another item")
+  eq(pc().status.__text, "One search for every listing of this item (all suffixes); then Buy is ready in Snipe.")
+  pprice("2", "69", "69")
+  penter("Lofty Legguards of the Defender")
   QF.snipe.opened = { id = 1, row = { min = 1 } } -- Snipe opens another row
   QF.fire(QF.onTarget)
   eq(pc().status.__text, "One search for every listing of this item (all suffixes); then Buy is ready in Snipe.")
@@ -1663,9 +1697,22 @@ T("price check: Any suffix arms on any suffix; no price passes arms nothing; no 
   answer({ res(LOFTY, "of the Beast", 15000), res(LOFTY, "of the Defender", 31000) }) -- by buyout, as the search sorts
   eq(QF.snipe.target and QF.snipe.target.buyout, 15000, "the cheapest of any suffix")
   eq(pc().status.__text, "Checked: 2 listings, 2 suffixes. Buy is ready in Snipe at 1g 50s 00c.")
+  local mp = QF.db.opt.defaultMinProfit
+  QF.db.opt.defaultMinProfit = 60000 -- nothing passes now: only an answer for this item judges its armed listing again
+  answer({ res(PLAIN, nil, 25000) }, PLAIN)
+  eq(QF.snipe.target and QF.snipe.target.buyout, 15000, "another item's answer: still armed")
+  QF.db.opt.defaultMinProfit = mp
   QF.snipe.target = nil
   clearLive()
-  local mp = QF.db.opt.defaultMinProfit
+  -- the answer's data judges the armed listing again: a lone Beast at 2g 94s has a Good buy up to of exactly 2g 94s
+  for _, x in ipairs({ { 29400, 29400 }, { 29500, nil } }) do
+    clearLive(); penter(); click(pc().check)
+    answer({ res(LOFTY, "of the Beast", x[1]) })
+    eq(QF.goodBuy(QF.fair(tostring(LOFTY), LOFTY, PS().c, x[1], PS().fx), PS().rule, PS().c, PS().fx.vendor), 29400)
+    eq(QF.snipe.target and QF.snipe.target.buyout, x[2], x[1] .. ": armed at or under its Good buy up to only")
+  end
+  QF.snipe.target = nil
+  clearLive()
   QF.db.opt.defaultMinProfit = 60000 -- 6g: over what 5g 61s can make
   penter()
   eq(PS().good, nil, "no price passes")
@@ -1677,6 +1724,12 @@ T("price check: Any suffix arms on any suffix; no price passes arms nothing; no 
   answer({ res(LOFTY, "of the Beast", 15000) })
   eq(QF.snipe.target, nil, "nothing armed")
   eq(pc().status.__text, "Checked. Nothing at a price that passes your rule.")
+  pprice("1", "50", "00", true)
+  click(pc().check)
+  eq(PS().deal.row.min, 0, "a typed price the rule rejects arms nothing")
+  answer({ res(LOFTY, "of the Beast", 15000) })
+  eq(QF.snipe.target, nil)
+  pprice("", "", "")
   QF.db.opt.defaultMinProfit = mp
   clearLive()
   penter("Plain Boots")
@@ -1824,6 +1877,33 @@ T("price check: Listed rows, similar items, a row click", function()
   end
   ok(#want > 0, "Champion legs near req 50")
   eq(table.concat(got, ", "), table.concat(want, ", "), "the right column: Core.sellNearby's similar lines")
+  -- a similar listing of yours (up at the scan) never shows in a similar row
+  local e0
+  for _, e in ipairs(list) do if not e0 and e.id ~= LOFTY and e.sfx == "of the Champion" then e0 = e end end
+  local log0 = QF.db.log
+  QF.db.log = { { e = "post", name = "Similar legs", key = e0.id .. ":" .. e0.part, amt = e0.p, qty = 1, dep = 0, dur = 3,
+    t = QF.db.snap.F.t - 60, house = QF.house() } }
+  QF.fire(QF.onLog, {}); QF.fairChanged()
+  penter()
+  local list2, mineN = {}, 0
+  for _, e in ipairs(QF.similarListings(LOFTY, fx, PS().c.simX, PS().c).list) do
+    if e.mine then mineN = mineN + 1 else list2[#list2 + 1] = e end
+  end
+  eq(mineN, 1, "your post marks one listing")
+  nb = Core.sellNearby({ id = LOFTY, part = "-", sfx = "of the Champion", lvl = 50, ilvl = false, price = 26969,
+    simX = PS().c.simX, range = PS().c.simX, own = {}, sim = list2 })
+  local want2, got2 = {}, {}
+  for _, l in ipairs(nb.g3.lines) do
+    if l.kind == "similar" and #want2 < 4 then want2[#want2 + 1] = l.id .. " ×" .. l.n .. " " .. QF.money(l.lo, "table") .. " " .. QF.money(l.med, "table") end
+  end
+  for _, r in ipairs(LS.simRows) do
+    if r.__shown then got2[#got2 + 1] = r.item.id .. " " .. r.cells[1].__text .. " " .. r.cells[2].__text .. " " .. r.cells[3].__text end
+  end
+  eq(table.concat(got2, ", "), table.concat(want2, ", "), "the similar rows without yours")
+  ok(table.concat(got2, ", ") ~= table.concat(got, ", "), "yours was in a row")
+  QF.db.log = log0
+  QF.fire(QF.onLog, {}); QF.fairChanged()
+  penter()
   local first = LS.simRows[1].item.id
   click(LS.simRows[1])
   eq(PS().item.id, first, "a similar row opens that item"); eq(PS().item.sfx, "of the Champion", "with your suffix")
@@ -1906,6 +1986,12 @@ T("price check: a goods row's hover; a commodity is refused; the history line wi
   eq(sent(), n, "a commodity: nothing sent (its answer never comes as an item search)")
   eq(pc().status.__text, "A commodity: buy it in Blizzard's Buy tab."); eq(pc().check.__enabled, false)
   W.keyInfo[GOODS] = nil
+  penter()
+  click(pc().check)
+  answer({ res(GOODS, nil, 300, true), res(GOODS, nil, 700) }, GOODS)
+  r = pc().listed.sfxRows[1]
+  eq(r.item.n .. " " .. r.item.lo, "1 700", "after a check: yours never counts in this item's row")
+  QF.sell.liveItem[GOODS], QF.snipe.target = nil, nil
   QF.db.snap.F.i[tostring(GOODS)] = nil
   QF.fairChanged()
   pprice("", "", "")
@@ -1924,6 +2010,18 @@ T("price check: a goods row's hover; a commodity is refused; the history line wi
   eq(etitle(), 'No item called "xyz" in your scans')
   penter("")
   eq(etitle(), "Is this price a good deal?", "Enter on an empty box: the not-found line goes")
+  -- a pet: its fair value at the typed price (that listing left out), as for every other item
+  QF.db.snap.F.i["p:1234"] = Core.snapEncode({ ["0"] = { 40000 * 4 + 2, 50000 * 4 + 2, 60000 * 4 + 2, 70000 * 4 + 2 } })
+  QF.db.h.F["p:1234"] = Core.encode({ pt(QF.today() - 1, 50000), pt(QF.today(), 40000) })
+  QF.fairChanged()
+  QF.showPrice({ key = "p:1234", name = "Some Pet" })
+  pprice("4", "00", "00", true)
+  eq(PS().item.price, 40000)
+  eq(PS().f.v, 45000); eq(PS().f.w, 3, "the other three listings: the one at 4g is the one judged")
+  eq(QF.fair("p:1234", nil, PS().c, nil, nil).w, 4, "with no price, all four")
+  QF.db.snap.F.i["p:1234"], QF.db.h.F["p:1234"] = nil, nil
+  QF.fairChanged()
+  pprice("", "", "")
   penter("Lofty Legguards of the Defender")
 end)
 

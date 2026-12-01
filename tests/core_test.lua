@@ -360,6 +360,8 @@ T("crowding: few days, flooded, under half, the flood edge, no snapshot", functi
   eq(C.crowding("1:1:1:3;2:1:1:3;3:1:1:3", 4, 1).few, false, "usual 3: not few (needs 4)")
   eq(C.crowding("1:1:1:4;2:1:1:4;3:1:1:4", 4, 2).few, true, "exactly half: few")
   eq(C.crowding("1:1:1:4;2:1:1:4;3:1:1:4", 4, 3).few, false, "over half: not few")
+  eq(C.crowding("1:1:1:1;2:1:1:1;3:1:1:1", 4, 4).flooded, false, "4 now against a usual 1: under 5, not flooded")
+  eq(C.crowding("1:1:1:1;2:1:1:1;3:1:1:1", 4, 5).flooded, true, "5 now against a usual 1: flooded")
 end)
 
 T("paceText: a day, a week, every N days, none", function()
@@ -2184,6 +2186,9 @@ T("exploreGroups_board: the Leather chests group, totals, sort, notIn", function
   local profits = {}
   for _, x in ipairs(g.ideas) do profits[#profits + 1] = x.gain - x.p end
   eq(table.concat(profits, ","), "60675,49050,39700,33400,30450", "profit order inside the group")
+  gs = C.exploreGroups(C.exploreFilter({ e("p|0", 10000, 90000, "B"), e("q|0", 11000, 30000, "A"), e("r|0", 12000, 30000, "A") },
+    { maxPct = 0.6, minProfit = 0 }))
+  eq(gs[1].g, "B", "most total profit first, not most ideas"); eq(gs[1].n, 1); eq(gs[2].n, 2)
 end)
 
 T("priceGap_examples", function()
@@ -2200,6 +2205,8 @@ T("priceGap_examples", function()
   eq(C.priceGap(e({ 27500, 64790 }, 58900), 0.05, 0).k, 1, "110% exactly")
   eq(C.priceGap(e({ 27500 }, 58900), 0.05, 0), nil, "one listing")
   eq(C.priceGap(e({ 10000, 11000, 12000, 40000 }, 50000), 0.05, 0).k, 3, "k 3")
+  g = C.priceGap(e({ 10000, 20000, 40000 }, 40000), 0.05, 0)
+  eq(g.k, 2, "k 1 (6,905) and k 2 (41,810) both qualify: the most profit"); eq(g.profit, 41810)
 end)
 
 T("sellsFast_rate: per day over the days QuickFlips has seen sales, words, the clamp, own sales", function()

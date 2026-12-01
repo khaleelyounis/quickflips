@@ -571,6 +571,8 @@ local function res(id, bonus, price, aid) return { auctionID = aid or price, buy
 -- login, the AH opened, the Explore tab before any scan, then one scan 35 min ago ----------------------------------
 fire("ADDON_LOADED", "QuickFlips")
 pump()
+local OPT0 = { QF.db.opt.defaultMaxPct, QF.db.opt.defaultMinProfit }
+QF.db.opt.defaultMaxPct, QF.db.opt.defaultMinProfit = 0.65, 25000 -- read when the page is built; set back in fresh_install_explore
 fire("AUCTION_HOUSE_SHOW")
 QF.db.sales.F = SALES
 for id in pairs(SALES) do
@@ -604,6 +606,10 @@ T("fresh_install_explore: the Explore tab opens on the no-scan card; nothing sen
   eq(X.state, "done", "the pass ran after the scan, the tab shown")
   eq(#X.entries > 0, true, "entries")
   eq(page().card.__shown, false, "no card")
+  eq(page().atMost.__text, "65", "At most starts at /qf opt defaultMaxPct")
+  eq(page().minProfit.__text, "2", "Min profit at defaultMinProfit, rounded down to whole gold")
+  QF.db.opt.defaultMaxPct, QF.db.opt.defaultMinProfit = OPT0[1], OPT0[2]
+  setBox(page().atMost, "60"); setBox(page().minProfit, "1")
 end)
 
 -- no item data for 9008 (a snapshot key db.items lacks)
@@ -635,6 +641,18 @@ T("explore_entries: one entry per item + suffix name over every part, others onl
   local fx2 = QF.factsFor(9012, nil, nil, true); fx2.sfx = "of the Owl"
   eq(QF.fair("9012", 9012, QF.ctx(), 10000, fx2).ev, "Thin", "9012's Owl is Thin")
   eq(entry("9012|of the Owl"), nil, "a Thin fair value makes no entry")
+  -- a sell-through of 1/8 (6 vanished near expiry, none early): 3 posts, so 2 lost deposits come off the gain
+  local pts = {}
+  for i = 1, 6 do pts[i] = { d = TODAY - 7 + i, min = 80000, med = 82000, n = 4, s = 0, early = 0, late = i == 6 and 6 or 0, new = 0 } end
+  QF.db.h.F["9001"] = Core.encode(pts)
+  QF.fairChanged()
+  X.stale = true; show()
+  e = entry("9001|of the Monkey")
+  eq(e.st and e.st.str, 1 / 8, "the item's sell-through")
+  eq(e.gain, math.floor(e.v * 0.95) - 4000, "the gain: the 5% cut and 2 lost 2000 deposits")
+  QF.db.h.F["9001"] = nil
+  QF.fairChanged()
+  X.stale = true; show()
 end)
 
 T("explore_group_titles: every rule of 7.2, with a fallback", function()
@@ -738,6 +756,22 @@ T("explore_job_slices: 5 ms frames plus one unit; no unit while a scan runs or t
   QF.jobRunning = real.job
   within("onupdate", explore, explore.__scripts.OnUpdate, explore, 0.016)
   ok(X.done >= done, "runs again")
+  -- the real login job (its keys phase starts after every scan): Explore's frames do no unit until it ends
+  QF.fire(QF.onScanDone)
+  eq(QF.jobRunning(), true, "Data.lua's keys job runs after a scan")
+  click(tab("Snipe")); click(tab("Explore"))
+  local dataJob = {}
+  for _, f in ipairs(frames) do if f.__scripts.OnUpdate and f ~= explore then dataJob[#dataJob + 1] = f end end
+  eq(#dataJob, 1, "Data.lua's job frame")
+  n = fairCalls(function() for _ = 1, 20 do within("onupdate", explore, explore.__scripts.OnUpdate, explore, 0.016) end end)
+  eq(n, 0, "no unit while the real login job runs")
+  for _ = 1, 100000 do
+    if not QF.jobRunning() then break end
+    within("onupdate", dataJob[1], dataJob[1].__scripts.OnUpdate, dataJob[1], 0.016)
+  end
+  eq(QF.jobRunning(), false, "the job ended")
+  n = fairCalls(function() for _ = 1, 5 do within("onupdate", explore, explore.__scripts.OnUpdate, explore, 0.016) end end)
+  ok(n > 0, "then Explore runs")
   G.debugprofilestop, QF.fair = real.dps, fair
   QF.db.snap.F, QF.db.items = real.snap, real.items
   QF.loadItems()
@@ -803,6 +837,7 @@ T("explore_detail_equals_row: the row's Fair value, the strip, the hover and Sni
   for _, row in ipairs(shownRows(page().under)) do if row.item.key == MONKEY then r = row end end
   click(r)
   ok(e.v ~= v0, "the entry took the fresh v: " .. e.v)
+  eq(e.gain, math.floor(e.v * 0.95) - 2000, "its gain again: the 5% cut and one lost 2000 deposit (50% sell-through)")
   eq(plain(r.cells[3].__text), m(e.v), "the row repainted at once")
   eq(plain(page().detail.fair.__text), "Fair value " .. m(e.v), "the strip equals it")
   W.time = W.time + 1
@@ -1084,6 +1119,7 @@ T("explore_not_in_searches: the badges, their words, the group badge; no saved s
   X.stale = true; show()
 end)
 
+local function editor() return find(function(f) return rawget(f, "inputs") end) end
 T("explore_like: Like Plate keeps what Plate finds with its limits; None restores; a deleted search resets; flipped by name", function()
   X.stale = true; show()
   local P = page()
@@ -1127,9 +1163,23 @@ T("explore_like: Like Plate keeps what Plate finds with its limits; None restore
   for _ = 1, 3 do table.remove(log) end
   QF.fairChanged()
   X.stale = true; show()
+  -- a search with no % limit: At most 100; its min profit in whole gold, rounded down (1g 50s: 1g)
+  local wide = plate()
+  wide.name, wide.maxPct, wide.minProfit, wide.suffixes = "Wide", 0, 15000, {}
+  QF.db.searches = { plate(), wide }
+  X.stale = true; show()
+  pickValue(P.filters.like, "Wide")
+  eq(P.atMost.__text, "100", "no limit: 100%, not the default 60"); eq(P.minProfit.__text, "1")
+  selectView(1)
+  for _, r in ipairs(shownRows(P.groups)) do if r.item.g == "4.4.7.2.50" then click(r) end end
+  click(P.preview.open)
+  ok(plain(P.groupBar.words.__text):find("· min profit 1g$"), "whole gold, not 1g 50s: " .. plain(P.groupBar.words.__text))
+  click(P.groupBar.back)
+  pickValue(P.filters.like, "None")
+  QF.db.searches = { plate() }
+  X.stale = true; show()
 end)
 
-local function editor() return find(function(f) return rawget(f, "inputs") end) end
 T("explore_save_as_search: the editor prefilled, From Explore; Cancel keeps nothing; Save adds one; a duplicate is refused", function()
   under(MONKEY)
   local n0, s0 = #QF.db.searches, sent()
@@ -1186,6 +1236,7 @@ T("explore_search_in_snipe: one SendBrowseQuery; a temporary Sells fast search o
   click(page().sellsBar.search)
   eq(count("C_AuctionHouse.SendBrowseQuery"), b0, "busy: nothing"); eq(plain(page().footnote.__text), "Busy: press again")
   W.ready = true
+  setBox(page().atMost, "50"); setBox(page().minProfit, "3") -- the filters' own rule never reaches the search
   click(page().sellsBar.search)
   eq(count("C_AuctionHouse.SendBrowseQuery"), b0 + 1, "one browse")
   local q = lastCall("C_AuctionHouse.SendBrowseQuery").args[1]
@@ -1197,6 +1248,7 @@ T("explore_search_in_snipe: one SendBrowseQuery; a temporary Sells fast search o
   eq(s.name, "Sells fast: Leather chests · Uncommon · req. 35-39")
   for k, v in pairs(QF.ui.blank()) do ok(s[k] ~= nil, "blank()'s " .. k) end
   eq(s.maxPct, QF.db.opt.defaultMaxPct); eq(s.minProfit, QF.db.opt.defaultMinProfit); eq(s.rotate, false)
+  setBox(page().atMost, "60"); setBox(page().minProfit, "1")
   for _, x in ipairs(QF.db.searches) do ok(x ~= s, "not saved") end
   W.browse = { { itemKey = { itemID = 9001, itemLevel = 41, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 19500, totalQuantity = 5 } }
   fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED"); W.browse = {}
@@ -1233,6 +1285,15 @@ T("explore_gaps_words: the row, meta, story, ladder and sum of the Monkey's gap"
     .. "Next listing|" .. m(79000, "price") .. "|96% of fair value: the price the gap closes at / Relist at|" .. m(78900, "price") .. "|1s under the next listing")
   eq(plain(d.sum.__text), "Buy 2 for " .. m(49500, "price") .. ", relist each at " .. m(78900, "price") .. ": about " .. m(96410, "signed")
     .. " after the 5% cut and one lost deposit each.")
+  local function has() for _, x in ipairs(shownRows(page().gaps)) do if x.item.key == MONKEY then return true end end return false end
+  setBox(page().atMost, "10")
+  eq(has(), true, "At most never filters Price gaps (the Monkey's cheapest is 24% of fair)")
+  setBox(page().atMost, "60")
+  setBox(page().minProfit, "10")
+  eq(has(), false, "Min profit applies to the gap's own profit (9g 64s)")
+  setBox(page().minProfit, "9")
+  eq(has(), true)
+  setBox(page().minProfit, "1")
 end)
 
 T("explore_sells_fast: rows by per day with their words, typical sale and cheapest; the empty cards", function()
@@ -1245,6 +1306,28 @@ T("explore_sells_fast: rows by per day with their words, typical sale and cheape
   eq(rows[2].item.g, "9.0.0.2.-"); eq(plain(rows[2].words.__text), "2 sales seen in 3 days"); eq(rows[2].cells[3].__text, "-")
   eq(plain(rows[3].words.__text), "1 sale seen in 3 days")
   eq(page().views.parts[4].count.__text, "3")
+  -- your own sale 20 days ago: outside Sells fast's 14 days
+  local L1, log = lk(9001, nameOf(9001, 101), 101), QF.db.log
+  for _, e in ipairs({ { e = "buy", t = NOW - 21 * 86400, key = "9001:b101", link = L1, name = nameOf(9001, 101), amt = 20000, id = 811 },
+    { e = "post", t = NOW - 21 * 86400 + 60, key = "9001:b101", link = L1, name = nameOf(9001, 101), amt = 60000, qty = 1, dur = 3, id = 812 },
+    { e = "sold", t = NOW - 20 * 86400, key = "9001:b101", link = L1, name = nameOf(9001, 101), amt = 57000, ask = 60000 } }) do
+    e.house = "F"; log[#log + 1] = e
+  end
+  QF.fairChanged()
+  X.stale = true; show()
+  selectView(4)
+  eq(plain(shownRows(page().sells)[1].words.__text), "about 1 a day (4 sales seen in 3 days)", "not counted")
+  for _ = 1, 3 do table.remove(log) end
+  QF.fairChanged()
+  X.stale = true; show()
+  selectView(4)
+  -- the Suffix filter: Cheapest at last scan is of that suffix only (no Whale chest is listed)
+  QF.db.suffixSeen["of the Whale"] = W.time
+  pickValue(page().filters.sfx, "of the Whale")
+  rows = shownRows(page().sells)
+  eq(rows[1].item.g, "4.2.5.2.35"); eq(rows[1].cells[3].__text, "-", "no listing of the Whale")
+  pickValue(page().filters.sfx, "Any")
+  QF.db.suffixSeen["of the Whale"] = nil
   pickValue(page().filters.type, "Plate")
   eq(page().card.__shown, true); eq(page().card.title.__text, "No sales seen with these filters")
   pickValue(page().filters.type, "Any")

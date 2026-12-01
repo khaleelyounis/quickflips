@@ -1929,5 +1929,99 @@ T("explore_late_name_refind: a name arriving while a refind runs (no dirty run's
   ok(fine, "the name event raised no error: " .. tostring(err))
   eq(fs, ",", "the Name text tested with the name")
 end)
+T("explore_late_name_pass_found: a name arriving while a whole pass runs, after its entry's found unit, before the pass's end", function()
+  local name, saved, keep = W.items[9003].name, QF.db.names[9003], QF.db.searches
+  local legs = plate(); legs.name, legs.text, legs.suffixes = "Zed legs", "zzz", {}
+  QF.db.searches = { plate(), legs }
+  W.items[9003].name, QF.db.names[9003] = nil, nil
+  local clock, dps = 0, G.debugprofilestop
+  G.debugprofilestop = function() clock = clock + 2.5; return clock end -- one unit per frame
+  local realSF, hit = Core.searchFinds, false
+  Core.searchFinds = function(s, q, it)
+    if it.sfx == "of the Monkey" and it.class == 4 and it.sub == 4 and it.name == nil then hit = true end
+    return realSF(s, q, it)
+  end
+  X.stale = true; click(tab("Snipe")); click(tab("Explore")) -- a whole pass
+  for _ = 1, 20000 do if hit then break end; pump(1) end
+  local running = X.state == "running"
+  W.items[9003].name = name; fire("GET_ITEM_INFO_RECEIVED", 9003, true)
+  Core.searchFinds = realSF
+  G.debugprofilestop = dps; pump()
+  local fs = entry("9003|of the Monkey").fs
+  QF.db.searches, QF.db.names[9003] = keep, saved
+  X.stale = true; show()
+  ok(hit, "the pass found 9003's entry while nameless"); ok(running, "before the pass's end")
+  eq(fs, ",", "the entry's Name text tested with the late name")
+end)
+T("explore_late_name_refind_found: a name arriving while a refind runs, after its entry's found unit", function()
+  local name, saved, keep = W.items[9003].name, QF.db.names[9003], QF.db.searches
+  local legs = plate(); legs.name, legs.text, legs.suffixes = "Zed legs", "zzz", {}
+  QF.db.searches = { plate(), legs }
+  W.items[9003].name, QF.db.names[9003] = nil, nil
+  X.stale = true; show()
+  eq(entry("9003|of the Monkey").fs, ",2,", "nameless")
+  local clock, dps = 0, G.debugprofilestop
+  G.debugprofilestop = function() clock = clock + 2.5; return clock end -- one unit per frame
+  local realSF, hit = Core.searchFinds, false
+  Core.searchFinds = function(s, q, it)
+    if it.sfx == "of the Monkey" and it.class == 4 and it.sub == 4 and it.name == nil then hit = true end
+    return realSF(s, q, it)
+  end
+  legs.name = "Zed legs 2" -- a search edit: the next show starts a refind
+  click(tab("Snipe")); click(tab("Explore"))
+  for _ = 1, 2000 do if hit then break end; pump(1) end
+  W.items[9003].name = name; fire("GET_ITEM_INFO_RECEIVED", 9003, true)
+  Core.searchFinds = realSF
+  G.debugprofilestop = dps; pump()
+  local fs = entry("9003|of the Monkey").fs
+  QF.db.searches, QF.db.names[9003] = keep, saved
+  X.stale = true; show()
+  ok(hit, "the refind found 9003's entry while nameless")
+  eq(fs, ",", "the entry's Name text tested with the late name")
+end)
+T("explore_late_name_dirty_repaint: a name arriving while a dirty run of another group runs repaints in the next frame, before the run's end", function()
+  local name, saved = W.items[9003].name, QF.db.names[9003]
+  W.items[9003].name, QF.db.names[9003] = nil, nil
+  X.stale = true; show()
+  selectView(2)
+  local function nameRow()
+    for _, r in ipairs(shownRows(page().under)) do if r.item.key == "9003|of the Monkey" then return plain(r.name.__text) end end
+  end
+  local before = nameRow()
+  local clock, dps = 0, G.debugprofilestop
+  G.debugprofilestop = function() clock = clock + 2.5; return clock end -- one unit per frame
+  within("event", nil, QF.fire, QF.onLive, 9001) -- an answer for the leather chests: a dirty run of their group
+  pump(1)
+  local entries = X.entries
+  W.items[9003].name = name; fire("GET_ITEM_INFO_RECEIVED", 9003, true)
+  pump(1)
+  local row, running = nameRow(), X.entries == entries
+  G.debugprofilestop = dps; pump()
+  QF.db.names[9003] = saved
+  X.stale = true; show()
+  selectView(1)
+  eq(before, "Item 9003 of the Monkey", "nameless"); ok(running, "the run still running")
+  eq(row, "Templar Legplates of the Monkey", "named in the next frame")
+end)
+T("explore_late_name_dirty_old_rows: a name arriving while a dirty run re-judges its item tests the Name text on the rows still shown", function()
+  local name, saved, keep = W.items[9003].name, QF.db.names[9003], QF.db.searches
+  local legs = plate(); legs.name, legs.text, legs.suffixes = "Zed legs", "zzz", {}
+  QF.db.searches = { plate(), legs }
+  W.items[9003].name, QF.db.names[9003] = nil, nil
+  X.stale = true; show()
+  local old = entry("9003|of the Monkey")
+  local fs0 = old.fs
+  local clock, dps = 0, G.debugprofilestop
+  G.debugprofilestop = function() clock = clock + 2.5; return clock end -- one unit per frame
+  within("event", nil, QF.fire, QF.onLive, 9003) -- 9003's own group: a dirty run re-judges it
+  pump(1)
+  W.items[9003].name = name; fire("GET_ITEM_INFO_RECEIVED", 9003, true)
+  local fs, still = old.fs, entry("9003|of the Monkey") == old
+  G.debugprofilestop = dps; pump()
+  QF.db.searches, QF.db.names[9003] = keep, saved
+  X.stale = true; show()
+  eq(fs0, ",2,", "nameless"); ok(still, "the old row still shown")
+  eq(fs, ",", "the old row's Name text tested with the late name")
+end)
 print(("glue_explore_test: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

@@ -1474,9 +1474,17 @@ T("explore_states: stale at 3 and 4 days, filters with no result and their sugge
   eq(entry("9003|of the Monkey").fs, ",", "the name arrived: found again with it, at once")
   eq(n, 0, "no repaint inside the burst"); eq(nameRow(), "Item 9003 of the Monkey")
   pump(1)
-  Core.exploreGroups = real
   eq(n, 1, #ids .. " names: one repaint"); ok(#ids > 1, "a burst")
   eq(nameRow(), "Templar Legplates of the Monkey")
+  -- a later name in a later frame repaints again
+  X.names[9003], W.items[9003].name = nil, "Gilded Legplates"
+  fire("GET_ITEM_INFO_RECEIVED", 9003, true)
+  eq(n, 1); eq(nameRow(), "Templar Legplates of the Monkey")
+  pump(1)
+  Core.exploreGroups = real
+  eq(n, 2, "a later name: a second repaint")
+  eq(nameRow(), "Gilded Legplates of the Monkey")
+  W.items[9003].name = name
   pump()
   QF.db.searches[2] = nil
   selectView(1)

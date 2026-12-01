@@ -1619,13 +1619,13 @@ local function armorType(sub) return C.TYPE_NAMES[sub] and sub or 0 end
 -- The ideas among Explore's entries (cheapest other listing at or under fair, Some+): at most F.maxPct of fair and
 -- F.minProfit profit (entry.gain - entry.p), then quality, type (F.cls, F.sub; armor's Jewelry & other holds every
 -- other subclass), slot (Robe as Chest), required level (unknown is out once set), suffix ("0": none), Like (a ",i,"
--- found by that search, or "flipped": F.flipped[key]). Profit order, then key.
-function C.exploreFilter(entries, F)
+-- found by that search, or "flipped": F.flipped[key]). Profit order, then key; unsorted: in the entries' order (a
+-- caller that sorts or groups them itself skips the sort: over every candidate it is most of a refilter's time).
+function C.exploreFilter(entries, F, unsorted)
   local out = {}
   for _, e in ipairs(entries) do
-    local sub = e.class == 4 and armorType(e.sub) or e.sub
     if e.p <= F.maxPct * e.v and e.gain - e.p >= F.minProfit and (e.q or 0) >= (F.qmin or 0)
-      and (not F.cls or (e.class == F.cls and (F.sub == nil or sub == F.sub)))
+      and (not F.cls or (e.class == F.cls and (F.sub == nil or (e.class == 4 and armorType(e.sub) or e.sub) == F.sub)))
       and (not F.inv or (e.inv == 20 and 5 or e.inv) == F.inv)
       and (not (F.reqLo or F.reqHi) or (e.req and e.req >= (F.reqLo or 0) and e.req <= (F.reqHi or math.huge)))
       and (not F.sfx or (F.sfx == "0" and e.sfx == nil) or e.sfx == F.sfx)
@@ -1633,6 +1633,7 @@ function C.exploreFilter(entries, F)
       out[#out + 1] = e
     end
   end
+  if unsorted then return out end
   table.sort(out, function(a, b)
     local x, y = a.gain - a.p, b.gain - b.p
     if x ~= y then return x > y end
@@ -1665,14 +1666,15 @@ end
 -- A price gap in one item + suffix: the cheapest k (1-3) at most 60% of the next listing, which is within 110% of
 -- fair; relist 1s under it; profit = k x (relist less the cut and one lost deposit) - what the k cost. The k with
 -- the most profit at or over minProfit: { k, buy, next, relist, profit }, or nil.
+local PS = { "p", "p2", "p3", "p4" } -- no table per call: refilter tries every candidate
 function C.priceGap(e, cut, minProfit)
-  local ps, best = { e.p, e.p2, e.p3, e.p4 }, nil
+  local best
   for k = 1, 3 do
-    local nx = ps[k + 1]
+    local nx = e[PS[k + 1]]
     if not nx then break end
-    if ps[k] <= 0.6 * nx and nx <= 1.1 * e.v then
+    if e[PS[k]] <= 0.6 * nx and nx <= 1.1 * e.v then
       local relist, buy = nx - 100, 0
-      for i = 1, k do buy = buy + ps[i] end
+      for i = 1, k do buy = buy + e[PS[i]] end
       local profit = k * (math.floor(relist * (1 - cut)) - e.dep) - buy
       if profit >= minProfit and (not best or profit > best.profit) then
         best = { k = k, buy = buy, next = nx, relist = relist, profit = profit }

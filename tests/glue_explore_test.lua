@@ -780,6 +780,41 @@ T("explore_job_slices: 5 ms frames plus one unit; no unit while a scan runs or t
   eq(X.state, "done")
 end)
 
+T("explore_refilter_light: the candidates take one filter pass; gaps and sales are filtered unsorted; the pass's end repaints in a frame of its own", function()
+  X.stale = true; show()
+  local real, seen = Core.exploreFilter, {}
+  Core.exploreFilter = function(list, F, unsorted)
+    seen[#seen + 1] = { all = list == X.entries, unsorted = unsorted }
+    return real(list, F, unsorted)
+  end
+  setBox(page().minProfit, "2")
+  Core.exploreFilter = real
+  local overAll, sorted = 0, 0
+  for _, s in ipairs(seen) do
+    if s.all then overAll = overAll + 1 end
+    if not s.unsorted then sorted = sorted + 1 end
+  end
+  setBox(page().minProfit, "1")
+  -- a frozen clock: every unit fits one frame, then the end (refilter + repaint) runs alone in the next
+  local dps = G.debugprofilestop
+  G.debugprofilestop = function() return 0 end
+  X.stale = true
+  click(tab("Snipe")); click(tab("Explore"))
+  local explore
+  for _, f in ipairs(frames) do if f.__scripts.OnUpdate then explore = f end end
+  local frameN, doneAt
+  for i = 1, 10 do
+    local before = X.done
+    within("onupdate", explore, explore.__scripts.OnUpdate, explore, 0.016)
+    if X.state == "done" then frameN, doneAt = i, before; break end
+  end
+  G.debugprofilestop = dps
+  X.stale = true; show()
+  eq(#seen, 3, "ideas, gaps, sales"); eq(overAll, 1, "one pass over every candidate (the ideas)")
+  eq(sorted, 1, "only the ideas are sorted")
+  eq(frameN, 2, "the end in the second frame"); eq(doneAt, X.total, "every item walked before the end's frame")
+end)
+
 T("explore_fresh_c_on_ledger: a unit after the ledger moved takes a fresh c and memo; the same ledger keeps it", function()
   local clock = 0
   local dps = G.debugprofilestop
@@ -947,6 +982,30 @@ T("explore_event_mid_pass: a live answer during a pass: the pass ends, then its 
   eq(snapshot(), after, "the same entries as a whole pass")
   QF.db.live.F["9001"] = nil; QF.fairChanged()
   X.stale = true; show()
+end)
+
+T("explore_search_levels: a saved search's required levels decide what it finds, Like and Not in your searches", function()
+  local s = plate()
+  s.minLevel = 51 -- the Defender is req. 50
+  QF.db.searches = { s }
+  X.stale = true; show()
+  eq(entry("9004|of the Defender").fs, ",", "under Plate's 51")
+  s.minLevel, s.maxLevel = 45, 49
+  X.stale = true; show()
+  eq(entry("9004|of the Defender").fs, ",", "over Plate's 49")
+  selectView(2)
+  local shown = false
+  for _, r in ipairs(shownRows(page().under)) do
+    if r.item.key == "9004|of the Defender" then for _, b in ipairs(r.badges) do if b.kind == "notin" then shown = b.__shown end end end
+  end
+  eq(shown, true, "Not in your searches")
+  pickValue(page().filters.like, "Plate")
+  eq(page().card.title.__text, "No underpriced listings match these filters", "Like Plate finds nothing at 45-49")
+  pickValue(page().filters.like, "None")
+  selectView(1)
+  QF.db.searches = { plate() }
+  X.stale = true; show()
+  eq(entry("9004|of the Defender").fs, ",1,", "45-60 finds it")
 end)
 
 T("explore_snipe_it_one_request: one SendSearchQuery on the generic key, Buyout sort; Snipe shown; the entry from Explore", function()
@@ -1132,6 +1191,11 @@ T("explore_like: Like Plate keeps what Plate finds with its limits; None restore
   eq(table.concat(keys, ","), "9004|of the Defender", "only what Plate finds")
   pickValue(P.filters.like, "None")
   eq(P.atMost.__text, "60"); eq(P.minProfit.__text, "2", "the earlier values back")
+  pickValue(P.filters.like, "Plate")
+  setBox(P.atMost, "65") -- changed while Like is on: it stays at None; the unchanged Min profit goes back
+  pickValue(P.filters.like, "None")
+  eq(P.atMost.__text, "65", "At most changed while Like was on stays"); eq(P.minProfit.__text, "2", "Min profit back")
+  setBox(P.atMost, "60")
   pickValue(P.filters.like, "Plate")
   table.remove(QF.db.searches, 1)
   show()

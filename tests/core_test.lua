@@ -2094,6 +2094,9 @@ T("searchFinds_plate: the six cases with their steps, and the closest-search wor
   open.text, open.ilvlMin, open.ilvlMax = "", 50, 60
   mk.ilvl = 61; eq(f(open, PLATE_Q, mk), "false,ilvl", "item level over")
   mk.ilvl = 55; eq(f(open, PLATE_Q, mk), "true", "item level inside")
+  mk.ilvl = 50; eq(f(open, PLATE_Q, mk), "true", "the lowest item level is in (Snipe's own test is <)")
+  mk.ilvl = 60; eq(f(open, PLATE_Q, mk), "true", "the highest item level is in (Snipe's own test is >)")
+  mk.ilvl = 49; eq(f(open, PLATE_Q, mk), "false,ilvl", "item level under")
   mk.ilvl = nil; eq(f(open, PLATE_Q, mk), "true", "an unknown item level passes")
   -- a robe passes a chest search (armorFilters adds Robe beside Chest)
   eq(f({ suffixes = {} }, { classes = { { classID = 4, subClassID = 1, inventoryType = 5 }, { classID = 4, subClassID = 1, inventoryType = 20 } } },
@@ -2170,6 +2173,9 @@ T("exploreFilter_order_and_filters: profit order, ties by key, each filter alone
   eq(keys({ like = "flipped", flipped = { ["1|of the Monkey"] = true } }), "1|of the Monkey", "Like flipped")
   eq(keys({ minProfit = 60676 }), "", "min profit is >= (60,675 is the best)")
   eq(keys({ minProfit = 60675 }), "1|of the Monkey")
+  local t = {}
+  for _, e in ipairs(C.exploreFilter(all, { maxPct = 0.6, minProfit = 0 }, true)) do t[#t + 1] = e.key end
+  eq(table.concat(t, " "), "2|0 3|of Agility 1|of the Monkey 0|of Agility 5|0", "unsorted: the entries' order")
 end)
 
 T("exploreGroups_board: the Leather chests group, totals, sort, notIn", function()

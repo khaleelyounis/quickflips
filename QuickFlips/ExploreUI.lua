@@ -210,6 +210,10 @@ function UNIT.found(j) -- which saved searches find each new entry and sale (6.4
   j.fi = j.fi + 1
   local x = j.found[j.fi]
   if x then x.fs = findsOf(x, j.qs); return end
+  j.phase = "show"
+end
+
+function UNIT.show(j) -- the end: the refilter and repaint, alone in a frame of their own (run)
   J = nil
   job:SetScript("OnUpdate", nil)
   X.state = "done"
@@ -228,9 +232,11 @@ end
 local function run()
   if (QF.scanState and QF.scanState().running) or (QF.jobRunning and QF.jobRunning()) then return end -- never their frame
   local led = QF.ledger and QF.ledger() -- once a frame, outside the 5 ms: its 60 s rebuild is not a unit's
-  local t0 = debugprofilestop()
+  local t0, ran = debugprofilestop(), false
   while J and debugprofilestop() - t0 < 5 do
     local j = J
+    if ran and j.phase == "show" then break end -- the repaint opens the next frame, not after 5 ms of units
+    ran = true
     if not j.c or (led and led ~= j.c.led) then j.c = newCtx() end -- the ledger moved: a fresh c (5.4)
     UNIT[j.phase](j)
   end
@@ -356,11 +362,12 @@ local function refilter()
   L.ideas = Core.exploreFilter(X.entries, filterOf())
   L.groups = Core.exploreGroups(L.ideas)
   L.gaps = {}
-  local cut = QF.db.opt.cut[X.house]
-  for _, e in ipairs(Core.exploreFilter(X.entries, filterOf(true, true))) do -- Min profit applies to the gap's own profit
+  local cut, has, gapOf = QF.db.opt.cut[X.house], {}, {}
+  for _, e in ipairs(X.entries) do -- the gaps first (a few), then the filters on them; Min profit is the gap's own
     local g = e.p2 and Core.priceGap(e, cut, F.minProfit)
-    if g then L.gaps[#L.gaps + 1] = { e = e, gap = g, key = e.key } end
+    if g then has[#has + 1], gapOf[e] = e, g end
   end
+  for _, e in ipairs(Core.exploreFilter(has, filterOf(true, true), true)) do L.gaps[#L.gaps + 1] = { e = e, gap = gapOf[e], key = e.key } end
   table.sort(L.gaps, function(a, b)
     if a.gap.profit ~= b.gap.profit then return a.gap.profit > b.gap.profit end
     return a.key < b.key
@@ -369,7 +376,7 @@ local function refilter()
   for _, s in ipairs(X.sales) do all[#all + 1] = s end
   for _, s in ipairs(ownSales()) do all[#all + 1] = s end
   L.sales = #all
-  local kept, list = Core.exploreFilter(all, filterOf(true, true)), {}
+  local kept, list = Core.exploreFilter(all, filterOf(true, true), true), {}
   for i, s in ipairs(kept) do list[i] = { d = s.d, p = s.price, g = s.g, own = s.own } end
   L.sells = Core.sellsFast(list, QF.today())
   if V.open then

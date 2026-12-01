@@ -581,7 +581,7 @@ The draft is `docs/V2_PHASE5_TEST.md` (steps: Where | Do this | Looks right if).
 
 ---
 
-## 19. Merge with phase 4 (Price check, built in parallel)
+## 19. Merge with phase 4 (Price check, built in parallel; as merged: section 24)
 Both phases edit these; the merge keeps both changes:
 - `UI.lua:1467` `TABS`: `{ "snipe", "Snipe" }, { "explore", "Explore" }, { <phase 4's key>, "Price check" }, { "sell", "Sell" }, { "ledger", "Ledger" }`.
 - `UI.lua:2813` `REHOSTED`: empty after both, so it and its use in the page loop (`UI.lua:2814-2819`) go.
@@ -672,3 +672,11 @@ Deviations from the mockup (and why):
 - **The pick list** opens under its button's right edge when it would pass the panel (the Suffix button).
 - **Tests:** `fresh_install_explore` is in `tests/glue_explore_test.lua` (a mocked full scan, then the pass), the no-scan card is also checked in `tests/glue_fresh_test.lua`; `p13_lines_identical` is checked at the build by a sorted `git grep` of `C_AuctionHouse.`, `OnClick`, `PostClick`, `hooksecurefunc` and `CreateFrame` against `f1f056e` (only additions in ExploreUI.lua; nothing changed); `caps_still_work` uses 298g spent and a 2g 50s armed buy. `QF.explore.titleOf` is exported for the group-title test. The layout preview renders Size 100% only (it has no size option).
 - **One idea name per item + suffix name**: a listing whose suffix part is not learned is left out and counted, as 4 says; pets are counted as done items.
+
+## 24. As merged with phase 4 (0.3.0)
+- **One "would a saved search return this listing" test:** `C.searchFinds` as `docs/V2_PHASE5_SPEC.md` 6.4 defines it, in Core.lua beside `C.searchWants`, tested by phase 5's `searchFinds_plate` (phase 4's copy and its test are gone; their "an unknown item level passes" case is in phase 5's test). Price check's `QF.searchesFor(it)` (Sniper.lua) loops over the saved searches with it; Explore calls it with its own cached query.
+- **Phase 5's deletions stand:** Scan.lua's judge phase and its deal, flood and hour lists, `QF.hours`, `QF.observed`, `QF.mineAt`, `QF.ideas`, `Core.pushTop`, `Core.floodRatio`, the hour helpers (`Core.pruneDays` among them), `S.onOwned` and `S.statusOf`. Phase 4's `finish` trims `db.scanAt` to `keepDays` with its own one-line loop, since `Core.pruneDays` is gone. The defaults gain `names` and `scanAt` and lose `hours` and `dismissed`.
+- **Sniper.lua `onItem`:** phase 5's one `o.onlySfx` path (by suffix name, with the `othersfx` status); Price check's entries set `onlySfx` too.
+- **UI.lua:** `TABS` is Snipe, Explore, Price check, Sell, Ledger; every page is v2, so `REHOSTED` and its 16 px offset are gone (each page `SetAllPoints`); both build calls stay. **SellUI.lua** keeps `S.onLive` (Price check's repaint) and loses `S.onOwned`; Data.lua's `QF.onLive` (Explore's dirty marks) stays beside it.
+- **QuickFlips.toc:** `PriceUI.lua` in `MarketUI.lua`'s place, `ExploreUI.lua` in `IdeasUI.lua`'s, `Ideas.lua` gone; `## Version: 0.3.0`. README.txt lists the tabs in that order.
+- **Tests:** `glue_fresh_test.lua` opens Explore and Price check from a blank DB; `glue_sniper_ui_test.lua` checks the five tabs in order and that no text names Market or Ideas; `glue_data_scan_test.lua` is phase 5's with phase 4's `db.names` / `db.scanAt` test; `glue_integration_test.lua` keeps phase 4's Price check tests (the third tab, after Explore); the layout preview drops the Market states and their fixture lists.

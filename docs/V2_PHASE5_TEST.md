@@ -1,6 +1,6 @@
 # QuickFlips checklist (Explore)
 
-The Ideas tab is now **Explore**: a flip finder over your whole last scan. It lists every item + suffix whose cheapest listing sits well under what it usually sells for, groups them by type, slot, quality and level (most profit first), marks the ones your saved searches would never find ("Not in your searches"), and shows price gaps and the groups that sell fastest. Everything in Explore reads your saved scan and sends nothing, except three buttons: **Snipe it** (1 search), **Search in Snipe** (1 search) and **Scan now** (1 scan). The fair value is the same one Sell, Snipe and the tooltip show.
+In QuickFlips 0.3.0 the Ideas tab is now **Explore** (the Market tab became Price check, which has its own checklist, `docs/V2_PHASE4_TEST.md`): a flip finder over your whole last scan. It lists every item + suffix whose cheapest listing sits well under what it usually sells for, groups them by type, slot, quality and level (most profit first), marks the ones your saved searches would never find ("Not in your searches"), and shows price gaps and the groups that sell fastest. Everything in Explore reads your saved scan and sends nothing, except three buttons: **Snipe it** (1 search), **Search in Snipe** (1 search) and **Scan now** (1 scan). The fair value is the same one Sell, Snipe and the tooltip show.
 
 ## Before you start
 1. Type `/console scriptErrors 1` once, so any Lua error shows on screen.
@@ -15,7 +15,7 @@ Every step sends nothing to the server except the click it names.
 | # | Where | Do this | Looks right if (write down what the step asks for) |
 |---|---|---|---|
 | 1 | login | Log in (not a /reload) with the login summary on | the "Since yesterday" line as before; no line about Ideas or suggestions; if you hold stale lots: "N stale lots in Ledger > Unsold: held over a week or posted 3 times." |
-| 2 | at the AH | Open the AH, look at the bottom tabs (nothing sent) | the second tab reads **Explore**; no tab reads Ideas |
+| 2 | at the AH | Open the AH, look at the bottom tabs (nothing sent) | the tabs read Snipe, **Explore**, Price check, Sell, Ledger; no tab reads Ideas or Market |
 | 3 | Explore | Click **Explore** (nothing sent) | the top line reads "Reading your last scan: N% (X of Y items). Sends nothing." and climbs; the game stays smooth (no stutter, no freeze); within about 10 seconds the views fill. **Write down** about how many seconds it took. **Screenshot 1** when it is done |
 | 4 | Explore | Look at **Where the flips are** (nothing sent) | the top line reads "Ideas found in your last scan of N listings: ..." with your scan's count; groups like "Plate legs · Uncommon · req. 50-54" with "Best: <item> at N% of fair, +Xg", a count and "about, in total"; sorted by total profit, largest first; groups your searches miss carry a blue **Not in your searches** (or "N not in your searches") |
 | 5 | Explore | Hover a **Not in your searches** badge (nothing sent) | it names your closest search and what it wants (for an off-suffix plate item: "your Plate search, which wants of the Champion, ..."); a group your Plate search does find has no badge |
@@ -49,5 +49,6 @@ Every step sends nothing to the server except the click it names.
 - Anything that looked wrong, with its step number.
 
 ## Change log
+- Revision 4: the merged 0.3.0 build with Price check: step 2 names all five tabs.
 - Revision 3: the build (no step changed).
 - Revision 2: step 3 progress words; step 10 names the detail strip's Snipe it; step 13 the quality button has no label; step 16 the gap's Snipe it; step 20 uses step 10's answer instead of a rare bag item; step 22 Spent today is on the Ledger card's tooltip and needs under 299g spent today; step 24 a long suffix.

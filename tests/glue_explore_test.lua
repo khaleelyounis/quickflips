@@ -1055,6 +1055,7 @@ T("explore_snipe_it_closed_busy: closed: disabled, a forced click sends nothing;
   eq(plain(page().footnote.__text), "A commodity: buy it in Blizzard's Buy tab.")
   W.keyInfo[9001] = nil
   fire("AUCTION_HOUSE_CLOSED")
+  eq(page().detail.snipe.__enabled, false, "the AH closes: Snipe it greyed at once")
   slash("ledger") -- floating
   click(tab("Explore")); pump()
   eq(page().__shown, true, "Explore works away from the AH")
@@ -1064,6 +1065,7 @@ T("explore_snipe_it_closed_busy: closed: disabled, a forced click sends nothing;
   onClick(page().detail.snipe)
   eq(sent(), s0, "a forced click sends nothing")
   fire("AUCTION_HOUSE_SHOW")
+  eq(page().detail.snipe.__enabled, true, "the AH opens: Snipe it ready at once")
   click(tab("Explore")); pump()
 end)
 
@@ -1502,8 +1504,10 @@ T("explore_states: stale at 3 and 4 days, filters with no result and their sugge
     fire("GET_ITEM_INFO_RECEIVED", 9003, true); pump(1); eq(c, 1, "still no name: no repaint")
     click(tab("Snipe"))
     X.names[9003], W.items[9003].name = nil, "Hidden Legplates"
+    entry("9003|of the Monkey").fs = ",2," -- as a pass with no name left it
     fire("GET_ITEM_INFO_RECEIVED", 9003, true)
     click(tab("Explore")); eq(nameRow(), "Hidden Legplates of the Monkey", "a name while hidden is kept")
+    eq(entry("9003|of the Monkey").fs, ",", "and its searches found again while hidden")
     Core.exploreGroups = real3
     W.items[9003].name, X.names[9003] = name, name
     pump()
@@ -1511,10 +1515,11 @@ T("explore_states: stale at 3 and 4 days, filters with no result and their sugge
   do -- a late name updates every entry of its item
     local n1, s1, keep = W.items[9001].name, QF.db.names[9001], QF.db.searches
     local lea = plate(); lea.name, lea.text, lea.suffixes, lea.classes, lea.minLevel, lea.maxLevel = "Lea", "zzz", {}, { 4, { class = 4, sub = 2 } }, 30, 40
-    QF.db.searches = { lea }; W.items[9001].name, QF.db.names[9001] = nil, nil; X.stale = true; show()
-    eq(entry("9001|of Agility").fs .. " " .. entry("9001|of the Monkey").fs, ",1, ,1,", "no name yet: the text test is skipped")
+    local lea2 = plate(); lea2.name, lea2.suffixes, lea2.classes, lea2.minLevel, lea2.maxLevel = "Lea2", {}, lea.classes, 30, 40
+    QF.db.searches = { lea, lea2 }; W.items[9001].name, QF.db.names[9001] = nil, nil; X.stale = true; show()
+    eq(entry("9001|of Agility").fs .. " " .. entry("9001|of the Monkey").fs, ",1,2, ,1,2,", "no name yet: the text test is skipped")
     W.items[9001].name = n1; fire("GET_ITEM_INFO_RECEIVED", 9001, true)
-    eq(entry("9001|of Agility").fs .. " " .. entry("9001|of the Monkey").fs, ", ,", "the name lacks the text: both entries lose the search")
+    eq(entry("9001|of Agility").fs .. " " .. entry("9001|of the Monkey").fs, ",2, ,2,", "the name lacks the text: both entries lose that search, keep the other")
     QF.db.searches, QF.db.names[9001] = keep, s1; X.stale = true; show()
   end
   QF.db.searches[2] = nil

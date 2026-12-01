@@ -1810,13 +1810,13 @@ T("explore_late_name_dirty_race: a name arriving after a dirty run found its ite
   end
   within("event", nil, QF.fire, QF.onLive, 9003) -- 9003's own group: a dirty run re-judges it
   for _ = 1, 2000 do if hit then break end; pump(1) end
-  ok(hit, "the dirty run found 9003's new entry")
   W.items[9003].name = name; fire("GET_ITEM_INFO_RECEIVED", 9003, true)
   Core.searchFinds = realSF
   G.debugprofilestop = dps; pump()
   local fs = entry("9003|of the Monkey").fs
   QF.db.searches, QF.db.names[9003] = keep, saved
   X.stale = true; show()
+  ok(hit, "the dirty run found 9003's new entry")
   eq(fs, ",", "the new entry's Name text tested with the late name")
 end)
 T("explore_late_name_dirty_race_two: a late name during a dirty run tests the Name text on every new entry of the item", function()
@@ -1836,14 +1836,98 @@ T("explore_late_name_dirty_race_two: a late name during a dirty run tests the Na
   end
   within("event", nil, QF.fire, QF.onLive, 9001) -- 9001's group: a dirty run re-judges both its entries
   for _ = 1, 2000 do if hits["of Agility"] and hits["of the Monkey"] then break end; pump(1) end
-  ok(hits["of Agility"] and hits["of the Monkey"], "the dirty run found both new entries")
   W.items[9001].name = name; fire("GET_ITEM_INFO_RECEIVED", 9001, true)
   Core.searchFinds = realSF
   G.debugprofilestop = dps; pump()
   local fs = entry("9001|of Agility").fs .. " " .. entry("9001|of the Monkey").fs
   QF.db.searches, QF.db.names[9001] = keep, saved
   X.stale = true; show()
+  ok(hits["of Agility"] and hits["of the Monkey"], "the dirty run found both new entries")
   eq(fs, ",2, ,2,", "both: Lea's Name text tested, Lea2 still finds them")
+end)
+T("explore_late_name_dirty_new_entry: a late name during a dirty run, for an item that had no entry before the run", function()
+  local name, saved, keep, realFair = W.items[9003].name, QF.db.names[9003], QF.db.searches, QF.fair
+  local legs = plate(); legs.name, legs.text, legs.suffixes = "Zed legs", "zzz", {}
+  QF.db.searches = { plate(), legs }
+  W.items[9003].name, QF.db.names[9003] = nil, nil
+  QF.fair = function(hk, id, ...) -- the whole pass: 9003 is no candidate
+    local f = realFair(hk, id, ...)
+    if id == 9003 then return { v = 1, ev = f.ev, st = f.st } end
+    return f
+  end
+  X.stale = true; show()
+  QF.fair = realFair
+  local before, grouped = X.byId[9003], X.groupOf[9003] ~= nil
+  local clock, dps = 0, G.debugprofilestop
+  G.debugprofilestop = function() clock = clock + 2.5; return clock end -- one unit per frame
+  local realSF, hit = Core.searchFinds, false
+  Core.searchFinds = function(s, q, it)
+    if it.sfx == "of the Monkey" and it.class == 4 and it.sub == 4 and it.name == nil then hit = true end
+    return realSF(s, q, it)
+  end
+  within("event", nil, QF.fire, QF.onLive, 9003) -- a dirty run judges 9003 again, now a candidate
+  for _ = 1, 2000 do if hit then break end; pump(1) end
+  W.items[9003].name = name
+  local fine, err = pcall(fire, "GET_ITEM_INFO_RECEIVED", 9003, true)
+  Core.searchFinds = realSF
+  G.debugprofilestop = dps; pump()
+  local e = entry("9003|of the Monkey")
+  local fs = e and e.fs
+  QF.db.searches, QF.db.names[9003] = keep, saved
+  X.stale = true; show()
+  eq(before, nil, "no entry before the run"); ok(grouped, "in the pass"); ok(hit, "the dirty run found its new entry")
+  ok(fine, "the name event raised no error: " .. tostring(err))
+  eq(fs, ",", "the new entry's Name text tested with the late name")
+end)
+T("explore_late_name_dirty_show_frame: a name arriving in the frame between a dirty run's last found unit and its end", function()
+  local name, saved, keep = W.items[9003].name, QF.db.names[9003], QF.db.searches
+  local legs = plate(); legs.name, legs.text, legs.suffixes = "Zed legs", "zzz", {}
+  QF.db.searches = { plate(), legs }
+  W.items[9003].name, QF.db.names[9003] = nil, nil
+  X.stale = true; show()
+  eq(entry("9003|of the Monkey").fs, ",2,", "nameless")
+  local clock, dps = 0, G.debugprofilestop
+  G.debugprofilestop = function() clock = clock + 2.5; return clock end -- one unit per frame
+  local realSF, hit, n = Core.searchFinds, false, 0
+  Core.searchFinds = function(s, q, it)
+    n = n + 1
+    if it.sfx == "of the Monkey" and it.class == 4 and it.sub == 4 and it.name == nil then hit = true end
+    return realSF(s, q, it)
+  end
+  within("event", nil, QF.fire, QF.onLive, 9003) -- 9003's own group: a dirty run re-judges it
+  for _ = 1, 2000 do if hit then break end; pump(1) end
+  local entries, window = X.entries, false
+  for _ = 1, 2000 do -- the first frame with no found unit ends the found phase; the run's end is the next frame
+    local n0 = n; pump(1)
+    if X.entries ~= entries then break end
+    if n == n0 then window = true; break end
+  end
+  W.items[9003].name = name; fire("GET_ITEM_INFO_RECEIVED", 9003, true)
+  Core.searchFinds = realSF
+  G.debugprofilestop = dps; pump()
+  local fs = entry("9003|of the Monkey").fs
+  QF.db.searches, QF.db.names[9003] = keep, saved
+  X.stale = true; show()
+  ok(hit, "the dirty run found 9003's new entry"); ok(window, "the name came before the run's end")
+  eq(fs, ",", "the new entry's Name text tested with the late name")
+end)
+T("explore_late_name_refind: a name arriving while a refind runs (no dirty run's entries)", function()
+  local name, saved, keep = W.items[9003].name, QF.db.names[9003], QF.db.searches
+  local legs = plate(); legs.name, legs.text, legs.suffixes = "Zed legs", "zzz", {}
+  QF.db.searches = { plate(), legs }
+  W.items[9003].name, QF.db.names[9003] = nil, nil
+  X.stale = true; show()
+  eq(entry("9003|of the Monkey").fs, ",2,", "nameless")
+  legs.name = "Zed legs 2" -- a search edit: the next show starts a refind
+  click(tab("Snipe")); click(tab("Explore")) -- no frame yet: the refind is running
+  W.items[9003].name = name
+  local fine, err = pcall(fire, "GET_ITEM_INFO_RECEIVED", 9003, true)
+  pump()
+  local fs = entry("9003|of the Monkey").fs
+  QF.db.searches, QF.db.names[9003] = keep, saved
+  X.stale = true; show()
+  ok(fine, "the name event raised no error: " .. tostring(err))
+  eq(fs, ",", "the Name text tested with the name")
 end)
 print(("glue_explore_test: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

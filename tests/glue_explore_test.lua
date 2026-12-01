@@ -1188,6 +1188,11 @@ T("explore_search_in_snipe: one SendBrowseQuery; a temporary Sells fast search o
   W.ready = true
   click(page().sellsBar.search)
   eq(count("C_AuctionHouse.SendBrowseQuery"), b0 + 1, "one browse")
+  local q = lastCall("C_AuctionHouse.SendBrowseQuery").args[1]
+  local cls = {}
+  for _, c in ipairs(q.itemClassFilters) do cls[#cls + 1] = c.classID .. "." .. tostring(c.subClassID) .. "." .. tostring(c.inventoryType) end
+  eq(table.concat(cls, ","), "4.2.5,4.2.20", "leather chests (robes too)"); eq(q.minLevel .. "-" .. q.maxLevel, "35-39", "the band")
+  eq(#q.filters .. ":" .. tostring(q.filters[1]), "1:" .. G.Enum.AuctionHouseFilter.UncommonQuality, "the group's quality")
   local s = QF.snipe.current
   eq(s.name, "Sells fast: Leather chests · Uncommon · req. 35-39")
   for k, v in pairs(QF.ui.blank()) do ok(s[k] ~= nil, "blank()'s " .. k) end
@@ -1199,6 +1204,15 @@ T("explore_search_in_snipe: one SendBrowseQuery; a temporary Sells fast search o
   eq(#QF.snipe.all, 1, "its page judged")
   eq(QF.ui.pages.snipe.__shown, true)
   click(tab("Explore")); pump()
+  QF.db.suffixSeen["of the Whale"] = W.time -- the sales' suffix in the Suffix pick list
+  pickValue(page().filters.sfx, "of the Whale")
+  for _, r in ipairs(shownRows(page().sells)) do if r.item.g == "4.2.5.2.35" then click(r) end end
+  click(page().sellsBar.search)
+  eq(count("C_AuctionHouse.SendBrowseQuery"), b0 + 2)
+  eq(table.concat(QF.snipe.current.suffixes, ","), "of the Whale", "the Suffix filter reaches the search")
+  click(tab("Explore")); pump()
+  pickValue(page().filters.sfx, "Any")
+  QF.db.suffixSeen["of the Whale"] = nil
 end)
 
 T("explore_gaps_words: the row, meta, story, ladder and sum of the Monkey's gap", function()
@@ -1273,17 +1287,27 @@ T("explore_states: stale at 3 and 4 days, filters with no result and their sugge
   eq(page().groupBar.__shown, false, "emptied: back to All groups")
   setBox(page().atMost, "60")
   -- an uncached base name, filled in when it arrives
-  local name = W.items[9003].name
+  local name, saved = W.items[9003].name, QF.db.names[9003]
   W.items[9003].name = nil
   X.stale = true; show()
   selectView(2)
   local function nameRow()
     for _, r in ipairs(shownRows(page().under)) do if r.item.key == "9003|of the Monkey" then return plain(r.name.__text) end end
   end
+  eq(nameRow(), "Templar Legplates of the Monkey", "a cold cache: the name the scan saved")
+  QF.db.names[9003] = nil
+  local legs = plate(); legs.name, legs.text, legs.suffixes = "Zed legs", "zzz", {} -- a Name text the legs lack
+  QF.db.searches[2] = legs
+  X.stale = true; show()
+  selectView(2)
   eq(nameRow(), "Item 9003 of the Monkey")
+  eq(entry("9003|of the Monkey").fs, ",2,", "no name yet: the text test is skipped")
+  QF.db.names[9003] = saved
   W.items[9003].name = name
   fire("GET_ITEM_INFO_RECEIVED", 9003, true)
   eq(nameRow(), "Templar Legplates of the Monkey")
+  eq(entry("9003|of the Monkey").fs, ",", "the name arrived: found again with it")
+  QF.db.searches[2] = nil
   selectView(1)
 end)
 
@@ -1314,6 +1338,112 @@ T("caps_still_work: an Explore-armed Buy is greyed over the daily and the item c
   table.remove(log)
   QF.fairChanged()
   click(tab("Explore")); pump()
+end)
+
+T("explore_gap_to_price_check: the card names the idea's price; Price check judges the price in its boxes; the preview's Snipe it", function()
+  X.stale = true; show()
+  selectView(3)
+  for _, r in ipairs(shownRows(page().gaps)) do if r.item.key == MONKEY then click(r) end end
+  W.time = W.time + 1
+  click(page().gapDetail.snipe)
+  pump()
+  local d = QF.snipe.opened
+  eq(plain(QF.ui.pages.snipe.body.card.text.__text):match("Monkey, (.-) at your last scan"), m(19500, "price"),
+    "the card: the idea's price, not the gap's 2nd listing")
+  local pc = QF.ui.pages.price
+  click(QF.ui.pages.snipe.body.detail.market)
+  local P = pc.P
+  eq(P.item.price, 30000, "the boxes: the gap's row.min"); eq(P.f, d.f, "the entry's fair value")
+  local v = QF.verdict(30000, P.f, P.rule, P.c, P.fx.vendor)
+  eq(P.v.pct, v.pct); eq(P.v.profit, v.profit, "the verdict at 30,000, not Explore's at 19,500")
+  ok(plain(pc.head.line.__text):find(plain(QF.money(v.profit, "signed")), 1, true), "the line's profit: " .. plain(pc.head.line.__text))
+  -- the preview's Snipe it sends for the preview's selected row
+  click(tab("Explore")); pump()
+  selectView(1)
+  for _, r in ipairs(shownRows(page().groups)) do if r.item.n >= 2 then click(r); break end end
+  local rows = shownRows(page().preview.rows)
+  ok(#rows >= 2, "a preview of 2 or more")
+  click(rows[2])
+  local e, q0 = rows[2].item, count("C_AuctionHouse.SendSearchQuery")
+  W.time = W.time + 1
+  click(page().preview.snipe)
+  eq(count("C_AuctionHouse.SendSearchQuery"), q0 + 1, "one item search")
+  local o = QF.snipe.opened
+  eq(o.id .. "|" .. o.onlySfx .. "|" .. o.row.min, e.id .. "|" .. (e.sfx or "0") .. "|" .. e.p, "the selected preview row, at its own price")
+  click(tab("Explore")); pump()
+end)
+
+T("explore_searches_change_mid_dirty: a dirty run, then the found units of every entry; the strip reads the current searches", function()
+  local leather = plate(); leather.name, leather.classes, leather.minLevel, leather.suffixes = "Leather", { 4, { class = 4, sub = 2 } }, 30, {}
+  QF.db.searches[2] = leather
+  X.stale = true; show()
+  eq(entry("9004|of the Defender").fs, ",1,", "Plate finds the Defender"); eq(entry(MONKEY).fs, ",2,", "Leather the Monkey")
+  selectView(2)
+  for _, r in ipairs(shownRows(page().under)) do if r.item.key == MONKEY then click(r) end end
+  click(tab("Snipe"))
+  QF.recordLive(9001, "of the Monkey", { 50000, 52000 }, 2) -- an answer while hidden: the leather chests dirty
+  table.remove(QF.db.searches, 1) -- Plate deleted: Leather is search 1
+  local okk, err = pcall(function() click(tab("Explore")) end)
+  ok(okk, "no Lua error on the return: " .. tostring(err))
+  eq(plain(page().detail.verdict.__text):match("Your (%a+) search finds it too"), "Leather", "the current searches")
+  ok(not plain(page().detail.verdict.__text):find("00c deposit", 1, true), "the deposit as money words: " .. plain(page().detail.verdict.__text))
+  pump()
+  eq(entry("9004|of the Defender").fs, ",", "not dirty, found again: no search finds it now")
+  eq(entry("9003|of the Monkey").fs, ",", "the plate Monkey neither")
+  for _, x in ipairs(X.entries) do if x.id == 9001 then eq(x.fs, ",1,", x.key .. ": Leather is search 1") end end
+  QF.db.searches = { plate() }; QF.db.live.F = {}; QF.fairChanged()
+  X.stale = true; show()
+end)
+
+T("explore_dirty_keeps_rows: a filter change during a dirty run keeps the old rows; a busy note goes at the next filter", function()
+  X.stale = true; show()
+  selectView(2)
+  local function keys() local t = {}; for _, r in ipairs(shownRows(page().under)) do t[#t + 1] = r.item.key end; return table.concat(t, ",") end
+  local before = keys()
+  local clock, dps = 0, G.debugprofilestop
+  G.debugprofilestop = function() clock = clock + 2.5; return clock end
+  QF.recordLive(9001, "of the Monkey", { 50000, 52000 }, 2)
+  local job
+  for _, f in ipairs(frames) do if f.__scripts.OnUpdate then job = f end end
+  local n = 0
+  while job.__scripts.OnUpdate do -- a frame of the dirty run (2 units), then a filter commit, which refilters
+    within("onupdate", job, job.__scripts.OnUpdate, job, 0.016)
+    if job.__scripts.OnUpdate then
+      n = n + 1
+      setBox(page().minProfit, page().minProfit.__text)
+      eq(keys(), before, "the old rows stay during the dirty run, frame " .. n)
+    end
+  end
+  ok(n >= 3, "frames mid-run: " .. n)
+  G.debugprofilestop = dps
+  pump()
+  eq(#shownRows(page().under) > 0, true)
+  QF.db.live.F = {}; QF.fairChanged()
+  W.ready = false
+  click(page().detail.snipe)
+  eq(plain(page().footnote.__text), "Busy: press again")
+  W.ready = true
+  setBox(page().minProfit, page().minProfit.__text)
+  ok(plain(page().footnote.__text) ~= "Busy: press again", "a number box clears it")
+  W.ready = false
+  click(page().detail.snipe)
+  pickValue(page().filters.sfx, "Any")
+  ok(plain(page().footnote.__text) ~= "Busy: press again", "a filter pick clears it")
+  W.ready = true
+end)
+
+T("explore_auto_select_fresh: an automatic selection takes a fresh value, not one left by an earlier hover", function()
+  X.stale = true; show()
+  selectView(2)
+  local rows = shownRows(page().under)
+  local first = rows[1]
+  for _, r in ipairs(rows) do if r.item.sfx ~= first.item.sfx then click(r); break end end
+  tipOf(first) -- a hover of the row not selected leaves its value
+  local old = first.item.live
+  ok(old ~= nil, "the hover's value")
+  pickValue(page().filters.sfx, first.item.sfx or "No suffix") -- the selected row filtered out: the first is selected for you
+  ok(first.item.live ~= old, "a fresh value at the automatic selection")
+  pickValue(page().filters.sfx, "Any")
 end)
 
 T("explore frames are made once: refreshes, views and filters create nothing", function()

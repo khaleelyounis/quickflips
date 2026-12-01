@@ -2376,7 +2376,7 @@ T("2a /qf stats: snapshot, pair, sales, factors, time left and the saved data's 
   ok(W.said("sales seen: 1 over 1 items in the last 14 days"), "sales line")
   ok(W.said("suffix factors: 0 suffix and type pairs with 10+ samples"), "factors line")
   ok(W.said("time left (last scan): 1: 7, 2: 8, 3: 8, 4: 6, other: 1"), "time-left line: a value outside 1-4 is other")
-  ok(W.said("saved data: about 0.00 MB (history 0.00, snapshot 0.00, items 0.00, sales 0.00, log 0.00, live 0 keys 0.00)"), "size line")
+  ok(W.said("saved data: about 0.00 MB (history 0.00, snapshot 0.00, items 0.00, names 0.00, sales 0.00, log 0.00, live 0 keys 0.00)"), "size line")
   ok(W.said("faction AH 2 items"), "base items only")
   -- phase 3: the last Sell post (open check 12), in its three forms
   ok(W.said("last Sell post: none this session"), "no Sell post yet")
@@ -2394,9 +2394,10 @@ T("2a /qf stats: snapshot, pair, sales, factors, time left and the saved data's 
   local X = login(newWorld(nil))
   X.QF.db.snap.F = { t = X.QF.now(), n = 1, u = "", i = { ["1"] = ("a"):rep(49984) } }
   X.QF.db.log = { { e = ("x"):rep(29989) } }
+  X.QF.db.names = { [1] = ("n"):rep(19984) } -- a 20,000 B name table (never pruned): counted too
   X.env.SlashCmdList.QUICKFLIPS("stats")
   ok(X.said("snapshot: 0 listings in 1 groups over 1 items, about 0.05 MB, 0 min ago"), "snapshot size")
-  ok(X.said("saved data: about 0.08 MB (history 0.00, snapshot 0.05, items 0.00, sales 0.00, log 0.03, live 0 keys 0.00)"), "saved size, log included")
+  ok(X.said("saved data: about 0.10 MB (history 0.00, snapshot 0.05, items 0.00, names 0.02, sales 0.00, log 0.03, live 0 keys 0.00)"), "saved size, log and names included")
 end)
 
 T("two scans with a post made between them: the fair value after the second leaves it out, as Sell, Snipe and the tooltip do", function()

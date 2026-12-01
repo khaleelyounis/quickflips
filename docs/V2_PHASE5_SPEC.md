@@ -680,3 +680,11 @@ Deviations from the mockup (and why):
 - **UI.lua:** `TABS` is Snipe, Explore, Price check, Sell, Ledger; every page is v2, so `REHOSTED` and its 16 px offset are gone (each page `SetAllPoints`); both build calls stay. **SellUI.lua** keeps `S.onLive` (Price check's repaint) and loses `S.onOwned`; Data.lua's `QF.onLive` (Explore's dirty marks) stays beside it.
 - **QuickFlips.toc:** `PriceUI.lua` in `MarketUI.lua`'s place, `ExploreUI.lua` in `IdeasUI.lua`'s, `Ideas.lua` gone; `## Version: 0.3.0`. README.txt lists the tabs in that order.
 - **Tests:** `glue_fresh_test.lua` opens Explore and Price check from a blank DB; `glue_sniper_ui_test.lua` checks the five tabs in order and that no text names Market or Ideas; `glue_data_scan_test.lua` is phase 5's with phase 4's `db.names` / `db.scanAt` test; `glue_integration_test.lua` keeps phase 4's Price check tests (the third tab, after Explore); `glue_explore_test.lua` gains `explore_to_price_check` (Snipe it, then Snipe's "Price check >": the idea's item, suffix and price, the same fair value, nothing sent); the layout preview drops the Market states and their fixture lists.
+
+## 25. After the merge review (0.3.0)
+- **A dirty run builds aside (5.4, decision 17):** its entries, `byId` and `cheap` go in at its end, so a filter change during it lists the old rows.
+- **Saved searches changed during a dirty run:** only a whole pass or a found-only run stamps `X.sig`; a run that ends with `X.sig ~= sigOf()` runs the found units of every entry. The detail strip's "Your ... search finds it too" reads the current searches, so a deleted search is never indexed.
+- **Snipe it's entry** carries `vAt = e.p` (the idea's price, where `v` is judged): Snipe's Explore card names it, and Price check reuses `v` only at that price (a gap's `row.min` is its k-th listing).
+- **An automatic selection** (the first row of a list) takes its fresh value as a click does (8.6).
+- **Base names** come from `db.names` (saved by each scan) before the client cache; when a name arrives later, that item's entries are found again (a saved search's Name text).
+- **Nits:** the deposit in the detail strip is "a 20s deposit"; a filter pick or a number box clears "Busy: press again"; the ledger check runs once a frame, outside the 5 ms loop.

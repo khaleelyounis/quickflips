@@ -152,7 +152,8 @@ local function model()
   for i = 2, #list do P.others[#P.others + 1] = list[i].name end
   P.rule = QF.ruleOf(P.search)
   local vendor = P.fx.vendor
-  P.v = it.price and ((P.reused and it.price == x.row.min and x.v) or QF.verdict(it.price, P.f, P.rule, P.c, vendor)) or nil
+  -- the entry's verdict only at the price it was judged at (an Explore gap's row.min is its k-th listing, v its cheapest)
+  P.v = it.price and ((P.reused and it.price == (x.vAt or x.row.min) and x.v) or QF.verdict(it.price, P.f, P.rule, P.c, vendor)) or nil
   P.good = QF.goodBuy(P.f, P.rule, P.c, vendor)
 end
 
@@ -204,6 +205,12 @@ local function armed()
   local st, t = QF.snipe, QF.snipe.target
   return P.deal ~= nil and st.opened == P.deal and t ~= nil and GetTime() - t.t <= 120
 end
+-- The armed listing judged at its own price, as Snipe judges a row (QF.fair leaves that listing out of its key): its Good
+-- buy up to and fair value. The page's own fair value counts the listing, so a lone cheap one would drag it down to itself.
+local function targetGood(t)
+  local f = QF.fair(tostring(P.item.id), P.item.id, P.c, t.buyout, P.fx)
+  return QF.goodBuy(f, P.rule, P.c, P.fx.vendor), f
+end
 
 -- Empty states (14) -----------------------------------------------------------------------------------------------
 local START_HINT = "Price check > in Snipe's detail strip or on a Ledger row opens an item here too."
@@ -214,7 +221,9 @@ local function emptyState()
   end
   if P.item then return nil end
   local db = QF.db
-  if (db.lastScan or 0) == 0 then
+  local house = QF.house()
+  -- never a finished scan: no snapshot and no history (db.lastScan is set when a scan starts, and stays after one cut short)
+  if not db.snap[house] and next(db.h[house] or NONE) == nil then
     return "No scan yet", "Price check works from your last full scan. Open the Auction House and press Scan (about a minute); "
       .. "then type any item it saw.", "Nothing is sent until you press Scan."
   end
@@ -351,7 +360,7 @@ local function fairBlock()
     F.srcTip = long
     local price = it.price or P.good or f.v
     F.ruler:set(price, f)
-    if not it.price then F.ruler.title:SetText((P.good and "Good buy up to " or "Fair value ") .. ex(price)) end
+    if not it.price then F.ruler.title:SetText((P.good and "Good buy up to " or "Fair value ") .. m(price)) end
   else
     F.value:SetText("No fair value")
     x = 10 + F.lbl:GetStringWidth() + 8 + F.value:GetStringWidth() + 12
@@ -519,7 +528,9 @@ local function listedRows()
     else
       ps = QF.snapListed(P.c.house, it.pet and it.key or tostring(it.id), P.c.today)
     end
-    if ps and #ps > 0 then rows[1] = { name = "this item", label = "this item", n = #ps, lo = lowest(ps), t = li and li.at } end
+    if ps and #ps > 0 then
+      rows[1] = { name = "this item", label = "this item", n = #ps, lo = lowest(ps), t = li and li.at or snapNow().t, scan = not li }
+    end
     return rows
   end
   local mineFound = false
@@ -575,7 +586,7 @@ local function listedBlock()
     local age = QF.now() - li.at
     local others = false
     if P.gear and #A == 1 then
-      for name, k in pairs(QF.itemKeys(it.id, P.c)) do if name ~= A[1] and k.scan and k.prices and #k.prices > 0 then others = true end end
+      for name, k in pairs(QF.itemKeys(it.id, P.c)) do if name ~= A[1] and k.prices and #k.prices > 0 then others = true end end
     end
     if #li.list == 0 then
       note = "checked " .. (age < 60 and "just now" or ui.ago(age)) .. ": none listed"
@@ -657,7 +668,7 @@ local function listedBlock()
     or ("Your history: " .. count(n, "finished flip", "finished flips") .. " of it, " .. ui.signed(sum) .. " in total; last sold for "
       .. ex(last.ask or last.net) .. " (" .. date("%b %d", last.sellT) .. ")")
   h = h .. (hold > 0 and (" · you hold " .. hold) or "") .. "."
-  LS.history:SetShown(cols and true or false)
+  LS.history:Show() -- from the Ledger: no scan needed (11.4)
   LS.history:SetText(fits(h, 716) and h or (cut(h, 716)))
   LS.historyTip = h
 end
@@ -667,11 +678,22 @@ local function statusWords()
   local st, d = QF.snipe, P.deal
   if not QF.ahOpen or P.refused == "closed" then return "Open the Auction House to check live listings." end
   if P.refused == "busy" then return "Busy: press again" end
-  if not (d and st.opened == d) then return "One search for every listing of this item (all suffixes); then Buy is ready in Snipe." end
+  if P.refused == "commodity" then return "A commodity: buy it in Blizzard's Buy tab." end
+  local idle = "One search for every listing of this item (all suffixes); then Buy is ready in Snipe."
+  if not (d and st.opened == d) then return idle end
   if st.status == "opening" then return "Checking..." end
+  if st.status == "busy" then return "Busy: press again" end -- the search was dropped: nothing came back
   local li, word = QF.sell and QF.sell.liveItem[d.id], of(d.onlySfx or "?")
   if armed() then
-    return "Checked: " .. (li and (answerWords(li) .. ". ") or "") .. "Buy is ready in Snipe at " .. ex(st.target.buyout) .. "."
+    local t, why = st.target, ""
+    if t.buyout > (P.good or 0) then -- over the Good buy up to above: say what it was judged on
+      local _, f = targetGood(t)
+      why = f.v and (": fair " .. m(f.v) .. " without it") or ""
+    end
+    return "Checked: " .. (li and (answerWords(li) .. ". ") or "") .. "Buy is ready in Snipe at " .. ex(t.buyout) .. why .. "."
+  end
+  if st.status == "target" then -- armed, but past Snipe's 120 s freshness
+    return "Checked " .. ui.ago(GetTime() - st.target.t) .. ": press again to get Buy ready."
   end
   if d.row.min == 0 then return "Checked. Nothing at a price that passes your rule." end
   if st.status == "gone" then
@@ -683,6 +705,7 @@ local function statusWords()
   if d.onlySfx and #A == 1 and A[1] ~= d.onlySfx then
     return "Checked: only " .. keyLabel(A[1]) .. " came back. Search " .. word .. " in Blizzard's Buy tab."
   end
+  if st.status ~= "nolisting" and st.status ~= "othersfx" then return idle end -- the AH closed before the answer
   return "Checked: no listing " .. word .. " right now."
 end
 
@@ -690,7 +713,7 @@ local function footer()
   if not (page and P.item) then return end
   local st, it = QF.snipe, P.item
   local waiting = P.deal ~= nil and st.itemKey ~= nil and st.opened == P.deal
-  P.checkBtn:SetEnabled((QF.ahOpen and it.id and not it.pet and not waiting) and true or false)
+  P.checkBtn:SetEnabled((QF.ahOpen and it.id and not it.pet and not waiting and P.refused ~= "commodity") and true or false)
   P.statusFs:SetText(statusWords())
   P.buyLink:SetShown((QF.ahOpen and armed()) and true or false)
 end
@@ -788,7 +811,10 @@ end
 local function enter(text)
   text = trim(text or "")
   SG:Hide()
-  if text == "" then return end
+  if text == "" then
+    if P.notFound then P.notFound = nil; refresh() end
+    return
+  end
   local list, low = nameList(), text:lower()
   local function exact(l)
     local hit
@@ -1229,6 +1255,9 @@ function ui.buildPrice(p)
 
   -- footer (y 562-606)
   P.checkBtn = ui.btn(p, "primary", 240, 44, "Check listings now", function()
+    -- a commodity answers with COMMODITY_SEARCH_RESULTS_UPDATED, never ITEM_SEARCH: it would wait on "Checking..." for good
+    local info = C_AuctionHouse.GetItemKeyInfo(C_AuctionHouse.MakeItemKey(P.item.id))
+    if info and info.isCommodity then P.refused = "commodity"; return live() end
     local d = dealOf()
     P.deal, P.refused = d, nil
     QF.openDeal(d) -- Sniper.lua: refuses while the AH is closed or the throttle is not ready; else 1 SendSearchQuery
@@ -1258,6 +1287,16 @@ function ui.buildPrice(p)
   QF.sell.onLive(function(itemKey)
     if P.item and itemKey and itemKey.itemID == P.item.id then
       P.own = false
+      -- Snipe armed on the data before this answer: with the answer's, Buy stays only at or under the listing's Good buy up to
+      local st = QF.snipe
+      if armed() then
+        model()
+        local good = targetGood(st.target)
+        if not (good and st.target.buyout <= good) then
+          P.deal.row.min, st.target, st.status = good or 0, nil, "gone"
+          QF.fire(QF.onTarget)
+        end
+      end
       live()
     end
   end)

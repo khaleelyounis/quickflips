@@ -761,14 +761,17 @@ end)
 
 T("price check: empty states", function()
   local db, P = QF.db, PS()
-  local item, last, snap, names = P.item, db.lastScan, db.snap, db.names
+  local item, last, snap, names, h = P.item, db.lastScan, db.snap, db.names, db.h
   P.item = nil
-  db.lastScan = 0
+  db.lastScan, db.snap, db.names, db.h = 0, {}, {}, { F = {}, G = {} }
   QF.fire(QF.onLog, {})
   eq(etitle(), "No scan yet", "a fresh install")
   ok(pc().empty.body.__text:find("press Scan", 1, true), "what to do")
   eq(pc().empty.hint.__text, "Nothing is sent until you press Scan.")
-  db.lastScan, db.snap, db.names = last, {}, {}
+  db.lastScan = W.time -- the first scan running, or cut short (Scan.lua sets lastScan when it starts)
+  QF.fire(QF.onLog, {})
+  eq(etitle(), "No scan yet", "no scan has finished yet")
+  db.lastScan, db.h = last, h
   QF.fire(QF.onLog, {})
   eq(etitle(), "Your last scan is over 3 days old", "scanned before, no snapshot, no names")
   db.snap = snap
@@ -1601,7 +1604,7 @@ T("price check: the answer repaints live and arms Snipe's Buy on your suffix onl
   pprice("2", "69", "69")
   penter("Lofty Legguards of the Defender")
   click(pc().check)
-  answer({ res(LOFTY, "of the Beast", 15000), res(LOFTY, "of the Defender", 31000), res(LOFTY, "of Magic", 60000) })
+  answer({ res(LOFTY, "of the Beast", 30000), res(LOFTY, "of the Defender", 31000), res(LOFTY, "of Magic", 60000) })
   eq(QF.snipe.target and QF.snipe.target.buyout, 31000, "the Defender, not the cheaper Beast")
   eq(QF.snipe.opened.seen.n, 1, "only your suffix counted")
   local LS = pc().listed
@@ -1609,7 +1612,8 @@ T("price check: the answer repaints live and arms Snipe's Buy on your suffix onl
   local r1 = LS.sfxRows[1]
   eq(plain(r1.name.__text), "of the Defender", "your suffix first"); ok(gold(r1.name), "in gold")
   eq(r1.cells[1].__text .. " " .. r1.cells[2].__text, "×1 3g 10s")
-  eq(pc().status.__text, "Checked: 3 listings, 3 suffixes. Buy is ready in Snipe at 3g 10s 00c.")
+  eq(plain(pc().status.__text), "Checked: 3 listings, 3 suffixes. Buy is ready in Snipe at 3g 10s 00c: fair 4g 87s without it.",
+    "over the Good buy up to above (the page's fair value counts the listing): what it was judged on")
   eq(pshown(pc().buyLink), true, "Buy it in Snipe >")
   eq(PS().f.key and PS().f.key.n, 1, "the fair value read again, with the answer's Defender")
   local s0 = sent()
@@ -1679,7 +1683,7 @@ T("price check: Any suffix arms on any suffix; no price passes arms nothing; no 
   eq(PS().f.v, 50000, "its own three listings"); eq(PS().good, 30000)
   click(pc().check)
   eq(PS().deal.onlySfx, "0", "no suffix: only listings without one")
-  answer({ res(PLAIN, nil, 20000, false, 99999), res(PLAIN, nil, 25000) }, PLAIN)
+  answer({ res(PLAIN, nil, 20000, false, 99999), res(PLAIN, nil, 25000), res(PLAIN, nil, 49000), res(PLAIN, nil, 51000) }, PLAIN)
   eq(QF.snipe.target and QF.snipe.target.buyout, 25000, "a part with no name is never no suffix")
   QF.showPrice(QF.snipe.opened)
   eq(PS().item.sfx, "0", "back as No suffix, not Any suffix"); eq(pc().lookup.sfx.__text, "No suffix")
@@ -1824,6 +1828,119 @@ T("price check: Listed rows, similar items, a row click", function()
   click(LS.simRows[1])
   eq(PS().item.id, first, "a similar row opens that item"); eq(PS().item.sfx, "of the Champion", "with your suffix")
   eq(sent(), s0)
+end)
+
+T("price check: the answer's data judges the armed listing again; a stale arm, a dropped search and an AH closed while it waits", function()
+  clearLive()
+  pprice("2", "69", "69")
+  penter("Lofty Legguards of the Defender")
+  click(pc().check)
+  local armedAt
+  QF.onTarget[#QF.onTarget + 1] = function() if armedAt == nil then armedAt = QF.snipe.target and QF.snipe.target.buyout or false end end
+  answer({ res(LOFTY, "of the Beast", 15000), res(LOFTY, "of the Defender", 31000), res(LOFTY, "of Magic", 60000) })
+  table.remove(QF.onTarget)
+  eq(armedAt, 31000, "Snipe armed on the data before the answer")
+  eq(QF.snipe.target, nil, "the answer's Beast at 1g 50s moves the fair value: at its own price the Defender is over its Good buy up to")
+  eq(QF.snipe.status, "gone"); eq(pshown(pc().buyLink), false, "no Buy it in Snipe >")
+  eq(pc().status.__text, "Checked: the cheapest of the Defender is 3g 10s, over 2g 92s, so Buy is not armed.")
+  clearLive()
+  penter()
+  click(pc().check)
+  answer({ res(LOFTY, "of the Beast", 30000), res(LOFTY, "of the Defender", 31000), res(LOFTY, "of Magic", 60000) })
+  eq(QF.snipe.target and QF.snipe.target.buyout, 31000, "still a deal at its own price: armed")
+  local t0 = W.time
+  W.time = W.time + 121 -- past Snipe's 120 s freshness
+  runTickers()
+  eq(pc().status.__text, "Checked 2 min ago: press again to get Buy ready.", "a stale arm is not 'no listing'")
+  W.time = t0
+  QF.snipe.target = nil
+  clearLive()
+  click(pc().check)
+  fire("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+  runTickers()
+  eq(pc().status.__text, "Busy: press again", "dropped: nothing came back"); eq(pc().check.__enabled, true)
+  click(pc().check)
+  fire("AUCTION_HOUSE_CLOSED") -- the AH closed while it waited (Sniper.lua clears the wait), then opened again
+  fire("AUCTION_HOUSE_SHOW")
+  click(tabOf("Price check"))
+  eq(pc().status.__text, "One search for every listing of this item (all suffixes); then Buy is ready in Snipe.")
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("price check: an entry's verdict only at its own price; a scan since QF.showPrice computes again", function()
+  clearLive()
+  penter("Lofty Legguards of the Defender")
+  pprice("8", "00", "00", true)
+  click(pc().check)
+  eq(PS().deal.row.min, 39200)
+  QF.showPrice(QF.snipe.opened) -- Snipe's Price check > on Price check's own typed deal
+  eq(PS().reused, true, "its own fair value")
+  eq(pchip(), "143% · High"); eq(pc().head.line.__text, "Above fair value: |cffff8a7a-2g 92s|r if it sells at fair.",
+    "the verdict at 8g in the boxes, not the deal's at row.min 3g 92s")
+  answer({})
+  QF.showPrice(LOFTY_D)
+  eq(PS().f, LOFTY_D.f, "the row's numbers")
+  QF.fire(QF.onScanDone)
+  ok(PS().f ~= LOFTY_D.f, "a scan since: computed again"); eq(PS().reused, false)
+  clearLive()
+end)
+
+T("price check: a goods row's hover; a commodity is refused; the history line without a scan; the ruler title; Enter on an empty box", function()
+  clearLive()
+  local GOODS = 118
+  W.items[GOODS] = W.items[GOODS] or { name = "Minor Healing Potion", vendor = 1, ilvl = 5, req = 1 }
+  QF.db.names[GOODS] = "Minor Healing Potion"
+  QF.db.snap.F.i[tostring(GOODS)] = Core.snapEncode({ ["0"] = { 500 * 4 + 2, 600 * 4 + 2 } })
+  QF.fairChanged()
+  QF.fire(QF.onLog, {})
+  penter("Minor Healing Potion")
+  eq(PS().gear, false, "goods")
+  local r = pc().listed.sfxRows[1]
+  eq(r.item and r.item.name, "this item")
+  r.__scripts.OnEnter(r)
+  eq(lastCall("GameTooltip:SetText").args[1], "this item: 2 listed from " .. QF.money(500, "table") .. " at your last scan ("
+    .. os.date("%H:%M", QF.db.snap.F.t) .. ")", "the snapshot's time, no error")
+  W.keyInfo[GOODS] = { itemName = "Minor Healing Potion", isCommodity = true, quality = 1 }
+  local n = sent()
+  click(pc().check)
+  eq(sent(), n, "a commodity: nothing sent (its answer never comes as an item search)")
+  eq(pc().status.__text, "A commodity: buy it in Blizzard's Buy tab."); eq(pc().check.__enabled, false)
+  W.keyInfo[GOODS] = nil
+  QF.db.snap.F.i[tostring(GOODS)] = nil
+  QF.fairChanged()
+  pprice("", "", "")
+  penter("Lofty Legguards of the Defender")
+  eq(plain(pc().fair.ruler.title.__text), "Good buy up to " .. plain(QF.money(39200, "table")), "no price: the table money, as the chip")
+  local snap = QF.db.snap
+  QF.db.snap = {}
+  QF.fairChanged()
+  penter()
+  eq(pc().listed.none.__shown, true, "no scan in 3 days")
+  eq(pshown(pc().listed.history), true, "the history line needs no scan")
+  eq(plain(pc().listed.history.__text), "Your history: no finished flips of this item yet.")
+  QF.db.snap = snap
+  QF.fairChanged()
+  penter("xyz")
+  eq(etitle(), 'No item called "xyz" in your scans')
+  penter("")
+  eq(etitle(), "Is this price a good deal?", "Enter on an empty box: the not-found line goes")
+  penter("Lofty Legguards of the Defender")
+end)
+
+T("price check: one suffix in the answer warns while another is known from an earlier answer only", function()
+  clearLive()
+  QF.recordLive(LOFTY, "of the Owl", { 80000 }, 1) -- an earlier answer's suffix (not in the snapshot)
+  local snap = QF.db.snap
+  QF.db.snap = {} -- no fresh snapshot: nothing of the item from a scan
+  QF.fairChanged()
+  penter("Lofty Legguards of the Defender")
+  W.time = W.time + 1
+  click(pc().check)
+  answer({ res(LOFTY, "of the Beast", 15000) })
+  eq(pc().listed.note.__text, "the answer held only of the Beast: the other suffixes are from your last scan")
+  QF.db.snap = snap
+  QF.snipe.target = nil
+  clearLive()
 end)
 
 T("price check: refreshes create no frames; the Plate world restored", function()

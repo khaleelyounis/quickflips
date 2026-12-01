@@ -27,7 +27,7 @@ local function factsOf(id) return QF.factsFor(id, nil, nil, true) end
 -- The job (5) --------------------------------------------------------------------------------------------------
 local job = CreateFrame("Frame")
 local J -- the running pass: { full, phase, keys, k, cur, new, found, fi, sk, c }, nil when idle
-local refresh, progress -- the page (below)
+local refresh, progress, refind -- the page and the found-only run (below)
 
 local function newCtx()
   local c = QF.ctx()
@@ -67,9 +67,9 @@ local function decode(j, hk)
       if e.mine then r.mine = r.mine + 1 else r.others[#r.others + 1] = e.p end
     end
   end
-  X.names[id] = C_Item.GetItemInfo(id)
+  X.names[id] = QF.db.names[id] or C_Item.GetItemInfo(id) -- the scan's saved name first: no cache needed
   local g, lo, hi, kind = Core.exploreGroupKey(fx)
-  X.groupOf[id], X.cheap[id] = g, {}
+  X.groupOf[id], j.cheap[id] = g, {}
   mark(X.byGroup, g, id)
   local sim = Core.simGroup(fx.class, fx.sub, fx.inv, fx.q)
   if sim then mark(X.bySim, sim, id) end
@@ -82,7 +82,7 @@ local function judgeName(j, it, nm)
   if #others == 0 then return end -- only yours
   table.sort(others) -- every part of the name merged: tokens are ascending only within one part
   if j.full then X.keys = X.keys + 1 end
-  X.cheap[it.id][nm.name] = others[1]
+  j.cheap[it.id][nm.name] = others[1]
   local fx, c = it.fx, j.c
   local sfx = nm.name ~= "0" and nm.name or nil
   fx.sfx = sfx
@@ -93,9 +93,9 @@ local function judgeName(j, it, nm)
     p4 = others[4], n = #others, mine = nm.mine, v = f.v, ev = f.ev, dep = dep, str = str, st = f.st, g = it.g, class = fx.class,
     sub = fx.sub, inv = fx.inv, q = fx.q, req = fx.req, ilvl = fx.ilvl, lo = it.lo, hi = it.hi, kind = it.kind, vendor = fx.vendor, fs = "," }
   e.gain = Core.profit(0, f.v, { cut = QF.db.opt.cut[c.house], deposit = dep, str = str })
-  X.entries[#X.entries + 1] = e
-  X.byId[it.id] = X.byId[it.id] or {}
-  table.insert(X.byId[it.id], e)
+  if j.full then X.entries[#X.entries + 1] = e end -- a dirty run's go in at its end (UNIT.found)
+  j.byId[it.id] = j.byId[it.id] or {}
+  table.insert(j.byId[it.id], e)
   j.new[#j.new + 1] = e
 end
 
@@ -142,26 +142,20 @@ function UNIT.start(j) -- a whole pass: every item of the snapshot
   X.house, X.snapT, X.n, X.simX, X.today, X.at = house, snap.t, snap.n, db.opt.sim, QF.today(), QF.now()
   X.entries, X.byId, X.sales, X.names, X.groupOf, X.bySim, X.byGroup, X.cheap, X.dirty = {}, {}, {}, {}, {}, {}, {}, {}, {}
   X.noName, X.noFacts, X.keys, X.stale = 0, 0, 0, nil
-  j.snap, j.keys, j.k, j.new = snap, {}, 0, {}
+  j.snap, j.keys, j.k, j.new, j.byId, j.cheap = snap, {}, 0, {}, X.byId, X.cheap
   for hk in pairs(snap.i) do j.keys[#j.keys + 1] = hk end
   X.total, X.done = #j.keys, 0
   j.phase = "items"
 end
 
-function UNIT.dirty(j) -- the items of every dirty group again, with a fresh ctx and memo (5.4)
+function UNIT.dirty(j) -- the items of every dirty group again, with a fresh ctx and memo (5.4); the old rows stay till its end
   local ids = {}
   for k in pairs(X.dirty) do
     if type(k) == "number" then ids[k] = true else for id in pairs(X.bySim[k] or NONE) do ids[id] = true end end
   end
   X.dirty = {}
-  local keep = {}
-  for _, e in ipairs(X.entries) do if not ids[e.id] then keep[#keep + 1] = e end end
-  X.entries = keep
-  j.snap, j.keys, j.k, j.new = QF.db.snap[X.house], {}, 0, {}
-  for id in pairs(ids) do
-    X.byId[id], X.cheap[id] = nil, nil
-    j.keys[#j.keys + 1] = tostring(id)
-  end
+  j.snap, j.keys, j.k, j.new, j.byId, j.cheap, j.ids = QF.db.snap[X.house], {}, 0, {}, {}, {}, ids
+  for id in pairs(ids) do j.keys[#j.keys + 1] = tostring(id) end
   j.phase = "items"
 end
 
@@ -209,23 +203,35 @@ function UNIT.sales(j) -- one item of db.sales per unit (5.3)
 end
 
 function UNIT.found(j) -- which saved searches find each new entry and sale (6.4)
-  if not j.qs then j.qs, X.sig = searchQs(), sigOf() end
+  if not j.qs then -- a dirty run finds only its own entries: the others keep the signature they were found with
+    j.qs = searchQs()
+    if not j.ids then X.sig = sigOf() end
+  end
   j.fi = j.fi + 1
   local x = j.found[j.fi]
   if x then x.fs = findsOf(x, j.qs); return end
   J = nil
   job:SetScript("OnUpdate", nil)
   X.state = "done"
+  if j.ids then -- the dirty run's entries in place of its items' old ones
+    local keep = {}
+    for _, e in ipairs(X.entries) do if not j.ids[e.id] then keep[#keep + 1] = e end end
+    for _, e in ipairs(j.new) do keep[#keep + 1] = e end
+    X.entries = keep
+    for id in pairs(j.ids) do X.byId[id], X.cheap[id] = j.byId[id], j.cheap[id] end
+  end
   if refresh then refresh(true) end
-  if next(X.dirty) then UNIT.restart("dirty") end -- events during the pass: their groups now, the rows staying
+  if next(X.dirty) then UNIT.restart("dirty") -- events during the pass: their groups now, the rows staying
+  elseif X.sig ~= sigOf() then refind() end -- the saved searches changed during it: every entry's found units again
 end
 
 local function run()
   if (QF.scanState and QF.scanState().running) or (QF.jobRunning and QF.jobRunning()) then return end -- never their frame
+  local led = QF.ledger and QF.ledger() -- once a frame, outside the 5 ms: its 60 s rebuild is not a unit's
   local t0 = debugprofilestop()
   while J and debugprofilestop() - t0 < 5 do
     local j = J
-    if not j.c or (QF.ledger and QF.ledger() ~= j.c.led) then j.c = newCtx() end -- the ledger moved: a fresh c (5.4)
+    if not j.c or (led and led ~= j.c.led) then j.c = newCtx() end -- the ledger moved: a fresh c (5.4)
     UNIT[j.phase](j)
   end
   if progress then progress() end
@@ -238,7 +244,7 @@ function UNIT.restart(kind) -- "start" (a whole pass) or "dirty"
 end
 
 -- Only the found units again: the saved searches changed (5.4).
-local function refind()
+function refind()
   J = { full = false, phase = "found", fi = 0, found = {} }
   for _, e in ipairs(X.entries) do J.found[#J.found + 1] = e end
   for _, s in ipairs(X.sales) do J.found[#J.found + 1] = s end
@@ -523,7 +529,7 @@ local function snipeIt(e, gap)
   local d = { row = { itemKey = k, key = Core.itemKeyString(k), min = min, qty = e.n }, id = e.id, key = tostring(e.id),
     onlySfx = e.sfx or "0", sfx = e.sfx, from = "explore", at = GetTime(), name = ideaName(e), quality = e.q, search = s, f = f,
     v = QF.verdict(e.p, f, QF.ruleOf(s), c, fx.vendor), st = f.st, slot = slot ~= "" and slot or nil, req = e.req, ilvl = e.ilvl,
-    vendor = fx.vendor }
+    vendor = fx.vendor, vAt = e.p } -- vAt: the idea's price at your last scan, where v is judged (a gap's row.min is its k-th)
   QF.openDeal(d)
   ui.showTab("snipe")
 end
@@ -558,6 +564,8 @@ local function selected(view, list)
   for _, x in ipairs(list) do if x.key == k or x.g == k then return x end end
   local first = list[1]
   V.sel[view] = first and (first.key or first.g)
+  local e = first and (first.id and first or first.e) -- an idea or a gap's: an automatic selection takes its fresh value (8.6)
+  if e then liveFair(e) end
   return first
 end
 
@@ -623,6 +631,7 @@ local function numBox(parent, w, lo, hi, get, set, allowEmpty, px)
     elseif v and v == math.floor(v) and v >= lo and v <= hi then set(v) end
     local x = get()
     self:SetText(x and tostring(x) or "")
+    V.note = nil -- "Busy: press again" lasts until the next click
     refilter()
     refresh()
   end
@@ -830,11 +839,11 @@ local function paintDetail(e)
   local cut = math.floor(QF.cut() * 100 + 0.5)
   local tail = ""
   if hasSearches() then
-    local i = tonumber(e.fs:match("^,(%d+),"))
+    local i = tonumber(findsOf(e, searchQs()):match("^,(%d+),")) -- the current searches: e.fs can be a search behind (5.4)
     tail = i and (" Your " .. QF.db.searches[i].name .. " search finds it too.") or " None of your saved searches would find it."
   end
   d.verdict:SetText(f.v and (v.pct .. "% of fair value, about " .. ui.signed(v.profit) .. " profit after the " .. cut .. "% cut"
-    .. ((v.lost or 0) > 0 and (" and a " .. m(v.lost, "exact") .. " deposit") or "") .. "." .. tail)
+    .. ((v.lost or 0) > 0 and (" and a " .. QF.money(v.lost, "signed"):gsub("^%+", "") .. " deposit") or "") .. "." .. tail)
     or ("No fair value now: " .. QF.fairWhy(f) .. "."))
   d.fair:SetText(f.v and ("Fair value " .. m(f.v)) or "No fair value yet")
   d.pips:SetShown(f.v ~= nil)
@@ -1013,7 +1022,7 @@ refresh = function(fresh)
 end
 
 -- Pick lists (7.6) ---------------------------------------------------------------------------------------------------
-local function pickAnd(apply) return function(v) apply(v); closePick(); refilter(); refresh() end end
+local function pickAnd(apply) return function(v) V.note = nil; apply(v); closePick(); refilter(); refresh() end end
 
 local function likeItems()
   local items = { { text = "None", value = false } }
@@ -1565,13 +1574,17 @@ function ui.buildExplore(p)
   p.sells, p.sellsBar, p.card, p.footnote, p.filterRow = P.sells, P.sellsBar, P.card, P.footnote, P.filterRow
 end
 
--- Base names arrive: the rows that showed "Item 12345" fill in (the job never asks for them).
+-- Base names arrive (for an item the scan saved no name of, GetItemInfo asked the client): the rows that showed
+-- "Item 12345" fill in, and a saved search's Name text is tested on them again.
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 ev:SetScript("OnEvent", function(_, _, id, ok)
   if ok == false or not id or not X.groupOf[id] or X.names[id] then return end
   X.names[id] = C_Item.GetItemInfo(id)
-  if X.names[id] and shown() then refresh() end
+  if not X.names[id] then return end
+  local qs = X.byId[id] and searchQs()
+  for _, e in ipairs(X.byId[id] or NONE) do e.fs = findsOf(e, qs) end
+  if shown() then refresh(true) end
 end)
 QF.onAH(function() if shown() then refresh() end end)
 ui.onTick[#ui.onTick + 1] = function()

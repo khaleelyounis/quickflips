@@ -406,7 +406,11 @@ P.status words (12 sec, up to 2 lines, at most about 100 characters, 4.5). Every
 | AH closed | "Open the Auction House to check live listings." |
 | sent (`QF.snipe.status == "opening"`) | "Checking..." |
 | busy (`P.refused == "busy"`) | "Busy: press again" |
-| armed (`QF.snipe.target`, fresh) | "Checked: 7 listings, 3 suffixes. Buy is ready in Snipe at 2g 69s 69c." |
+| armed (`QF.snipe.target`, fresh) | "Checked: 7 listings, 3 suffixes. Buy is ready in Snipe at 2g 69s 69c." (over the Good buy up to above: "...: fair 4g 87s without it.", 26) |
+| armed, past Snipe's 120 s | "Checked 2 min ago: press again to get Buy ready." |
+| dropped (`QF.snipe.status == "busy"`) | "Busy: press again" |
+| a commodity (`P.refused == "commodity"`, nothing sent) | "A commodity: buy it in Blizzard's Buy tab." |
+| no answer came (the AH closed while it waited) | the first row's words |
 | gone | "Checked: the cheapest of the Defender is 7g 10s, over 3g 92s, so Buy is not armed." |
 | nolisting | "Checked: no listing of the Defender right now." |
 | nolisting, one-suffix answer | "Checked: only of the Beast came back. Search of the Defender in Blizzard's Buy tab." |
@@ -435,7 +439,7 @@ Grep `MarketUI|QF.showMarket|openMarket|buildMarket|"market"` (at f1f056e; "open
 ## 14. Empty states and edge cases (every one says what to do next)
 | Situation | What shows |
 |---|---|
-| Fresh install: never scanned (`db.lastScan == 0`: the default, Data.lua:16; Scan.lua:369 sets it when a scan starts) | E: title "No scan yet"; body "Price check works from your last full scan. Open the Auction House and press Scan (about a minute); then type any item it saw."; hint "Nothing is sent until you press Scan." The lookup row stays usable (Ledger names, if any). |
+| Fresh install: never scanned (no snapshot and no history in this house: a first scan running or cut short is still none, 26) | E: title "No scan yet"; body "Price check works from your last full scan. Open the Auction House and press Scan (about a minute); then type any item it saw."; hint "Nothing is sent until you press Scan." The lookup row stays usable (Ledger names, if any). |
 | Scanned before, but no names yet and the snapshot is gone (`db.lastScan > 0`, no fresh snapshot: the first session after this build for a returning user; the login upkeep drops a snapshot over 3 days old, Data.lua:313-315) | E (no item shown): title "Your last scan is over 3 days old"; body "Press Scan (about a minute): item names are saved by each scan from now on, and every item it sees can be typed here."; hint as the next row's. |
 | Scans, a fresh snapshot, but no names yet (the first session after this build) | E (no item shown): title "Type an item from your scans"; body "Item names are saved by each scan from now on: Scan once more (about a minute) and every item it sees can be typed here."; hint "Until then: Price check > in Snipe's detail strip or on a Ledger row opens an item here. Sends nothing." |
 | Names, nothing chosen | E: title "Is this price a good deal?"; body "Type an item from your scans and, if you like, the price you are looking at. Enter checks it from saved data and sends nothing."; hint "Price check > in Snipe's detail strip or on a Ledger row opens an item here too." |
@@ -690,3 +694,13 @@ The in-game checklist is `docs/V2_PHASE4_TEST.md`.
 - **UI.lua:** `TABS` is Snipe, Explore, Price check, Sell, Ledger; every page is v2, so `REHOSTED` and its 16 px offset are gone (each page `SetAllPoints`); both build calls stay. **SellUI.lua** keeps `S.onLive` (Price check's repaint) and loses `S.onOwned`; Data.lua's `QF.onLive` (Explore's dirty marks) stays beside it.
 - **QuickFlips.toc:** `PriceUI.lua` in `MarketUI.lua`'s place, `ExploreUI.lua` in `IdeasUI.lua`'s, `Ideas.lua` gone; `## Version: 0.3.0`. README.txt lists the tabs in that order.
 - **Tests:** `glue_fresh_test.lua` opens Explore and Price check from a blank DB; `glue_sniper_ui_test.lua` checks the five tabs in order and that no text names Market or Ideas; `glue_data_scan_test.lua` is phase 5's with phase 4's `db.names` / `db.scanAt` test; `glue_integration_test.lua` keeps phase 4's Price check tests (the third tab, after Explore); `glue_explore_test.lua` gains `explore_to_price_check` (Snipe it, then Snipe's "Price check >": the idea's item, suffix and price, the same fair value, nothing sent); the layout preview drops the Market states and their fixture lists.
+
+## 26. After the merge review (0.3.0)
+- **The answer judges the armed listing again (12.2, 12.4).** Snipe arms on the data before the answer; when the answer lands (`S.onLive`), Price check judges the armed listing at its own price (`QF.fair` at that price, which leaves the listing out of its key, as Snipe judges a row) with the answer's data, and disarms it when it is over that Good buy up to (`row.min` becomes it, so P.status reads "over ..."). Not against the page's own Good buy up to: the page's fair value counts the listing, so a lone cheap listing drags it down to itself (one Defender at 1g with a 5g 61s scan fair: the page's fair 2g 37s, Good buy up to 99s), and nothing cheap could ever be bought. When the armed price is over the page's Good buy up to, the ready line says what it was judged on ("fair 4g 87s without it"). Checklist step 13 says so.
+- **P.status** has rows for a stale arm, a dropped search, a commodity and a check the AH closed on (12.4); "Checked: no listing ..." needs Snipe's `nolisting` or `othersfx`.
+- **A commodity** is refused at the click (`C_AuctionHouse.GetItemKeyInfo`'s `isCommodity`, as Explore's Snipe it): its answer comes as `COMMODITY_SEARCH_RESULTS_UPDATED`, so it would wait on "Checking..." for good. The button stays disabled until the item changes.
+- **An entry's verdict** is reused only at the price it was judged at: `x.vAt or x.row.min` (an Explore gap's `row.min` is its k-th listing, its `v` the cheapest's, `docs/V2_PHASE5_SPEC.md` 25).
+- **The goods row** "this item" carries the snapshot's time (`scan`), so its hover reads "at your last scan (HH:MM)".
+- **The history line** shows with or without a scan (11.4: it reads the Ledger).
+- **No scan yet** (14) is no snapshot and no history in this house, not `db.lastScan == 0` (Scan.lua sets that when a scan starts).
+- **Nits:** the ruler title with no price is table money ("Good buy up to 3g 92s"); the one-suffix warning (11.5) counts a suffix known only from an earlier answer; Enter on an empty Item box clears the not-found line. Kept: the "+" after this suffix's seen sales when the item's 10-sale list is full (`Core.salesPush` drops the item's oldest sale of any suffix, so this suffix's count is then a lower bound); the tooltip off a Snipe row keeps `QF.defaultRule()` (6.3).

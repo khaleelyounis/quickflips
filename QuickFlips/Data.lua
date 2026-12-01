@@ -1107,7 +1107,7 @@ local function stats()
   QF.say(("suffix factors: %d suffix and type pairs with 10+ samples"):format(k))
   local tl = QF.scanTL
   if tl then QF.say(("time left (last scan): 1: %d, 2: %d, 3: %d, 4: %d, other: %d"):format(tl[1], tl[2], tl[3], tl[4], tl.other)) end
-  local hB, sB, iB, saB, lB, lv, lvB = 0, 0, size(db.items), 0, 0, 0, 0
+  local hB, sB, iB, saB, lB, lv, lvB, nB = 0, 0, size(db.items), 0, 0, 0, 0, size(db.names) -- db.scanAt: a few numbers
   for _, h in ipairs({ "F", "G" }) do
     hB, saB = hB + size(db.h[h]), saB + size(db.sales[h])
     sB = sB + size(db.snap[h] and db.snap[h].i)
@@ -1118,8 +1118,8 @@ local function stats()
     for f, v in pairs(r) do lB = lB + #f + #tostring(v) + 8 end
   end
   local mb = function(b) return ("%.2f"):format(b / 1e6) end
-  QF.say(("saved data: about %s MB (history %s, snapshot %s, items %s, sales %s, log %s, live %d keys %s)")
-    :format(mb(hB + sB + iB + saB + lB + lvB), mb(hB), mb(sB), mb(iB), mb(saB), mb(lB), lv, mb(lvB)))
+  QF.say(("saved data: about %s MB (history %s, snapshot %s, items %s, names %s, sales %s, log %s, live %d keys %s)")
+    :format(mb(hB + sB + iB + nB + saB + lB + lvB), mb(hB), mb(sB), mb(iB), mb(nB), mb(saB), mb(lB), lv, mb(lvB)))
   -- phase 3: open check 12, from the last Sell post this session (session memory, no request); a Post all: how many
   -- CREATEDs it had (one per auction or one per post, Sell spec 21.5)
   local tr = QF.sell and QF.sell.trace

@@ -9,7 +9,6 @@
 
 Core.lua
 Ledger.lua
-Ideas.lua
 Data.lua
 Mail.lua
 Scan.lua
@@ -18,4 +17,4 @@ UI.lua
 LedgerUI.lua
 MarketUI.lua
 SellUI.lua
-IdeasUI.lua
+ExploreUI.lua

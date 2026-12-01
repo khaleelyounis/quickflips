@@ -50,8 +50,7 @@ local function refresh()
   tables[list].refresh()
   local s = scanOf(list)
   ageText:SetText(s and ("From the scan at " .. date("%H:%M", s.t)) or "")
-  local o = QF.observed()
-  observed:SetText(o.minutes == 0 and "No observed hours yet: they come from your scans" or "Based on " .. ui.plural(math.floor(o.minutes / 60 + 0.5), "observed hour") .. " over " .. ui.plural(o.days, "day"))
+  observed:SetText("") -- the hour rows were retired with the scan's lists (phase 5); Price check replaces this tab
 
   local q = item and ITEM_QUALITY_COLORS[item.quality]
   if item and not box:HasFocus() then box:SetText(item.name) end
@@ -98,15 +97,6 @@ local function refresh()
     b.tip = date("%b %d", (today - 14 + i) * DAY + DAY / 2) .. " · " .. (x and ui.exact(x) or "no data") -- noon: the day's date anywhere
   end
 
-  -- the item's class, or every class when it showed activity in fewer than 3 hours
-  local id, cls = idOf(item.key), Enum.ItemClass.Battlepet -- pet keys have no itemID
-  if id then cls = select(6, C_Item.GetItemInfoInstant(id)) end
-  local t, active = QF.hours(cls), 0
-  for h = 0, 23 do if t.new[h] + t.early[h] > 0 then active = active + 1 end end
-  if active < 3 then t = QF.hours() end
-  hoursTitle:SetText("Best hours (server time) · brighter = more activity" .. (active < 3 and (GREY .. " · all items|r") or ""))
-  paint(cells.post, t.early, t.mins)
-  paint(cells.snipe, t.new, t.mins)
 end
 
 function QF.showMarket(x)

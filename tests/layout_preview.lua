@@ -848,6 +848,8 @@ G.QuickFlipsDB = { v = 1, lastScan = NOW - 900 + 702, house = "F", searches = SE
     entry(9105, { price = 4500, profit = 1600 }) } },
   flooded = { t = NOW - 702, house = "F", list = { entry(9106, { n = 14, ratio = 2.6 }), entry(9109, { n = 22, ratio = 2.2 }),
     entry(9107, { n = 9, ratio = 2.1 }) } } }
+-- the Market tab's two scan lists (retired from the scan in phase 5 and removed at load): put back for its states
+local MARKET_LISTS = { scanDeals = G.QuickFlipsDB.scanDeals, flooded = G.QuickFlipsDB.flooded }
 
 -- load the addon in toc order ---------------------------------------------------------------------
 local ns = {}
@@ -1408,6 +1410,7 @@ local function marketBox()
     if o.__type == "EditBox" and visible(o) and o.__scripts.OnEnterPressed then return o end
   end
 end
+QF.db.scanDeals, QF.db.flooded = MARKET_LISTS.scanDeals, MARKET_LISTS.flooded
 state("market_full", function() -- typed: several names match, the first A-Z is shown
   if not press("Market") then return "no Market tab" end
   local box = marketBox()
@@ -1786,54 +1789,235 @@ NOW, QF.db.log, QF.db.snap.F, QF.market, QF.db.lastScan = KEEP.now, KEEP.log, KE
 QF.fire(QF.onLog, {})
 QF.fairChanged()
 
--- Ideas.dc.html: one card of each kind, in the engine's order; the caps on and off; Alerts.dc.html: the sale alert
--- the cards come from the engine (ns.Ideas.build), on the preview's item names, so they read as in game
-local CINCH, AXE, ROBE, BLADE = "Bandit Cinch of the Monkey", ITEMS[9109][1], ITEMS[9106][1], ITEMS[9104][1]
-local CHEST, HANDS, BROAD, BADGE = ITEMS[9101][1], ITEMS[9102][1], ITEMS[9105][1], ITEMS[9103][1]
-local function heldLot(name, buyT, posts) return { name = name, buyT = buyT, cost = 9000, sunk = 0, posts = posts } end
-local function soldFlip(name, profit, held) return { name = name, sellT = NOW - D, profit = profit, held = held, farmed = false } end
-local function about(t) t.market, t.src = t.market or {}, t.src or {}; return t end
-local ideaFlips, ideaHours = {}, { early = {}, mins = {} }
-for _ = 1, 8 do ideaFlips[#ideaFlips + 1] = soldFlip(CHEST, 41000, D / 2) end
-for _ = 1, 6 do ideaFlips[#ideaFlips + 1] = soldFlip(HANDS, 8000, 2 * D) end
-for _ = 1, 3 do ideaFlips[#ideaFlips + 1] = soldFlip(BROAD, 4200, 2 * D) end
-for h = 0, 23 do ideaHours.mins[h], ideaHours.early[h] = 60, h == 19 and 6 or 1 end
-local IDEAS = ns.Ideas.build({ now = NOW, today = math.floor(NOW / D), house = "F", cut = { F = 0.05, G = 0.15 }, k = QF.db.opt.k,
-  copperOK = false, flips = ideaFlips, hours = ideaHours, searches = {}, dismissed = {},
-  items = { { name = CINCH, n = 6, wins = 6, profit = 42000 }, { name = ROBE, n = 2, wins = 0, profit = -5000, medianROI = -0.1 } },
-  open = { heldLot(AXE, NOW - 9 * D, 3), heldLot(ROBE, NOW - D, 0), heldLot(BLADE, NOW - D, 0) },
-  owned = { { name = BADGE, status = "undercut", yours = 340000, low = 310000 } },
-  flooded = { { name = ROBE, n = 14, ratio = 2.6 } },
-  info = { [CINCH] = about({ market = { F = 100000 }, st = { str = 0.68, obs = 6 }, vendor = 1000, base = "Bandit Cinch" }),
-    [BADGE] = about({ st = { salesPerDay = 0.5 }, vendor = 5000 }), [AXE] = about({ vendor = 900, sold = { 21000, 20000, 22000 } }),
-    [BLADE] = about({ market = { F = 1400000, G = 1900000 }, src = { F = "E", G = "M" }, vendor = 40000, st = { trend = 0.12, listings = 2 } }),
-    [CHEST] = about({ slot = "Chest" }), [HANDS] = about({ slot = "Hands" }), [BROAD] = about({ slot = "Two-Hand" }) } })
-assert(#IDEAS == 8, "one card of each kind, got " .. #IDEAS)
-QF.ideas = function() return IDEAS end
-state("ideas", function()
-  if not press("Ideas") then return "no Ideas tab" end
-end)
-local function ideasList()
-  for _, o in ipairs(objects) do if rawget(o, "why") and not rawget(o, "cells") and visible(o) then return o.__parent end end
-end
-state("ideas_scrolled", function() -- the wheel down to the last card
-  local list = ideasList()
-  if not list then return "no Ideas cards shown" end
-  for _ = 1, 8 do list.__scripts.OnMouseWheel(list, -1) end
-end)
-state("ideas_caps", function() -- spent under its cap (gold), tied up over its cap (red)
-  local list = ideasList()
-  for _ = 1, 8 do list.__scripts.OnMouseWheel(list, 1) end
-  QF.db.opt.dailyCap, QF.db.opt.tiedCap = 300, 1000
-  QF.fire(QF.onLog, {})
-end)
 state("snipe_caps", function() -- an item cap under the armed buyout; unsold stock over its cap
-  QF.db.opt.itemCap = 2
+  QF.db.opt.itemCap, QF.db.opt.dailyCap, QF.db.opt.tiedCap = 2, 300, 1000
   if not press("Snipe") then return "no Snipe tab" end
   snipe({ opened = rowOf(9209) })
 end)
--- the shell: the stale header line; Options at the user's screen and at UI scale 1.0 (room 664: 100% only)
 QF.db.opt.itemCap, QF.db.opt.tiedCap, QF.db.opt.dailyCap = 0, 0, 0
+-- Explore (docs/V2_PHASE5_SPEC.md 17): the mockup's groups (the Plate rows are the real sample; the rest illustrative),
+-- a pass's results put straight into QF.explore (the job is glue_explore_test's) and QF.fair answering for its entries
+do
+  local X, realFair = QF.explore, QF.fair
+  G.C_AuctionHouse.MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end
+  local EF = {}
+  local NAMES = { [9301] = "Nightscape Tunic", [9302] = "Guardian Armor", [9303] = "Templar Legplates", [9304] = "Lofty Legguards",
+    [9305] = "Ravager's Greatsword", [9306] = "Band of the Unbroken Covenant", [9307] = "Pattern: Mooncloth Robe", [9308] = "Shadowhide Vest",
+    [9309] = "Exceptionally Long-Named Ceremonial Battle Greatsword" }
+  local FACTS = { -- id = class, sub, inv, q, req, ilvl, vendor
+    [9301] = { 4, 2, 5, 2, 36, 41, 10000 }, [9302] = { 4, 2, 5, 2, 37, 42, 10000 }, [9303] = { 4, 4, 7, 2, 52, 57, 12000 },
+    [9304] = { 4, 4, 7, 2, 50, 55, 12670 }, [9305] = { 2, 8, 17, 2, nil, 57, 9000 }, [9306] = { 4, 0, 11, 3, 58, 63, 8000 },
+    [9307] = { 9, 2, 0, 2, nil, nil, 2000 }, [9308] = { 4, 2, 5, 2, 38, 43, 10000 }, [9309] = { 2, 8, 17, 2, nil, 58, 9000 } }
+  local entries = {}
+  local function add(id, sfx, ps, v, fs, n)
+    local x = FACTS[id]
+    local g, lo, hi, kind = Core.exploreGroupKey({ class = x[1], sub = x[2], inv = x[3], q = x[4], req = x[5], ilvl = x[6] })
+    local dep = math.floor(x[7] * 0.2)
+    local e = { key = id .. "|" .. (sfx or "0"), id = id, sfx = sfx, parts = { b1 = true }, p = ps[1], p2 = ps[2], p3 = ps[3], p4 = ps[4],
+      n = n or #ps, mine = 0, v = v, ev = "Some", dep = dep, str = 0.5, st = { str = 0.5 }, g = g, class = x[1], sub = x[2], inv = x[3],
+      q = x[4], req = x[5], ilvl = x[6], lo = lo, hi = hi, kind = kind, vendor = x[7], fs = fs or "," }
+    e.gain = Core.profit(0, v, { cut = 0.05, deposit = dep, str = 0.5 })
+    entries[#entries + 1] = e
+    EF[e.key] = { v = v, ev = "Some", gear = false, wm = 4, nm = 4, wo = 3, no = 3, ws = 0, ns = 0, lo = math.floor(v * 0.6),
+      hi = math.floor(v * 1.4), p25 = math.floor(v * 0.9), p75 = math.floor(v * 1.1), st = { str = 0.5 } }
+    return e
+  end
+  add(9301, "of the Monkey", { 19500, 24000, 79000, 95000 }, 86500)
+  add(9301, "of Agility", { 24000, 70000 }, 79000)
+  add(9308, "of the Whale", { 33000, 70000 }, 72000)
+  add(9302, "of the Bear", { 21000, 64000 }, 66000)
+  add(9308, "of Stamina", { 25500, 60000 }, 61000)
+  add(9303, "of the Monkey", { 15000, 60000, 62000 }, 61000)
+  add(9304, "of the Defender", { 20000, 70000 }, 70000, ",1,")
+  add(9305, nil, { 10000, 50000, 52000 }, 51000)
+  add(9309, "of the Quickblade", { 9500, 50500 }, 52000)
+  add(9306, "of Nature's Wrath", { 30000, 90000 }, 95000)
+  add(9307, nil, { 3000, 9000 }, 9500)
+  local function reset()
+    X.state, X.house, X.snapT, X.n, X.simX, X.today, X.at, X.stale = "done", "F", QF.db.snap.F.t, 104517, QF.db.opt.sim, QF.today(), NOW, nil
+    X.entries, X.names, X.byGroup, X.cheap, X.groupOf, X.bySim, X.byId, X.dirty = entries, NAMES, {}, {}, {}, {}, {}, {}
+    X.total, X.done, X.keys, X.noName, X.noFacts = 3800, 3800, 22392, 41, 3
+    for _, e in ipairs(entries) do
+      X.byGroup[e.g] = X.byGroup[e.g] or {}; X.byGroup[e.g][e.id] = true
+      X.cheap[e.id] = X.cheap[e.id] or {}; X.cheap[e.id][e.sfx or "0"] = e.p
+      e.live = nil
+    end
+    X.sales = {}
+    for i, s in ipairs({ { 9308, TODAY - 2, 40000 }, { 9308, TODAY - 1, 42000 }, { 9308, TODAY, 41000 }, { 9304, TODAY - 1, 60000 },
+      { 9304, TODAY, 61000 }, { 9304, TODAY, 59000 }, { 9307, TODAY, 9000 } }) do
+      local e = entries[1]
+      for _, x in ipairs(entries) do if x.id == s[1] then e = x end end
+      X.sales[i] = { d = s[2], price = s[3], id = s[1], g = e.g, sfx = e.sfx, key = e.key, class = e.class, sub = e.sub, inv = e.inv,
+        q = e.q, req = e.req, ilvl = e.ilvl, p = 0, v = 1, gain = 0, fs = e.fs }
+    end
+  end
+  local function pg() return QF.ui.pages.explore end
+  local function rowOfKey(tbl, k) for _, r in ipairs(tbl.rows) do if r.__shown and r.item and (r.item.key == k or r.item.g == k) then return r end end end
+  local function explore(fn)
+    return function()
+      QF.fair = function(hk, id, c, price, fx)
+        return EF[id .. "|" .. (fx and fx.sfx or "0")] or realFair(hk, id, c, price, fx)
+      end
+      local sub = G.C_Item.GetItemSubClassInfo
+      G.C_Item.GetItemSubClassInfo = function(class, s) if class == 2 and s == 8 then return "Two-Handed Swords" end return sub(class, s) end
+      reset()
+      if not press("Explore") then return "no Explore tab" end
+      local skip = fn and fn(pg())
+      G.C_Item.GetItemSubClassInfo = sub
+      return skip
+    end
+  end
+  local function view(i) click(pg().views.parts[i]) end
+  QF.db.searches = SEARCHES
+  state("explore_groups", explore())
+  state("explore_preview2", explore(function(p) click(p.preview.rows.rows[2]) end))
+  state("explore_long_title", explore(function(p)
+    local r = rowOfKey(p.groups, "2.8.0.2.i55")
+    if not r then return "no swords group" end
+    click(r)
+  end))
+  state("explore_long_preview", explore(function(p) -- the longest name with all three badges: N listed dropped
+    local r = rowOfKey(p.groups, "2.8.0.2.i55")
+    for _, e in ipairs(entries) do if e.id == 9309 then e.n = 4; QF.db.searches = SEARCHES end end
+    click(r)
+    click(p.preview.rows.rows[1])
+  end))
+  for _, e in ipairs(entries) do if e.id == 9309 then e.n = 2 end end
+  state("explore_filters_longest", explore(function(p)
+    SEARCHES[#SEARCHES + 1] = search("Twenty chars name xx", {})
+    local function pick(b, text)
+      click(b)
+      for _ = 1, 20 do
+        for _, r in ipairs(p.pick.rows) do if r.__shown and r.item and r.item.text == text then click(r); return end end
+        p.pick.__scripts.OnMouseWheel(p.pick, -1)
+      end
+      p.pick:Hide()
+    end
+    pick(p.filters.like, "Twenty chars name xx")
+    QF.db.suffixSeen["of Nature's Wrath"] = TODAY
+    pick(p.filters.type, "Jewelry & other"); pick(p.filters.slot, "Off-hand"); pick(p.filters.sfx, "of Nature's Wrath")
+    p.filters.reqLo.__text = "60"; p.filters.reqLo.__scripts.OnEditFocusLost(p.filters.reqLo)
+    p.filters.reqHi.__text = "60"; p.filters.reqHi.__scripts.OnEditFocusLost(p.filters.reqHi)
+    for _, b in ipairs(p.views.parts) do b.count:SetText("999+") end
+  end))
+  table.remove(SEARCHES)
+  QF.explore.state = "idle" -- the next show starts the filters over: a fresh session's
+  local function fresh() -- filters back to their defaults (a /reload)
+    local p = pg()
+    for _, b in ipairs({ { p.filters.like, "None" }, { p.filters.type, "Any" }, { p.filters.slot, "Any" }, { p.filters.sfx, "Any" } }) do
+      if p.filters[1] then end
+    end
+  end
+  fresh()
+  state("explore_open_group", explore(function(p)
+    local function pick(b, text)
+      click(b)
+      for _, r in ipairs(p.pick.rows) do if r.__shown and r.item and r.item.text == text then click(r); return end end
+      p.pick:Hide()
+    end
+    pick(p.filters.like, "None"); pick(p.filters.type, "Any"); pick(p.filters.slot, "Any"); pick(p.filters.sfx, "Any")
+    p.filters.reqLo.__text = ""; p.filters.reqLo.__scripts.OnEditFocusLost(p.filters.reqLo)
+    p.filters.reqHi.__text = ""; p.filters.reqHi.__scripts.OnEditFocusLost(p.filters.reqHi)
+    click(rowOfKey(p.groups, "4.2.5.2.35"))
+    click(p.preview.open)
+  end))
+  state("explore_under", explore(function(p)
+    click(p.groupBar.back)
+    view(2)
+    click(rowOfKey(p.under, "9301|of the Monkey"))
+  end))
+  state("explore_under_badges", explore(function(p)
+    view(2)
+    for _, e in ipairs(entries) do if e.id == 9309 then e.n = 4 end end
+    for _ = 1, 10 do
+      if rowOfKey(p.under, "9309|of the Quickblade") then break end
+      p.under.__scripts.OnMouseWheel(p.under, -1)
+    end
+    click(rowOfKey(p.under, "9309|of the Quickblade"))
+  end))
+  for _, e in ipairs(entries) do if e.id == 9309 then e.n = 2 end end
+  state("explore_gaps", explore(function(p) view(3); click(rowOfKey(p.gaps, "9301|of the Monkey")) end))
+  state("explore_gaps_long", explore(function(p) -- k 3: the Buy lines merge; a story of 2 lines
+    for _, e in ipairs(entries) do if e.key == "9306|of Nature's Wrath" then e.p, e.p2, e.p3, e.p4 = 10000, 11000, 12000, 90000 end end
+    view(3)
+    click(rowOfKey(p.gaps, "9306|of Nature's Wrath"))
+  end))
+  for _, e in ipairs(entries) do if e.key == "9306|of Nature's Wrath" then e.p, e.p2, e.p3, e.p4 = 30000, 90000, nil, nil end end
+  state("explore_sells", explore(function(p) view(4) end))
+  state("explore_sells_empty", explore(function(p) X.sales = {}; view(1); view(4) end))
+  state("explore_none", explore(function(p)
+    view(1)
+    p.minProfit.__text = "99"; p.minProfit.__scripts.OnEditFocusLost(p.minProfit)
+  end))
+  state("explore_nosearches", explore(function(p)
+    p.minProfit.__text = "1"; p.minProfit.__scripts.OnEditFocusLost(p.minProfit)
+    QF.db.searches = {}
+    view(1)
+  end))
+  QF.db.searches = SEARCHES
+  state("explore_like", explore(function(p)
+    click(p.filters.like)
+    for _, r in ipairs(p.pick.rows) do if r.__shown and r.item and r.item.text == "Plate" then click(r) end end
+  end))
+  state("explore_pick_suffix", explore(function(p)
+    click(p.filters.like)
+    for _, r in ipairs(p.pick.rows) do if r.__shown and r.item and r.item.text == "None" then click(r) end end
+    click(p.filters.sfx)
+  end))
+  state("explore_running", explore(function(p)
+    X.state, X.done = "running", 1560
+    p.__scripts.OnShow(p)
+    for _, fn in ipairs(QF.ui.onTick) do fn() end
+  end))
+  X.state = "done"
+  local realSnap = QF.db.snap.F
+  state("explore_stale", explore(function(p)
+    QF.db.snap.F = { t = (TODAY - 4) * D + 3600, n = 87605, u = "", i = {} }
+    p.__scripts.OnShow(p)
+  end))
+  state("explore_stale3", explore(function(p)
+    QF.db.snap.F = { t = (TODAY - 3) * D + 3600, n = 87605, u = "", i = {} }
+    p.__scripts.OnShow(p)
+  end))
+  state("explore_noscan", explore(function(p)
+    QF.db.snap.F = nil
+    p.__scripts.OnShow(p)
+  end))
+  QF.db.snap.F = realSnap
+  state("snipe_from_explore", explore(function(p)
+    view(2)
+    click(rowOfKey(p.under, "9304|of the Defender"))
+    CLOCK = CLOCK + 1
+    click(p.detail.snipe)
+  end))
+  state("snipe_from_explore_armed", function()
+    st.target = { auctionID = 501, buyout = 20000, link = link(9110), name = "Lofty Legguards of the Defender", key = "9304:0:0:0", t = CLOCK }
+    st.status = "target"
+    redraw()
+  end)
+  state("snipe_othersfx", function()
+    st.target, st.status = nil, "othersfx"
+    if st.opened then st.opened.seen = { n = 0, other = 6 } end
+    redraw()
+  end)
+  state("explore_closed", explore(function(p)
+    M.Hide(AH)
+    fire("AUCTION_HOUSE_CLOSED")
+    slash("ledger")
+    if not press("Explore") then return "no Explore tab" end
+    view(2)
+    for _ = 1, 10 do p.under.__scripts.OnMouseWheel(p.under, 1) end
+    click(rowOfKey(p.under, "9301|of the Monkey"))
+  end))
+  M.Show(AH)
+  fire("AUCTION_HOUSE_SHOW")
+  QF.fair = realFair
+  QF.explore.state = "idle"
+  click(QF.panel.tabBar.tabs.snipe)
+  snipe()
+end
+
+-- the shell: the stale header line; Options at the user's screen and at UI scale 1.0 (room 664: 100% only)
 state("header_stale", function()
   QF.db.snap, QF.db.lastScan = { F = { t = NOW - 5 * 3600, n = 87605, u = "", i = {} } }, NOW - 5 * 3600
   snipe({ opened = rowOf(9210) })
@@ -1860,10 +2044,8 @@ state("sale_alert", function() -- a posted lot sells: the centre-screen alert an
   fire("CHAT_MSG_SYSTEM", "A buyer has been found for your auction of " .. ITEMS[9101][1] .. ".")
 end)
 
--- A new player: no scan, no saved search, no mail read, no observed hours, no suggestions (the empty states' widths)
+-- A new player: no scan, no saved search, no mail read (the empty states' widths)
 QF.db.snap, QF.db.lastScan, QF.db.searches, QF.db.mailReadAt = {}, 0, {}, nil
-QF.observed = function() return { minutes = 0, days = 0 } end
-QF.ideas = function() return {} end
 state("first_snipe", function()
   if not press("Snipe") then return "no Snipe tab" end
   snipe({ current = false, i = 0, page = 0, rows = {}, left = {}, n = counts(), owned = false, status = false, lastDeals = {},
@@ -1872,9 +2054,9 @@ end)
 state("first_ledger", function()
   if not press("Ledger") then return "no Ledger tab" end
 end)
-state("first_ideas", function()
-  if not press("Ideas") then return "no Ideas tab" end
-  QF.fire(QF.onLog, {})
+state("first_explore", function()
+  QF.explore.state = "idle"
+  if not press("Explore") then return "no Explore tab" end
 end)
 state("first_market", function()
   if not press("Market") then return "no Market tab" end

@@ -3,8 +3,8 @@
 -- checks they touch nothing WoW-specific, then runs the test files. Exit code 1 on any failure.
 local root = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\]run%.lua$") or "."
 local ADDON = root .. "/QuickFlips/"
-local PURE = { "Core.lua", "Ledger.lua", "Ideas.lua" }
-local TESTS = { "core_test.lua", "ledger_test.lua", "ideas_test.lua" }
+local PURE = { "Core.lua", "Ledger.lua" }
+local TESTS = { "core_test.lua", "ledger_test.lua" }
 local BANNED = {
   "%f[%w_]C_%u", "CreateFrame", "GetTime", "GetServerTime", "%f[%w_]_G%f[^%w_]", "strsplit", "%f[%w_]wipe%f[^%w_]",
   "tinsert", "%f[%w_]time%s*%(", "%f[%w_]date%s*%(", "%f[%w_]print%s*%(", "goto", "bit32", "utf8", "//",

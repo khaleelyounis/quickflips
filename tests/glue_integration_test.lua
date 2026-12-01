@@ -391,7 +391,7 @@ local IK = { itemID = 3842, itemLevel = 31, itemSuffix = 0, battlePetSpeciesID =
 
 -- tests ------------------------------------------------------------------------------------------
 T("TOC and Bindings.xml", function()
-  eq(table.concat(files, ","), "Core.lua,Ledger.lua,Ideas.lua,Data.lua,Mail.lua,Scan.lua,Sniper.lua,UI.lua,LedgerUI.lua,MarketUI.lua,SellUI.lua,IdeasUI.lua", "TOC load order")
+  eq(table.concat(files, ","), "Core.lua,Ledger.lua,Data.lua,Mail.lua,Scan.lua,Sniper.lua,UI.lua,LedgerUI.lua,MarketUI.lua,SellUI.lua,ExploreUI.lua", "TOC load order")
   ok(toc:find("## Interface: 16001", 1, true), "interface 16001")
   ok(toc:find("## SavedVariables: QuickFlipsDB", 1, true), "saved variables")
   local xml = readFile(ADDON .. "Bindings.xml")
@@ -409,10 +409,10 @@ T("every cross-file QF name exists once all files are loaded", function()
   for _, k in ipairs({ "hooks", "fire", "say", "now", "today", "house", "cut", "keyFromLink", "idKey", "market",
     "fair", "verdict", "factsFor", "setItem", "ruleOf", "defaultRule", "fairSources", "fairWhy", "fairChanged", "lvlMode",
     "loadMore", "snipeDrop", "rotating", "deposit", "logEvent", "startScan", "scanState", "searchQuery", "openDeal", "togglePanel",
-    "itemName", "fixNames", "ledger", "toggleLedger", "ctx", "hours", "observed", "showMarket", "showSell" }) do
+    "itemName", "fixNames", "ledger", "toggleLedger", "ctx", "jobRunning", "recordLive", "showMarket", "showSell" }) do
     eq(type(QF[k]), "function", "QF." .. k)
   end
-  for _, k in ipairs({ "onReady", "onAH", "onScanDone", "onDeals", "onTarget", "onLog", "snipe", "auctionCache", "ui", "sell" }) do
+  for _, k in ipairs({ "onReady", "onAH", "onScanDone", "onLive", "onDeals", "onTarget", "onLog", "snipe", "auctionCache", "ui", "sell", "explore" }) do
     eq(type(QF[k]), "table", "QF." .. k)
   end
 end)
@@ -704,7 +704,6 @@ local function created()
   for _, c in ipairs(calls) do if c.name == "CreateFrame" or c.name:find(":Create") then n = n + 1 end end
   return n
 end
-local hourAdd = Core.hourAdd
 local function richHistory() -- 14 days but one, lows rising 40100..41400, 2 early and 1 late a day
   local pts = {}
   for i = 1, 14 do
@@ -713,14 +712,13 @@ local function richHistory() -- 14 days but one, lows rising 40100..41400, 2 ear
   return Core.encode(pts)
 end
 
-T("market: the third tab; a right-click in Snipe or Ledger shows the item; cards, bars and hours", function()
+T("market: the third tab; a right-click in Snipe or Ledger shows the item; cards and bars", function()
   mbox = find(function(f) return f.__type == "EditBox" and f.__scripts.OnEnterPressed and under(f, QF.ui.pages.market) end)
   ok(mbox, "an Item box")
-  eq(mtab("Market").__points[1][2], mtab("Ideas"), "Market is the third tab, after Ideas")
+  eq(mtab("Market").__points[1][2], mtab("Explore"), "Market is the third tab, after Explore")
   click(mtab("Market"))
   eq(mpage().__shown, true, "Market page shown")
   eq(mtext("Use Market"), "Use Market > in Snipe or Ledger, or type a name", "no item yet")
-  eq(mtext("No observed"), "No observed hours yet: they come from your scans", "nothing observed yet")
   click(mtab("Snipe"))
   local deals = find(function(f) return rawget(f, "rows") and f.rows[1].item == QF.snipe.rows[1] end)
   local sent = count("C_AuctionHouse.SendSearchQuery")
@@ -737,11 +735,6 @@ T("market: the third tab; a right-click in Snipe or Ledger shows the item; cards
   local saved, snap = QF.db.h.F["3842"], QF.db.snap
   QF.db.h.F["3842"], QF.db.snap = richHistory(), {} -- history only (phase 1's layer 2 rule): the numbers below
   QF.fairChanged()
-  local day = {} -- a scan pair at 12-14 h: armor busy at three hours, weapons far busier
-  day.m = hourAdd(hourAdd(hourAdd(nil, 12, 30, 1), 13, 30, 1), 14, 30, 1)
-  day[4] = hourAdd(hourAdd(hourAdd(nil, 12, 1, 3), 13, 6, 0), 14, 2, 1)
-  day[2] = hourAdd(nil, 13, 100, 100)
-  QF.db.hours.F = { [QF.today()] = day }
   click(mtab("Ledger"))
   local ledgerRows = find(function(f) return rawget(f, "rows") and f.__parent ~= mpage() and f.__shown and f.rows[1].item
     and f.rows[1].item.name == "Green Iron Leggings" end)
@@ -752,7 +745,6 @@ T("market: the third tab; a right-click in Snipe or Ledger shows the item; cards
   eq(mbox.__tc[1], 0.1, "in its quality colour (from the log's link)")
   eq(mtext("Fair value"), "Fair value |cff808080(Some)|r", "its evidence")
   eq(find(function(f) return f.__text == "4g 28s 00c" and under(f, mpage()) end) ~= nil, true, "fair value: (3 x your 40000c sale + 4 x 45000c) / 7")
-  eq(mtext("Based on"), "Based on 2 observed hours over 1 day", "observed")
   eq(mcard("Sell-through"), "66%", "27/41")
   eq(mcard("Sales / day"), "2.0", "26 early over 13 days")
   eq(mcard("Days to sell"), "0.5", "as the cheapest")
@@ -770,17 +762,6 @@ T("market: the third tab; a right-click in Snipe or Ledger shows the item; cards
   eq(bars[14].bar.__color[1], 1, "today gold"); eq(bars[13].bar.__color[1], 0.42, "the rest grey")
   ok(bars[14].tip:find(" · 4g 14s 00c$"), "hover: date and price: " .. bars[14].tip)
   ok(bars[9].tip:find(" · no data$"), "a gap says so")
-  local cells = framesOf("fill")
-  eq(#cells, 48, "2 x 24 hour cells")
-  local post, snipe = cells[13], cells[24 + 14] -- 12 h Post, 13 h Snipe
-  eq(post.tip, "12:00 · 6.0 per hour · 30 min observed", "Post = early per observed hour, armor only")
-  eq(post.fill.__color[1], 1, "the busiest hour is the brightest")
-  eq(cells[14].fill.__color[1], 0.118, "13 h: none early, the darkest observed shade")
-  eq(cells[15].fill.__color[1], 0.42, "14 h: a third of the top, the third shade")
-  eq(snipe.tip, "13:00 · 12.0 per hour · 30 min observed", "Snipe = new listings per observed hour")
-  eq(cells[1].tip, "00:00 · not observed yet", "an hour no scan pair saw")
-  eq(cells[1].edge.__color[1], 0.35, "grey border"); eq(cells[1].fill.__color[1], 0.06, "dark")
-  ok(not mtext("Best hours"):find("all items", 1, true), "the item's own class")
   -- a Snipe row opened here shows the row's own fair value (its suffix, levels and price), never the plain key's 4g 28s
   QF.showMarket({ key = "3842", name = "Green Iron Leggings", row = { min = 30000 },
     f = { v = 51234, ev = "Thin", w = 2, hist = QF.db.h.F["3842"] } })
@@ -792,25 +773,7 @@ T("market: the third tab; a right-click in Snipe or Ledger shows the item; cards
   QF.showMarket(QF.ui.ledgerItem("Green Iron Leggings"))
   eq(mcard("Sell-through"), "-", "fewer than 3 observations")
   QF.db.h.F["3842"] = rich
-  day[4] = hourAdd(hourAdd(nil, 12, 1, 3), 13, 6, 0) -- armor active in 2 hours only: every class
-  QF.showMarket(QF.ui.ledgerItem("Green Iron Leggings"))
-  ok(mtext("Best hours"):find("all items", 1, true), "falls back to all classes")
-  eq(cells[14].tip, "13:00 · 200.0 per hour · 30 min observed", "weapons included")
-  day[4] = hourAdd(hourAdd(hourAdd(nil, 12, 1, 3), 13, 6, 0), 14, 2, 1) -- armor at three hours again
-  day[2] = hourAdd(hourAdd(day[2], 12, 0, 4), 14, 1, 0) -- weapons at three hours too
-  day[17] = hourAdd(hourAdd(hourAdd(nil, 12, 0, 7), 13, 2, 0), 14, 1, 0)
-  QF.db.h.F["12998"], QF.db.h.F["p:1234"] = rich, rich
-  QF.showMarket({ key = "12998", name = "Some Weapon" }) -- class 2 in the mock
-  ok(not mtext("Best hours"):find("all items", 1, true), "a weapon reads its own class")
-  eq(post.tip, "12:00 · 8.0 per hour · 30 min observed", "weapon Post, not armor's 6.0")
-  eq(snipe.tip, "13:00 · 200.0 per hour · 30 min observed", "weapon Snipe, not armor's 12.0")
-  QF.showMarket({ key = "p:1234", name = "Some Pet" })
-  eq(post.tip, "12:00 · 14.0 per hour · 30 min observed", "a pet key reads the battle pet rows")
-  eq(snipe.tip, "13:00 · 4.0 per hour · 30 min observed")
-  day[2] = hourAdd(nil, 13, 100, 100) -- weapons back to one hour: every class, while armor has three
-  QF.showMarket({ key = "12998", name = "Some Weapon" })
-  ok(mtext("Best hours"):find("all items", 1, true), "the weapon falls back to all classes")
-  QF.db.h.F["3842"], QF.db.h.F["12998"], QF.db.h.F["p:1234"], day[17] = saved, nil, nil, nil
+  QF.db.h.F["3842"] = saved
   QF.db.snap = snap
   QF.fairChanged()
 end)
@@ -1992,62 +1955,6 @@ T("2a hand fixture after a scan (every listing in group 0): no suffix listed and
   restoreWorld()
 end)
 
-T("ideas: QF.ideas builds Ideas.build's input from data already kept; reads only; the slot read once per name", function()
-  local I, S = ns.Ideas, QF.sell
-  local build, got = I.build, nil
-  I.build = function(x) got = x; return build(x) end
-  G._G, G.INVTYPE_LEGS = G, "Legs"
-  local LB, d = link(6100, "Losing Blade"), QF.today()
-  local function pts(min) return Core.encode({ pt(d - 2, min), pt(d - 1, min), pt(d, min) }) end
-  local hG, flooded, owned, salesF = QF.db.h.G["3842"], QF.db.flooded, S.owned, QF.db.sales.F["3842"]
-  QF.db.h.G["3842"] = pts(60000)
-  local sales6200 = QF.db.sales.F["6200"]
-  QF.db.sales.F["3842"] = Core.salesPush(nil, d, { { p = 52000, g = "0" }, { p = 51000, g = "b1" } })
-  QF.db.sales.F["6200"] = Core.salesPush(nil, d, { { p = 61000, g = "b12755" } })
-  QF.db.flooded = { t = W.time, house = "F", list = { { key = "6100", name = "Losing Blade", quality = 2, n = 20, ratio = 2.5 },
-    { key = "6200:b12755", name = "Suffix Blade of the Knight", quality = 2, n = 20, ratio = 2.5 } } }
-  local ik = { itemID = 6100, itemLevel = 20, itemSuffix = 0, battlePetSpeciesID = 0 }
-  S.owned = { { auctionID = 9, itemLink = LB, itemKey = ik, buyoutAmount = 30000, quantity = 1, status = 0 } }
-  S.lows[Core.itemKeyString(ik)] = { low = 25000, n = 3, t = W.time }
-  local from = #calls
-  local cards = QF.ideas()
-  for i = from + 1, #calls do
-    local n = calls[i].name
-    ok(n == "C_AuctionHouse.SupportsCopperValues" or not (n:find("^C_AuctionHouse") or n:find("Create")), "QF.ideas called " .. n)
-  end
-  eq(got.house, "F"); eq(got.cut, QF.db.opt.cut); eq(got.k, QF.db.opt.k); eq(got.copperOK, true)
-  eq(got.searches, QF.db.searches); eq(got.dismissed, QF.db.dismissed); eq(got.today, d); eq(got.now, W.time)
-  local led = QF.ledger()
-  eq(got.flips, led.flips); eq(got.open, led.open); eq(got.items, led.items)
-  local gil = got.info["Green Iron Leggings"]
-  eq(gil.market.F, (QF.market("3842", 3842)), "this house's value"); eq(gil.market.G, 60000, "the goblin AH's from its history")
-  eq(gil.src.G, "Thin", "3 listings there"); eq(gil.vendor, 500); eq(gil.base, "Green Iron Leggings"); eq(gil.slot, "Legs", "INVTYPE_LEGS's text")
-  eq(table.concat(gil.sold, ","), "52000,51000", "this house's scan sales of the item (db.sales)")
-  eq(table.concat(got.info["Suffix Blade of the Knight"].sold, ","), "61000", "a suffix item's sales: read under its base item")
-  local st = Core.stats(select(4, QF.market("3842", 3842)), d)
-  eq(gil.st.listings, st.listings, "Core.stats of this house"); eq(gil.st.str, st.str); ok(gil.st.listings ~= 3, "not the goblin AH's")
-  local lb = got.info["Losing Blade"]
-  eq(lb.slot, nil, "no equip slot"); eq(lb.market.F, nil, "no market value"); eq(lb.vendor, 100)
-  eq(#got.owned, 1); eq(got.owned[1].name, "Losing Blade"); eq(got.owned[1].status, "undercut")
-  eq(got.owned[1].yours, 30000); eq(got.owned[1].low, 25000)
-  eq(got.flooded, QF.db.flooded.list); eq(got.hours.mins[0] ~= nil, true, "QF.hours()")
-  local ids = {}
-  for _, c in ipairs(cards) do ids[c.id] = c end
-  ok(ids["UNDERCUT:Losing Blade"] and ids["FLOODED:Losing Blade"] and ids["TRAP:Losing Blade"], "the held loser's cards")
-  eq(ids["UNDERCUT:Losing Blade"].title, "Losing Blade: lowest is now 2g 50s")
-  EQUIP[3842] = "INVTYPE_CHEST" -- read again, the slot would change
-  I.dismiss(QF.db.dismissed, ids["UNDERCUT:Losing Blade"], QF.today())
-  QF.db.flooded.house = "G"
-  for _, c in ipairs(QF.ideas()) do ok(c.id ~= "UNDERCUT:Losing Blade" and c.kind ~= "FLOODED", c.id .. " still shows") end
-  eq(#got.flooded, 0, "the other house's flood list is left out")
-  eq(got.info["Green Iron Leggings"].slot, "Legs", "slots are cached per name: read once")
-  EQUIP[3842] = "INVTYPE_LEGS"
-  I.build, QF.db.h.G["3842"], QF.db.flooded, S.owned, QF.db.dismissed = build, hG, flooded, owned, {}
-  QF.db.sales.F["3842"], QF.db.sales.F["6200"] = salesF, sales6200
-  S.lows[Core.itemKeyString(ik)] = nil
-  eq(#violations, 0, table.concat(violations, "; "))
-end)
-
 T("audit: restricted calls, queries, Blizzard frames, globals", function()
   eq(#violations, 0, "rule 1/2 violations: " .. table.concat(violations, "; "))
   eq(count("C_AuctionHouse.PlaceBid"), 1, "PlaceBid only from the one Buy click")
@@ -2055,7 +1962,7 @@ T("audit: restricted calls, queries, Blizzard frames, globals", function()
   for _, c in ipairs(calls) do
     ok(not c.name:find("^AuctionHouseFrame:"), "called " .. c.name)
   end
-  for _, f in ipairs({ "Data.lua", "Mail.lua", "Scan.lua", "Sniper.lua", "UI.lua", "LedgerUI.lua", "MarketUI.lua", "SellUI.lua", "IdeasUI.lua" }) do
+  for _, f in ipairs({ "Data.lua", "Mail.lua", "Scan.lua", "Sniper.lua", "UI.lua", "LedgerUI.lua", "MarketUI.lua", "SellUI.lua", "ExploreUI.lua" }) do
     local src = readFile(ADDON .. f)
     for _, bad in ipairs({ "hooksecurefunc", "securecall", "xpcall", "StaticPopup", "AuctionHouseFrame:", "AuctionHouseFrame%.",
       "Auctionator", "MailFrame", "InboxFrame" }) do
@@ -2065,6 +1972,9 @@ T("audit: restricted calls, queries, Blizzard frames, globals", function()
   local allowed = { QuickFlipsDB = true, SLASH_QUICKFLIPS1 = true, QuickFlips_Next = true,
     BINDING_HEADER_QUICKFLIPS = true, BINDING_NAME_QUICKFLIPS_NEXT = true }
   for _, k in ipairs(writes) do ok(allowed[k], "wrote global " .. k) end
+  -- explore_globals_frames: ExploreUI.lua names no frame (writes above: no global; its frames are built once: glue_explore_test)
+  local ex = readFile(ADDON .. "ExploreUI.lua"):gsub("%-%-[^\n]*", "")
+  ok(not ex:find('CreateFrame%(%s*"%w+"%s*,%s*"'), "ExploreUI.lua names a frame")
   eq(type(G.SlashCmdList.QUICKFLIPS), "function", "slash handler")
   for nsName in pairs(API) do -- no addon file wraps a C_ function, so nothing can run before PlaceBid
     for k, fn in pairs(G[nsName]) do eq(fn, API_FNS[nsName .. "." .. k], nsName .. "." .. k .. " is the original") end

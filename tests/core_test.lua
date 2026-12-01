@@ -192,18 +192,6 @@ T("daysToSell", function()
   eq(C.daysToSell(4, 0), nil)
 end)
 
-T("maxBuy", function()
-  local o = { market = 100000, cut = 0.05, deposit = 200, str = 0.5, copperOK = true }
-  eq(C.maxBuy(0.25, o), math.floor(94600 / 1.25))
-  eq(C.maxBuy(0, o), 94600)
-  eq(C.maxBuy(1, o), 47300)
-  -- buying at maxBuy meets the roi target
-  local p = C.maxBuy(0.25, o)
-  eq((94600 - p) / p >= 0.25 - 1e-4, true)
-  -- silver floor applies
-  eq(C.maxBuy(0, { market = 10099, cut = 0, deposit = 0 }), 10000)
-end)
-
 T("depositEstimate", function()
   local k = { 0.15, 0.30, 0.60 }
   eq(C.depositEstimate(10000, 1, k, false, false), 1500)
@@ -265,7 +253,6 @@ T("boundaries from verification", function()
   end
   eq(C.stats(pts({ 95, 96, 97 }), 100).volatility, nil, "volatility needs 4 points")
   assert(C.stats(pts({ 95, 96, 97, 98 }), 100).volatility ~= nil, "volatility with 4 points")
-  eq(C.maxBuy(0, { market = 10000, cut = 0, deposit = 101, str = 0.4, copperOK = true }), 9747, "deposit*posts rounds half up")
   eq(C.keyFromLink("item:1::::::::::::5000000"), "1", "bonus count capped at fields present")
 end)
 
@@ -280,86 +267,6 @@ T("keyFromLink on real Forever links (probe 2026-11-24)", function()
 end)
 
 -- Phase 4: hour activity, flood rule, top lists, TRAP, labels -------------------------------------
-T("hourAdd / hourDecode: 24 fields, adds into one hour, tolerant of nil and short rows", function()
-  local C = ns.Core
-  local a, b = C.hourDecode(nil)
-  eq(a[0], 0); eq(b[23], 0); eq(a[24], nil, "hours 0-23 only")
-  local s = C.hourAdd(nil, 13, 4, 2)
-  local _, commas = s:gsub(",", "")
-  eq(commas, 23, "24 fields")
-  a, b = C.hourDecode(s)
-  eq(a[13], 4); eq(b[13], 2); eq(a[12], 0); eq(b[14], 0)
-  s = C.hourAdd(s, 13, 1, 3)
-  s = C.hourAdd(s, 0, 30, 1)
-  s = C.hourAdd(s, 23, 7, 0)
-  a, b = C.hourDecode(s)
-  eq(a[13], 5); eq(b[13], 5, "added, not replaced"); eq(a[0], 30); eq(b[0], 1); eq(a[23], 7)
-  a = C.hourDecode("1:2,3:4")
-  eq(a[1], 3); eq(a[2], 0, "a short row reads as zeros")
-end)
-
-T("pruneDays / hourTotals: keepDays window, class filter, observed minutes and days", function()
-  local C = ns.Core
-  local rows = {
-    [100] = { m = C.hourAdd(nil, 10, 30, 1), [4] = C.hourAdd(nil, 10, 5, 2), [2] = C.hourAdd(nil, 10, 1, 1) },
-    [95] = { m = C.hourAdd(C.hourAdd(nil, 10, 15, 1), 20, 25, 1), [4] = C.hourAdd(nil, 20, 3, 4) },
-    [87] = { m = C.hourAdd(nil, 10, 30, 1), [4] = C.hourAdd(nil, 10, 99, 99) }, -- day 100-13 is still inside 14 days
-    [86] = { m = C.hourAdd(nil, 10, 30, 1), [4] = C.hourAdd(nil, 10, 500, 500) }, -- 100-14: outside
-    [101] = { m = C.hourAdd(nil, 10, 30, 1) }, -- a future day never counts
-  }
-  local t = C.hourTotals(rows, 100, 14, 4)
-  eq(t.days, 3, "days 100, 95, 87"); eq(t.minutes, 30 + 40 + 30); eq(t.mins[10], 75); eq(t.mins[20], 25)
-  eq(t.new[10], 5 + 99); eq(t.early[10], 2 + 99); eq(t.new[20], 3); eq(t.early[20], 4); eq(t.new[0], 0)
-  local all = C.hourTotals(rows, 100, 14)
-  eq(all.new[10], 105, "all classes"); eq(all.early[10], 102); eq(all.minutes, t.minutes, "minutes do not depend on class")
-  eq(C.hourTotals(rows, 100, 1, 4).days, 1, "keepDays 1: today only")
-  local none = C.hourTotals({}, 100, 14)
-  eq(none.days, 0); eq(none.minutes, 0); eq(none.mins[5], 0)
-  C.pruneDays(rows, 100, 14)
-  eq(rows[86], nil, "pruned"); assert(rows[87] and rows[100] and rows[101], "kept")
-end)
-
-T("floodRatio boundaries: > 2x, 3 earlier days, 5 listed now, previous 14 days only", function()
-  local C = ns.Core
-  local function hist(earlier, now, today)
-    local p = {}
-    for i, n in ipairs(earlier) do p[#p + 1] = pt(today - #earlier - 1 + i, 1, 1, n, 0) end
-    if now then p[#p + 1] = pt(today, 1, 1, now, 0) end
-    return C.encode(p)
-  end
-  eq(C.floodRatio(hist({ 5, 5, 5 }, 10, 100), 100), nil, "exactly 2.0x is not a flood")
-  near(C.floodRatio(hist({ 100, 100, 100 }, 201, 100), 100), 2.01, 1e-9, "2.01x is")
-  near(C.floodRatio(hist({ 2, 2, 3 }, 5, 100), 100), 15 / 7, 1e-9, "a fractional average: 5 over 2 x 7/3 is a flood")
-  eq(C.floodRatio(hist({ 2, 2, 4 }, 5, 100), 100), nil, "5 under 2 x 8/3 is not")
-  eq(C.floodRatio(hist({ 2, 2 }, 20, 100), 100), nil, "2 earlier days are too few")
-  near(C.floodRatio(hist({ 2, 2, 2 }, 20, 100), 100), 10, 1e-9, "3 earlier days")
-  eq(C.floodRatio(hist({ 1, 1, 1 }, 4, 100), 100), nil, "4 listed now is too few")
-  near(C.floodRatio(hist({ 1, 1, 1 }, 5, 100), 100), 5, 1e-9, "5 listed now")
-  eq(C.floodRatio(hist({ 1, 1, 1 }, nil, 100), 100), nil, "nothing listed today")
-  eq(C.floodRatio(nil, 100), nil)
-  local old = C.encode({ pt(85, 1, 1, 1, 0), pt(98, 1, 1, 10, 0), pt(99, 1, 1, 10, 0), pt(100, 1, 1, 25, 0) })
-  eq(C.floodRatio(old, 100), nil, "day today-15 is not an earlier day")
-  local edge = C.encode({ pt(86, 1, 1, 1, 0), pt(98, 1, 1, 10, 0), pt(99, 1, 1, 10, 0), pt(100, 1, 1, 25, 0) })
-  near(C.floodRatio(edge, 100), 25 * 3 / 21, 1e-9, "day today-14 is")
-end)
-
-T("pushTop keeps the n largest, largest first, ties in arrival order", function()
-  local C = ns.Core
-  local list = {}
-  for i, v in ipairs({ 5, 9, 1, 9, 7, 3 }) do C.pushTop(list, { v = v, i = i }, 3, "v") end
-  eq(#list, 3)
-  eq(list[1].v, 9); eq(list[1].i, 2, "first 9 first"); eq(list[2].i, 4); eq(list[3].v, 7)
-  C.pushTop(list, { v = 7, i = 99 }, 3, "v")
-  eq(list[3].i, 5, "an equal of the last entry does not push it out")
-  C.pushTop(list, { v = 8, i = 100 }, 3, "v")
-  eq(list[3].i, 100); eq(#list, 3)
-  local big = {}
-  for i = 1, 200 do C.pushTop(big, { p = (i * 37) % 101 }, 50, "p") end
-  eq(#big, 50)
-  for i = 2, 50 do assert(big[i - 1].p >= big[i].p, "sorted at " .. i) end
-  eq(big[1].p, 100); eq(big[50].p, 76, "the 50 largest of 0..100 twice: 100,100,...,76")
-end)
-
 T("isTrap boundaries: median ROI below 0 over 2+ flips; sell-through below 0.2 over 5+ observations; plain reasons", function()
   local C = ns.Core
   eq(C.isTrap(nil, nil), false)
@@ -391,20 +298,14 @@ T("volatilityLabel and trendText", function()
   eq(C.trendText(st.trend), "|cffff4a3a-3%|r", "7-day median 94 over 14-day median 97")
 end)
 
-T("selling: breakEven, netSale (5% floor), receive and profit", function()
+T("selling: breakEven", function()
   local C = ns.Core
+  local function net(b, cut) return b - math.floor(b * cut) end -- the mail's buyout less the floored cut
   eq(C.breakEven(15000, 0.05), 15790, "ceil(15000 / 0.95)")
   eq(C.breakEven(19000, 0.05), 20000, "exact")
   eq(C.breakEven(0, 0.05), 0)
-  eq(C.netSale(35000, 0.05), 33250)
-  eq(C.netSale(31999, 0.05), 30400, "the cut rounds down: floor(1599.95) = 1599")
-  eq(C.netSale(19, 0.05), 19, "under 20c the cut is 0")
-  eq(C.netSale(20, 0.05), 19)
-  eq(C.netSale(10000, 0.15), 8500, "goblin cut")
-  -- you receive = net + deposit (refunded on a sale); profit = net - cost - deposits so far
-  eq(C.netSale(35000, 0.05) + 300, 33550)
-  eq(C.netSale(C.breakEven(15000, 0.05), 0.05) - 15000 >= 0, true, "selling at break-even loses nothing")
-  eq(C.netSale(C.breakEven(15000, 0.05) - 2, 0.05) - 15000 < 0, true, "two copper less does (the floored cut can make it 1c high)")
+  eq(net(C.breakEven(15000, 0.05), 0.05) - 15000 >= 0, true, "selling at break-even loses nothing")
+  eq(net(C.breakEven(15000, 0.05) - 2, 0.05) - 15000 < 0, true, "two copper less does (the floored cut can make it 1c high)")
 end)
 
 T("selling: relistLoses when the undercut x (1 - cut) is below cancel cost + a new deposit", function()
@@ -1954,4 +1855,273 @@ T("crowd: a starred row whose item + suffix others list 2 or more of; the item s
   local a, b = d("full", 9), d("full", 1)
   a.v.sort, b.v.sort = 200, 100
   eq(C.rowOrder(a, b), true, "the saturated deal keeps its place by profit")
+end)
+
+-- v2 phase 5: Explore (docs/V2_PHASE5_SPEC.md 6, 16.1) ---------------------------------------------------------
+local FSFX_FIELDS = { "v", "ev", "layer", "s0", "s1", "s2", "lo", "hi", "p25", "p75", "mid", "why", "n1", "n2", "nsim" }
+local function sameFair(a, b, msg)
+  for _, k in ipairs(FSFX_FIELDS) do eq(a[k], b[k], msg .. " " .. k) end
+end
+local function memo() return { kv = setmetatable({}, { __mode = "k" }), b = setmetatable({}, { __mode = "k" }) } end
+
+-- every key of the sell_case group as Core.fairSfx inputs: per item its keys as { view, outs }
+local function caseInputs()
+  local CASE = dofile(root .. "/tests/fixtures/sell_case.lua")
+  local factor = {}
+  for name, v in pairs(CASE.factor) do factor[name] = tonumber(v:match("^[^:]+")) end
+  local items = {}
+  for i, it in ipairs(CASE.items) do
+    local keys = {}
+    for name, k in pairs(it.keys) do
+      keys[name] = { view = #k.prices > 0 and C.liveView(k.prices, CASE.scan) or nil, outs = k.outs }
+    end
+    items[i] = keys
+  end
+  return CASE, items, factor
+end
+
+T("fairSfx_memo_identical: sell_case and plate keys give the same fair value with or without the memo", function()
+  local CASE, items, factor = caseInputs()
+  local M, n = memo(), 0
+  for i, keys in ipairs(items) do -- each item judged in turn against the others, one memo for the whole pass
+    for name in pairs(keys) do
+      local list = { keys }
+      for j, other in ipairs(items) do if j ~= i then list[#list + 1] = other end end
+      local o = { t = CASE.t, sfx = name, items = list, factor = factor }
+      sameFair(C.fairSfx(o, nil, M), C.fairSfx(o), "case " .. i .. " " .. name)
+      n = n + 1
+    end
+  end
+  eq(n > 50, true, "keys judged: " .. n)
+  -- a similar item's table replaced by a new one (a wiped memo builds new tables): still the plain result
+  local o = { t = CASE.t, sfx = CASE.sfx, items = { items[1], items[2], items[3] }, factor = factor }
+  C.fairSfx(o, nil, M) -- fills the memo with items 2 and 3
+  local fresh = {}
+  for k, v in pairs(items[2]) do fresh[k] = v end
+  fresh[CASE.sfx] = { view = C.liveView({ 1000, 1200 }, CASE.scan) }
+  o.items[2] = fresh
+  sameFair(C.fairSfx(o, nil, M), C.fairSfx(o), "a replaced table")
+  -- the plate fixture's keys (the 24 rows of the replay test), with one memo
+  local fx = dofile(root .. "/tests/fixtures/plate_items.lua")
+  local t, pf, byId = fx.today * 86400 + 43200, {}, {}
+  for _, name in ipairs(fx.seen) do pf[name] = 1 end
+  local others = {}
+  for _, name in ipairs(fx.seen) do others[#others + 1] = name end
+  for _, it in ipairs(fx.items) do -- the replay test's keys: listed, else the exact suffix and the history's rest
+    local k = {}
+    local function add(name, price, n)
+      k[name] = k[name] or { ps = {} }
+      for _ = 1, n do table.insert(k[name].ps, price) end
+    end
+    local pts = C.decode(it.h)
+    local p = pts[#pts]
+    if it.listed then
+      for _, x in ipairs(it.listed) do add(x[1], x[2], x[3]) end
+    elseif p then
+      local e = it.exact
+      if e then add(e[1], e[2], e[3]) end
+      for j = 1, math.min(#others, p.n - (e and e[3] or 0)) do add(others[j], (j == 1 and not (e and e[2] == p.min)) and p.min or p.med, 1) end
+    end
+    local keys = {}
+    for name, v in pairs(k) do keys[name] = { view = C.liveView(v.ps, t) } end
+    byId[it.id] = keys
+  end
+  local PM, m = memo(), 0
+  for _, it in ipairs(fx.items) do
+    local list = { byId[it.id] }
+    for _, x in ipairs(fx.items) do
+      if x.id ~= it.id and x.inv == it.inv and C.near({ req = it.req, ilvl = it.ilvl }, { req = x.req, ilvl = x.ilvl }, 3) then
+        list[#list + 1] = byId[x.id]
+      end
+    end
+    for name in pairs(byId[it.id]) do
+      local o2 = { t = t, sfx = name, items = list, factor = pf }
+      sameFair(C.fairSfx(o2, nil, PM), C.fairSfx(o2), "plate " .. it.id .. " " .. name)
+      m = m + 1
+    end
+  end
+  eq(m > 10, true, "plate keys judged: " .. m)
+end)
+
+T("fairSfx_memo_judged_not_cached: the judged item (i = 1) never enters the memo", function()
+  local CASE, items, factor = caseInputs()
+  local M = memo()
+  C.fairSfx({ t = CASE.t, sfx = CASE.sfx, items = { items[1], items[2], items[3] }, factor = factor }, nil, M)
+  eq(M.kv[items[1]], nil, "kv"); eq(M.b[items[1]], nil, "b")
+  eq(M.kv[items[2]] ~= nil, true, "a similar item is"); eq(M.b[items[3]] ~= nil, true, "its base value too")
+  -- the judged item seen next as a similar item is computed then, from its own table
+  C.fairSfx({ t = CASE.t, sfx = CASE.sfx, items = { items[2], items[1] }, factor = factor }, nil, M)
+  eq(M.kv[items[1]] ~= nil, true, "now a similar item")
+end)
+
+T("exploreBand_examples", function()
+  local function b(...) return table.concat({ tostring((C.exploreBand(...))), tostring(select(2, C.exploreBand(...))), tostring(select(3, C.exploreBand(...))) }, ",") end
+  eq(b(36), "35,39,req"); eq(b(50), "50,54,req"); eq(b(3), "1,4,req"); eq(b(nil, 57), "55,59,ilvl"); eq(C.exploreBand(0, 0), nil)
+  eq(b(0, 57), "55,59,ilvl", "a required level of 0 is unknown"); eq(b(60), "60,64,req"); eq(b(9), "5,9,req")
+end)
+
+T("exploreGroupKey_examples", function()
+  eq((C.exploreGroupKey({ class = 4, sub = 2, inv = 5, q = 2, req = 36 })), "4.2.5.2.35", "Nightscape Tunic")
+  eq((C.exploreGroupKey({ class = 4, sub = 1, inv = 20, q = 2, req = 33 })), "4.1.5.2.30", "a robe is a chest")
+  eq((C.exploreGroupKey({ class = 2, sub = 8, inv = 17, q = 2, req = 37 })), "2.8.0.2.35", "a two-handed sword")
+  eq((C.exploreGroupKey({ class = 9, sub = 3, q = 2 })), "9.0.0.2.-", "a recipe with no level")
+  local k, lo, hi, kind = C.exploreGroupKey({ class = 2, sub = 8, q = 3, ilvl = 57 })
+  eq(k, "2.8.0.3.i55"); eq(lo, 55); eq(hi, 59); eq(kind, "ilvl")
+end)
+
+-- the Plate search as Snipe sends it (QF.searchQuery's itemClassFilters, the quality set, the levels)
+local PLATE_S = { name = "Plate", text = "", classes = { 4, { class = 4, sub = 4 } }, qualities = { 2, 3, 4 }, minLevel = 45,
+  maxLevel = 60, ilvlMin = 0, ilvlMax = 0, suffixes = { "of the Champion", "of the Defender", "of the Knight", "of the Physician" } }
+local PLATE_Q = { classes = { { classID = 4, subClassID = 4 } }, qualities = { [2] = true, [3] = true, [4] = true }, minLevel = 45, maxLevel = 60 }
+local function it(t) return t end
+
+T("searchFinds_plate: the six cases with their steps, and the closest-search words", function()
+  local function f(s, q, x) local r, step = C.searchFinds(s, q, x); return tostring(r) .. (step and ("," .. step) or "") end
+  eq(f(PLATE_S, PLATE_Q, it({ class = 4, sub = 4, inv = 7, q = 2, req = 52, sfx = "of the Monkey", name = "Templar Legplates of the Monkey" })),
+    "false,suffix", "Templar of the Monkey")
+  eq(f(PLATE_S, PLATE_Q, it({ class = 4, sub = 4, inv = 7, q = 2, req = 50, sfx = "of the Defender", name = "Lofty Legguards of the Defender" })),
+    "true", "Lofty of the Defender")
+  eq(f(PLATE_S, PLATE_Q, it({ class = 4, sub = 2, inv = 5, q = 2, req = 36, sfx = "of the Monkey" })), "false,type", "leather")
+  eq(f(PLATE_S, PLATE_Q, it({ class = 4, sub = 4, inv = 7, q = 2, req = 61, sfx = "of the Champion" })), "false,level", "req 61")
+  eq(f(PLATE_S, PLATE_Q, it({ class = 4, sub = 4, inv = 7, q = 2, sfx = "of the Champion" })), "true", "unknown level passes")
+  eq(f(PLATE_S, PLATE_Q, it({ class = 4, sub = 4, inv = 7, q = 2, req = 50 })), "false,suffix", "no suffix")
+  eq(f(PLATE_S, PLATE_Q, it({ class = 4, sub = 4, inv = 7, q = 1, req = 50, sfx = "of the Knight" })), "false,quality", "common")
+  local open = { text = "templar", suffixes = {}, ilvlMin = 0, ilvlMax = 0 }
+  local mk = it({ class = 4, sub = 4, inv = 7, q = 2, req = 52, sfx = "of the Monkey", name = "Templar Legplates of the Monkey" })
+  eq(f(open, PLATE_Q, mk), "true", "Name has templar")
+  open.text = "lofty"; eq(f(open, PLATE_Q, mk), "false,name", "Name has lofty")
+  eq(f(open, PLATE_Q, it({ class = 4, sub = 4, inv = 7, q = 2, req = 52 })), "true", "an unknown name passes")
+  open.text = "TEMPLAR"; eq(f(open, PLATE_Q, mk), "true", "case-blind")
+  open.text, open.ilvlMin, open.ilvlMax = "", 50, 60
+  mk.ilvl = 61; eq(f(open, PLATE_Q, mk), "false,ilvl", "item level over")
+  mk.ilvl = 55; eq(f(open, PLATE_Q, mk), "true", "item level inside")
+  -- a robe passes a chest search (armorFilters adds Robe beside Chest)
+  eq(f({ suffixes = {} }, { classes = { { classID = 4, subClassID = 1, inventoryType = 5 }, { classID = 4, subClassID = 1, inventoryType = 20 } } },
+    it({ class = 4, sub = 1, inv = 20, q = 2 })), "true", "robe")
+  -- the closest-search words (8.4)
+  eq(C.searchWants(PLATE_S, "suffix"), "of the Champion, of the Defender, of the Knight or of the Physician")
+  eq(C.searchWants({ suffixes = { "a", "b", "c", "d", "e", "f" } }, "suffix"), "one of its 6 suffixes")
+  eq(C.searchWants(PLATE_S, "level"), "required level 45-60"); eq(C.searchWants(PLATE_S, "type"), "other types or slots")
+  eq(C.searchWants({ qualities = { 3, 4 } }, "quality"), "Rare or better"); eq(C.searchWants({ qualities = { 2 } }, "quality"), "Uncommon")
+  eq(C.searchWants({ text = "templar" }, "name"), 'a name with "templar"')
+  eq(C.searchWants({ ilvlMin = 50, ilvlMax = 60 }, "ilvl"), "item level 50-60"); eq(C.searchWants({ ilvlMin = 50, ilvlMax = 0 }, "ilvl"), "item level 50+")
+end)
+
+-- an entry as Explore's job builds it (cut 5%, deposit dep, one lost deposit at sell-through 0.5)
+local function entry(key, p, v, t)
+  local o = { cut = 0.05, deposit = t and t.dep or 2000, str = t and t.str or 0.5 }
+  local e = { key = key, p = p, v = v, ev = "Some", gain = C.profit(0, v, o), dep = o.deposit, q = 2, class = 4, sub = 2, inv = 5, req = 36,
+    g = "4.2.5.2.35", fs = "," }
+  for k, x in pairs(t or {}) do e[k] = x end
+  return e, o
+end
+
+T("exploreFilter_matches_verdict: an idea exactly when C.verdict stars it (vendor flips off)", function()
+  local n, ideas = 0, 0
+  for _, v in ipairs({ 10000, 86500, 250000 }) do
+    for _, ev in ipairs({ "Some", "Solid" }) do
+      for _, maxPct in ipairs({ 0.4, 0.6, 0.7 }) do
+        for _, minProfit in ipairs({ 0, 10000, 50000 }) do
+          for pct = 5, 100 do
+            local p = math.floor(v * pct / 100)
+            local e, o = entry("k", p, v, { ev = ev })
+            local F = { maxPct = maxPct, minProfit = minProfit }
+            local kept = #C.exploreFilter({ e }, F) == 1
+            local star = C.verdict(p, { v = v, ev = ev }, { maxPct = maxPct, minProfit = minProfit, minEv = "Some", vendor = false }, o).star == "full"
+            eq(kept, star, ("v %d %s %.1f %d at %d%%"):format(v, ev, maxPct, minProfit, pct))
+            n, ideas = n + 1, ideas + (kept and 1 or 0)
+          end
+        end
+      end
+    end
+  end
+  eq(n, 3 * 2 * 3 * 3 * 96); eq(ideas > 0 and ideas < n, true, "some in, some out")
+  -- the mockup's two (6.5): the tunic in at 23%, the crown out at 86%
+  local tunic = entry("t", 19500, 86500)
+  eq(tunic.gain, 80175); eq(tunic.gain - tunic.p, 60675)
+  eq(#C.exploreFilter({ tunic, (entry("c", 34500, 39900)) }, { maxPct = 0.6, minProfit = 10000 }), 1)
+end)
+
+T("exploreFilter_order_and_filters: profit order, ties by key, each filter alone", function()
+  local a = entry("1|of the Monkey", 19500, 86500, { sfx = "of the Monkey", fs = ",1," })
+  local b = entry("2|0", 24000, 79000, { q = 3, req = nil, class = 4, sub = 4, inv = 7 })
+  local c = entry("3|of Agility", 24000, 79000, { sfx = "of Agility", class = 4, sub = 1, inv = 20, req = 50, fs = ",2," })
+  local d = entry("0|of Agility", 24000, 79000, { sfx = "of Agility", class = 2, sub = 8, inv = 0, q = 4, req = 20 })
+  local r = entry("5|0", 20000, 60000, { class = 4, sub = 7, inv = 0, req = 10 }) -- a relic: Jewelry & other
+  b.req = nil -- unknown
+  local all, base = { b, c, a, d, r }, { maxPct = 0.6, minProfit = 0 }
+  local function keys(F)
+    local t = {}
+    for k, v in pairs(base) do F[k] = F[k] == nil and v or F[k] end
+    for _, e in ipairs(C.exploreFilter(all, F)) do t[#t + 1] = e.key end
+    return table.concat(t, " ")
+  end
+  eq(keys({}), "1|of the Monkey 0|of Agility 2|0 3|of Agility 5|0", "profit, then key")
+  eq(keys({ qmin = 3 }), "0|of Agility 2|0", "quality")
+  eq(keys({ cls = 4, sub = 4 }), "2|0", "type Plate")
+  eq(keys({ cls = 4, sub = 0 }), "5|0", "Jewelry & other holds the other subclasses")
+  eq(keys({ cls = 2 }), "0|of Agility", "weapons")
+  eq(keys({ inv = 5 }), "1|of the Monkey 3|of Agility", "slot Chest with a robe")
+  eq(keys({ reqLo = 36, reqHi = 50 }), "1|of the Monkey 3|of Agility", "levels; unknown is out")
+  eq(keys({ reqLo = 40 }), "3|of Agility", "a low bound alone")
+  eq(keys({ sfx = "0" }), "2|0 5|0", "no suffix")
+  eq(keys({ sfx = "of Agility" }), "0|of Agility 3|of Agility", "one suffix")
+  eq(keys({ like = ",2," }), "3|of Agility", "Like a search")
+  eq(keys({ like = "flipped", flipped = { ["1|of the Monkey"] = true } }), "1|of the Monkey", "Like flipped")
+  eq(keys({ minProfit = 60676 }), "", "min profit is >= (60,675 is the best)")
+  eq(keys({ minProfit = 60675 }), "1|of the Monkey")
+end)
+
+T("exploreGroups_board: the Leather chests group, totals, sort, notIn", function()
+  local function e(k, p, v, g, fs) return (entry(k, p, v, { g = g, fs = fs or "," })) end
+  local G1 = "4.2.5.2.35"
+  local ideas = C.exploreFilter({ e("a|of the Monkey", 19500, 86500, G1), e("b|of Agility", 24000, 79000, G1, ",1,"),
+    e("c|of the Whale", 33000, 72000, G1), e("d|of the Bear", 21000, 66000, G1), e("e|of Stamina", 25500, 61000, G1),
+    e("x|0", 30000, 90000, "4.4.7.2.50", ",1,") }, { maxPct = 0.6, minProfit = 0 })
+  local gs = C.exploreGroups(ideas)
+  eq(#gs, 2)
+  local g = gs[1]
+  eq(g.g, G1); eq(g.n, 5); eq(g.total, 213275, "+21g 32s"); eq(g.best.key, "a|of the Monkey"); eq(g.best.gain - g.best.p, 60675)
+  eq(g.notIn, 4); eq(gs[2].notIn, 0); eq(gs[2].total, 53500)
+  local profits = {}
+  for _, x in ipairs(g.ideas) do profits[#profits + 1] = x.gain - x.p end
+  eq(table.concat(profits, ","), "60675,49050,39700,33400,30450", "profit order inside the group")
+end)
+
+T("priceGap_examples", function()
+  local function e(ps, v) return { p = ps[1], p2 = ps[2], p3 = ps[3], p4 = ps[4], v = v, dep = 2000 } end
+  local g = C.priceGap(e({ 19500, 24000, 79000, 95000 }, 86500), 0.05, 0)
+  eq(g.k, 2); eq(g.buy, 43500); eq(g.next, 79000); eq(g.relist, 78900); eq(g.profit, 102410)
+  g = C.priceGap(e({ 27500, 56000 }, 58900), 0.05, 0)
+  eq(g.k, 1); eq(g.relist, 55900); eq(g.profit, 23605)
+  eq(C.priceGap(e({ 19500, 96000 }, 86500), 0.05, 0), nil, "next over 110% of fair")
+  eq(C.priceGap(e({ 27500, 56000 }, 58900), 0.05, 23606), nil, "under min profit")
+  eq(C.priceGap(e({ 27500, 56000 }, 58900), 0.05, 23605).k, 1, "min profit is >=")
+  eq(C.priceGap(e({ 33601, 56000 }, 58900), 0.05, 0), nil, "over 60% of the next")
+  eq(C.priceGap(e({ 33600, 56000 }, 58900), 0.05, 0).k, 1, "60% exactly")
+  eq(C.priceGap(e({ 27500, 64790 }, 58900), 0.05, 0).k, 1, "110% exactly")
+  eq(C.priceGap(e({ 27500 }, 58900), 0.05, 0), nil, "one listing")
+  eq(C.priceGap(e({ 10000, 11000, 12000, 40000 }, 50000), 0.05, 0).k, 3, "k 3")
+end)
+
+T("sellsFast_rate: per day over the days QuickFlips has seen sales, words, the clamp, own sales", function()
+  local T0 = 1000
+  local function s(d, g, p, own) return { d = T0 + d, g = g or "G", p = p or 100, own = own } end
+  local gs = C.sellsFast({ s(-2), s(-2), s(-1), s(-1), s(0), s(0) }, T0)
+  eq(gs[1].days, 3); eq(gs[1].perDay, 2); eq(gs[1].words, "about 2 a day (6 sales seen in 3 days)"); eq(gs[1].typical, 100)
+  gs = C.sellsFast({ s(-2), s(-2), s(-1), s(-1), s(0), s(0), s(0) }, T0)
+  eq(gs[1].words, "about 2 a day (7 sales seen in 3 days)")
+  gs = C.sellsFast({ s(-2, "A"), s(0, "B") }, T0)
+  eq(gs[1].g, "A", "ties by n then g"); eq(gs[1].words, "1 sale seen in 3 days")
+  gs = C.sellsFast({ s(-8), s(-1), s(0), s(0) }, T0)
+  eq(gs[1].words, "4 sales seen in 9 days")
+  gs = C.sellsFast({ s(0), s(0), s(0) }, T0)
+  eq(gs[1].words, "about 3 a day (3 sales seen in 1 day)")
+  eq(C.sellsFast({ s(-30), s(0) }, T0)[1].days, 14, "clamped to 14")
+  gs = C.sellsFast({ s(-12, "G", 500, true), s(-2), s(0) }, T0)
+  eq(gs[1].days, 3, "one old own flip does not stretch the days"); eq(gs[1].n, 3)
+  eq(C.sellsFast({ s(-4, "G", 1, true), s(0, "G", 1, true) }, T0)[1].days, 5, "only own sales: theirs")
+  gs = C.sellsFast({ s(0, "A", 100), s(0, "A", 300), s(0, "B", 1), s(0, "B", 1), s(0, "B", 1) }, T0)
+  eq(gs[1].g, "B", "most per day first"); eq(gs[2].typical, 200, "the median price")
+  eq(#C.sellsFast({}, T0), 0)
 end)

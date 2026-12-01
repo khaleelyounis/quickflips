@@ -302,7 +302,7 @@ local function card(i, title, sub, tipText)
   box.sub:SetTextColor(ui.rgb(C.sec))
   box.sub:SetText(sub or "")
   box.sub:SetPoint("TOPLEFT", 10, -46)
-  ui.tip(box, function() return tipText end)
+  ui.tip(box, function() return type(tipText) == "function" and tipText() or tipText end)
   return box
 end
 
@@ -375,8 +375,12 @@ function ui.buildLedger(p)
   cards[1] = card(1, "Profit", nil, "Profit from flips sold in the date range, after the AH cut and every deposit you paid.")
   cards[2] = card(2, "Typical flip", "half made more", "The middle flip: half your sold flips made more than this, half made less.")
   cards[3] = card(3, "Sold at a profit", nil, "Sold flips that made money after the cut and deposits.")
-  cards[4] = card(4, "In unsold stock", nil,
-    "What you paid for everything you still hold or have listed, deposits lost included. Always right now: the date range doesn't apply.")
+  cards[4] = card(4, "In unsold stock", nil, function() -- the daily cap's Spent today line (phase 5, 13.3)
+    local t = "What you paid for everything you still hold or have listed, deposits lost included. Always right now: the date range doesn't apply."
+    local cap = math.floor(QF.db.opt.dailyCap * 10000 + 0.5)
+    if cap <= 0 then return t end
+    return t .. "\n\nSpent today: " .. Core.goldText(QF.spentToday()) .. " of your " .. Core.goldText(cap) .. " daily cap."
+  end)
   -- views (y 182-212): label 14 px and count 12 px
   viewSeg = ui.seg(p, { "Sold flips", "Unsold", "Totals by item" }, 30, function(i)
     view = VIEWS[i][1]

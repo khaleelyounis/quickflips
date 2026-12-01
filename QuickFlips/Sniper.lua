@@ -442,23 +442,32 @@ function QF.openDeal(d)
   fire(QF.onTarget)
 end
 
+-- An item search result's link key part ("b12754"; "0" for none), as Sell reads it.
+local function partOf(link) return (link and Core.keyFromLink(link) or ""):match("^%d+:(.+)$") or "0" end
+
 local function onItem(itemKey)
   local st = QF.snipe
   if not st.itemKey or Core.itemKeyString(itemKey) ~= Core.itemKeyString(st.itemKey) then return end
   st.itemKey = nil
   -- r: the cheapest other seller's buyout; o.seen: how many other sellers' listings the answer holds and how many are
-  -- under the row's fair value (the saturation badge, docs/V2_SELL_FOCUS_SPEC.md 24). Reads only.
+  -- under the row's fair value (the saturation badge, docs/V2_SELL_FOCUS_SPEC.md 24). An entry with o.onlySfx (Explore's:
+  -- a suffix name, "0" for none) takes only results of that suffix name; the rest are counted in seen.other. Reads only.
   local r, o = nil, st.opened
-  local fv, n, under = o.f and o.f.v, 0, 0
+  local fv, n, under, other, only = o.f and o.f.v, 0, 0, 0, o.onlySfx
   for i = 1, C_AuctionHouse.GetNumItemSearchResults(itemKey) do
     local x = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
     if x and (x.buyoutAmount or 0) > 0 and not x.containsOwnerItem and not x.containsAccountItem then
-      r, n = r or x, n + 1
-      if fv and x.buyoutAmount / math.max(x.quantity or 1, 1) < fv then under = under + 1 end
+      local pt = only and partOf(x.itemLink)
+      if only and (pt == "0" and "0" or QF.sfxName(pt)) ~= only then -- a part with no learned name never matches
+        other = other + 1
+      else
+        r, n = r or x, n + 1
+        if fv and x.buyoutAmount / math.max(x.quantity or 1, 1) < fv then under = under + 1 end
+      end
     end
   end
-  o.seen = { n = n, under = fv and under }
-  st.target, st.status = nil, "nolisting"
+  o.seen = { n = n, under = fv and under, other = other }
+  st.target, st.status = nil, (not r and other > 0) and "othersfx" or "nolisting"
   if r then
     local id, link = itemKey.itemID, r.itemLink
     local info = C_AuctionHouse.GetItemKeyInfo(itemKey)

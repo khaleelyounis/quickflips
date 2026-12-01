@@ -1277,7 +1277,7 @@ T("more-pages line: the texts with the key and without; Load more's one request;
   S.bindKey = nil
   draw({})
   eq(moreText(), "More Plate listings on the server: press Next for page 2 · ", "no key bound")
-  assert(not find(function(f) return type(f.__text) == "string" and f.__text:find("Explore") end), "no Explore link")
+  assert(not moreText():find("Explore"), "no Explore link on the more-pages line (not built, docs/V2_PHASE5_SPEC.md 21)")
 end)
 
 T("rows: name, star slot, badges, meta, Price, Fair value with pips, the verdict chip, Profit; ★ tint and edge; left out at 0.6", function()
@@ -2663,17 +2663,17 @@ T("shell: 760 x 620 from the template, the title bar, and five tabs on panel.tab
   local bp = bar.__points[1]
   eq(bp[1] .. "," .. tostring(bp[2] == panel) .. "," .. bp[3] .. "," .. bp[4] .. "," .. bp[5], "TOPLEFT,true,BOTTOMLEFT,0,2")
   local order, prev = {}, nil
-  for _, k in ipairs({ "snipe", "ideas", "market", "sell", "ledger" }) do
+  for _, k in ipairs({ "snipe", "explore", "market", "sell", "ledger" }) do
     local b = bar.tabs[k]
     eq(b.__parent, bar, k .. " on the tab bar")
     order[#order + 1] = b.label.__text
     if prev then eq(b.__points[1][2], prev, k .. " right of the one before"); eq(b.__points[1][4], 2, k .. ": 2 apart") end
     prev = b
   end
-  eq(table.concat(order, ","), "Snipe,Ideas,Market,Sell,Ledger")
+  eq(table.concat(order, ","), "Snipe,Explore,Market,Sell,Ledger")
   for _, f in ipairs(frames) do
     local t = tostring(rawget(f, "__text") or "")
-    assert(not t:find("Explore") and not t:find("Price check"), "no tab promises a later phase: " .. t)
+    assert(not t:find("Price check"), "no tab promises a later phase: " .. t)
   end
 end)
 
@@ -2682,7 +2682,7 @@ T("tabs: a click shows only its page and closes Options; sends nothing; Snipe gr
   local bar, pages, before = QF.panel.tabBar, QF.ui.pages, requests()
   click(gear())
   eq(optionsPage().__shown, true, "Options open")
-  for _, k in ipairs({ "ledger", "market", "sell", "ideas", "snipe" }) do
+  for _, k in ipairs({ "ledger", "market", "sell", "explore", "snipe" }) do
     click(bar.tabs[k])
     for name, pg in pairs(pages) do eq(pg.__shown, name == k, k .. ": page " .. name) end
     eq(optionsPage().__shown, false, "a tab closes Options")
@@ -2972,7 +2972,7 @@ end)
 T("Options: closing it shows the page it opened over, from every tab, by the gear or < Back", function()
   setAH(true)
   local bar, pages = QF.panel.tabBar, QF.ui.pages
-  for _, k in ipairs({ "ideas", "market", "sell", "ledger", "snipe" }) do
+  for _, k in ipairs({ "explore", "market", "sell", "ledger", "snipe" }) do
     click(bar.tabs[k])
     for _, how in ipairs({ "gear", "< Back" }) do
       click(gear())
@@ -3295,7 +3295,7 @@ T("section 16: every control, clicked once, sends what the table says and nothin
   local r0 = requests()
   click(B.buy)
   eq(requests() - r0, 1, "Buy: one PlaceBid"); eq(lastCall("C_AuctionHouse.PlaceBid").args[1], 77)
-  for _, t in ipairs({ "Ideas", "Market", "Sell", "Ledger", "Snipe" }) do sends("the " .. t .. " tab", find(function(f) return f.__parent == QF.panel.tabBar and f.label and f.label.__text == t end), 0) end
+  for _, t in ipairs({ "Explore", "Market", "Sell", "Ledger", "Snipe" }) do sends("the " .. t .. " tab", find(function(f) return f.__parent == QF.panel.tabBar and f.label and f.label.__text == t end), 0) end
   local g = atlasOwner("questlog-icon-setting")
   sends("the gear", g, 0)
   local seg = find(function(f) return rawget(f, "parts") and f.parts[1].__text == "100%" end)

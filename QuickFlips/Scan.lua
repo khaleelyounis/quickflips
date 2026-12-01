@@ -268,7 +268,7 @@ function WORK.apply(s)
   db.snap[s.house] = { t = s.t, n = s.listings, u = table.concat(u, ","), i = s.newSnap }
   db.sfx[s.house] = s.newSfx
   QF.pruneLive(function(t) return t >= s.t end, s.house) -- Sell's answers from before the scan: the scan is newer
-  QF.fairChanged() -- the old memos describe the old data
+  -- the old memos describe the old data: finish fires QF.onScanDone, which wipes them first (Data.lua)
   finish(s)
 end
 

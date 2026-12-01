@@ -436,13 +436,16 @@ local ITEMS = {
   [9007] = { "Shadowhide Vest", 4, 2, 5, 2, 38, 43, 10000 }, -- sales only
   [9009] = { "Brutal Claymore", 2, 8, 17, 2, 46, 51, 9000 }, -- sales only
   [9011] = { "Recipe: Fine Tunic", 9, 3, 0, 2, nil, nil, 2000 }, -- sales only
+  [9012] = { "Ringmail Vest", 4, 3, 5, 2, 30, 35, 6000 }, -- its Owl priced on 9013's alone: Thin, no entry
+  [9013] = { "Chain Hauberk", 4, 3, 5, 2, 31, 36, 6000 },
 }
 local SFX = { [100] = "of the Monkey", [101] = "of the Monkey", [102] = "of Agility", [103] = "of the Bear", [104] = "of the Defender",
-  [105] = "of the Whale" }
+  [105] = "of the Whale", [106] = "of the Owl" }
 local LISTED = { -- id, bonus (nil: no suffix), unit buyouts
   { 9001, 100, { 19500, 79000, 85000, 90000 } }, { 9001, 101, { 30000 } }, { 9001, 102, { 24000, 60000, 62000 } },
   { 9002, 103, { 21000, 66000, 70000 } }, { 9003, 100, { 15000, 60000, 62000 } }, { 9004, 104, { 20000, 70000, 72000 } },
   { 9005, nil, { 10000, 50000, 52000 } }, { 9006, 999, { 1000, 40000 } },
+  { 9012, 106, { 10000 } }, { 9013, 106, { 40000, 42000, 44000 } },
 }
 for id, t in pairs(ITEMS) do
   W.items[id] = { name = t[1], class = t[2], sub = t[3], inv = t[4], req = t[6], ilvl = t[7], vendor = t[8] }
@@ -491,13 +494,14 @@ viewItem = function() return nil end -- no Sell focus in these tests: no automat
 local function slash(msg) within("slash", nil, G.SlashCmdList.QUICKFLIPS, msg) end
 local function plain(s) return (tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|A.-|a", "")) end
 local function pump(n) -- every OnUpdate once per frame, n frames or until none is set
-  for _ = 1, n or 100000 do
+  for _ = 1, n or 5000 do
     local any = false
     for _, f in ipairs(frames) do
       if f.__scripts.OnUpdate then any = true; within("onupdate", f, f.__scripts.OnUpdate, f, 0.016) end
     end
     if not any then return end
   end
+  if not n then error("an OnUpdate never ended", 2) end
 end
 local function tab(label) for _, b in pairs(QF.panel.tabBar.tabs) do if b.label.__text == label then return b end end end
 local function page() return QF.ui.pages.explore end
@@ -598,7 +602,7 @@ T("fresh_install_explore: the Explore tab opens on the no-scan card; nothing sen
   W.time = NOW
   pump()
   eq(X.state, "done", "the pass ran after the scan, the tab shown")
-  eq(#X.entries > 0, true, "ideas")
+  eq(#X.entries > 0, true, "entries")
   eq(page().card.__shown, false, "no card")
 end)
 
@@ -625,9 +629,12 @@ T("explore_entries: one entry per item + suffix name over every part, others onl
   eq(d.mine, 1, "your post up at the scan"); eq(d.n, 2, "others only")
   eq(entry("9005|0").sfx, nil, "no suffix"); eq(entry("9005|0").g, "2.8.0.2.35")
   eq(X.noName, 2, "9006's two listings: suffix not learned"); eq(X.noFacts, 1, "9008: no item data")
-  eq(X.total, 8, "every key of snap.i, the pet included")
-  eq(X.done, 8)
-  eq(X.keys, 6, "item + suffix names with another seller's listing")
+  eq(X.total, 10, "every key of snap.i, the pet included")
+  eq(X.done, 10)
+  eq(X.keys, 8, "item + suffix names with another seller's listing")
+  local fx2 = QF.factsFor(9012, nil, nil, true); fx2.sfx = "of the Owl"
+  eq(QF.fair("9012", 9012, QF.ctx(), 10000, fx2).ev, "Thin", "9012's Owl is Thin")
+  eq(entry("9012|of the Owl"), nil, "a Thin fair value makes no entry")
 end)
 
 T("explore_group_titles: every rule of 7.2, with a fallback", function()
@@ -712,7 +719,10 @@ T("explore_job_slices: 5 ms frames plus one unit; no unit while a scan runs or t
   click(tab("Snipe")); click(tab("Explore"))
   within("onupdate", explore, explore.__scripts.OnUpdate, explore, 0.016) -- the start unit
   eq(X.done, 0, "a new pass from 0")
-  while X.done < 1000 do within("onupdate", explore, explore.__scripts.OnUpdate, explore, 0.016) end
+  for _ = 1, 20000 do
+    if X.done >= 1000 then break end
+    within("onupdate", explore, explore.__scripts.OnUpdate, explore, 0.016)
+  end
   eq(plain(page().explainer.__text), "Reading your last scan: 50% (1,000 of 2,000 items). Sends nothing.")
   eq(page().card.title.__text, "Reading your last scan"); eq(page().card.body.__text, "50% (1,000 of 2,000 items). It sends nothing; ideas show when it ends.")
   eq(page().views.parts[1].count.__text, "-", "every count - while the pass runs")
@@ -890,12 +900,12 @@ T("explore_event_mid_pass: a live answer during a pass: the pass ends, then its 
   for _ = 1, 6 do frame() end
   QF.recordLive(9001, "of the Monkey", { 50000, 52000 }, 2)
   eq(X.state, "running"); ok(next(X.dirty) ~= nil, "only marked")
-  while X.state == "running" do frame() end
+  for _ = 1, 20000 do if X.state ~= "running" then break end frame() end
   eq(X.state, "done", "the pass ended")
   local dirtyRun = explore.__scripts.OnUpdate ~= nil
   ok(dirtyRun, "then the dirty run")
   eq(page().card.__shown, false, "the old rows stay: no progress card")
-  while explore.__scripts.OnUpdate do frame() end
+  for _ = 1, 20000 do if not explore.__scripts.OnUpdate then break end frame() end
   G.debugprofilestop = dps
   local after = snapshot()
   X.stale = true; show()

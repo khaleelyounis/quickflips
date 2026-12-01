@@ -1,6 +1,6 @@
 # QuickFlips pure core: spec
 
-`QuickFlips/Core.lua`, `QuickFlips/Ledger.lua` and `QuickFlips/Ideas.lua` are **pure Lua 5.1**. They run unchanged inside WoW and under `lua5.1 tests/run.lua`.
+`QuickFlips/Core.lua` and `QuickFlips/Ledger.lua` are **pure Lua 5.1**. They run unchanged inside WoW and under `lua5.1 tests/run.lua`.
 
 ## Rules for both files
 - First line: `local _, ns = ...`. Each file exports one table: `ns.Core = C` or `ns.Ledger = L`.
@@ -86,14 +86,11 @@ Functions:
 ### Suffix-first fair value (ledger 222-224, docs/V2_SELL_FOCUS_SPEC.md 23)
 Every price is a logarithm. A key is an item + suffix name (`"0"`: none). `C.SFX = { H = 172800, K = 1, RHO = 0.9, NCAP = 5 }`; `d(age) = 0.5 ^ (age / H)`; `shrink(m, n, prior) = (n m + K prior) / (n + K)`, a missing m passing the prior and a missing prior passing m; medians here are unfloored.
 - `C.liveView(prices, t, judged)`: one market look at a key, `prices` the others' unit prices it showed (a scan or an item search: every listing; a browse row: its cheapest only). With `judged`, one listing at that price leaves first (a listing never prices itself). Returns `{ m = median, w = min(#prices, NCAP), t }`, or nil when none is left.
-- `C.fairSfx(o)`: `o = { t, sfx, items = { [1] = the judged item, [2..] = its similar items }, factor = { [name] = factor } }`, an item `{ [name] = { view, outs = { { ask, out, t } } } }` (`out` "sold", "seen" (another seller's sale your scans detected, ledger 226: weighed as "sold"), "expired" or "cancel"). A key's KV: the weighted mean of log(view.m) (weight view.w x d) and log of each sale's ask (weight d); each expiry or cancel at log(RHO x ask), weight d, joins only where it is under the rest. `B(i)` = the weighted mean of KV - log F over an item's suffixes with a factor (the judged item's own suffix left out); `P0` = median of B over the items + log F(yours) (F("0") = 1, and F("?") = 1 for a suffix that is not known, the base value; no factor for yours: no P0); `P1` = shrink(median of the similar items' KV for your suffix, n1 = sum of min(weight, 1), P0); the judged key's expiries join only under `shrink(its rest, P1)`; `v = shrink(its KV, its weight n2, P1)`; `f.v = floorSilver(floor(exp v))`. Shares: `s2 = n2 / (n2 + K)` (1 with no P1, 0 with no evidence of the key), `s1 = (1 - s2) n1 / (n1 + K)` (1 - s2 with no P0, 0 with no similar item of your suffix), `s0` the rest; `layer` = the largest ("item", "similar", "other"; ties to the first). Evidence: round(n2) >= 3 Solid, round(n2) >= 1 or round(n1) >= 3 Some, else Thin, one step lower when T (the similar items' values for your suffix and this key's view) has 3 or more and p75 > 3 x p25 (interpolated quantiles); below Thin `why = "vary"`; no level at all `why = "none"`. Also returns `n2, n1, nsim, own (m, w, nl, ns, ne), p0, p1, factor, mid` (exp of the similar items' median), `simAt` (their indices), `lo, hi, p25, p75` of T.
+- `C.fairSfx(o, P, M)`: `o = { t, sfx, items = { [1] = the judged item, [2..] = its similar items }, factor = { [name] = factor } }`, an item `{ [name] = { view, outs = { { ask, out, t } } } }` (`out` "sold", "seen" (another seller's sale your scans detected, ledger 226: weighed as "sold"), "expired" or "cancel"). A key's KV: the weighted mean of log(view.m) (weight view.w x d) and log of each sale's ask (weight d); each expiry or cancel at log(RHO x ask), weight d, joins only where it is under the rest. `B(i)` = the weighted mean of KV - log F over an item's suffixes with a factor (the judged item's own suffix left out); `P0` = median of B over the items + log F(yours) (F("0") = 1, and F("?") = 1 for a suffix that is not known, the base value; no factor for yours: no P0); `P1` = shrink(median of the similar items' KV for your suffix, n1 = sum of min(weight, 1), P0); the judged key's expiries join only under `shrink(its rest, P1)`; `v = shrink(its KV, its weight n2, P1)`; `f.v = floorSilver(floor(exp v))`. Shares: `s2 = n2 / (n2 + K)` (1 with no P1, 0 with no evidence of the key), `s1 = (1 - s2) n1 / (n1 + K)` (1 - s2 with no P0, 0 with no similar item of your suffix), `s0` the rest; `layer` = the largest ("item", "similar", "other"; ties to the first). Evidence: round(n2) >= 3 Solid, round(n2) >= 1 or round(n1) >= 3 Some, else Thin, one step lower when T (the similar items' values for your suffix and this key's view) has 3 or more and p75 > 3 x p25 (interpolated quantiles); below Thin `why = "vary"`; no level at all `why = "none"`. Also returns `n2, n1, nsim, own (m, w, nl, ns, ne), p0, p1, factor, mid` (exp of the similar items' median), `simAt` (their indices), `lo, hi, p25, p75` of T. `M` (optional, v2 phase 5): `{ kv = {}, b = {} }`, one per pass and `o.t` (the caller may make both weak-keyed); each similar item's (`i >= 2`) key evidence and `B` are stored by its item table and computed once; the judged item (`i = 1`) is never stored (it may be a copy with one listing out of its view). Valid while no item table it has seen changes; the results are identical with or without `M`.
 - `C.liveEncode(t, n, prices)`: `"<t>:<n>:<p1>,<p2>,..."`, the 10 cheapest, sorted (the input is not changed); `C.liveDecode(s)` returns `{ t, n, prices }`, nil for anything else.
 - `C.sellPrice` (Sell spec 22.1, 23.5): rule 214 follows the cheapest exact listing whatever its ratio to fair, except a lone one (`r.exactN` would be 1) only up to 1.25 x fair (decision D1: `xn == 1 and x * 4 > fair * 5` sets `r.over = x` and the price is as without it; `r.exact`, `r.exactN` unset); 2 or more listed are followed at any ratio; with no fair value it always follows. Quick is never above Suggested: `r.quick = min(r.quick, target)` before flooring, `r.quickCap = true` when that lowered it.
 
-### Deal maths
-- `C.maxBuy(R, o)`: returns `math.floor(net / (1+R))` (Ideas.lua's REPEAT WINNER). `o = {market, cut, deposit, str, copperOK}`:
-  - `S = copperOK and market or C.floorSilver(market)`; `posts = math.min(1/str, 3)` (`str` nil means 0.5);
-  - `net = math.floor(S*(1-cut)) - math.floor(deposit*posts + 0.5)`.
+### Deposits
 - `C.depositEstimate(vendor, dur, k, goblin, copperOK)`: `k` is `{[1]=,[2]=,[3]=}` multipliers.
   - The estimate is `math.floor(vendor * k[dur] * (goblin and 5 or 1))`.
   - The minimum is 100, or 1 when `copperOK`.
@@ -108,13 +105,7 @@ Every price is a logarithm. A key is an item + suffix name (`"0"`: none). `C.SFX
 - `C.nextAction(st, ahOpen, ready, n, now)` (v2 phase 1; replaces `C.pressNext`): the first that applies of `"closed"`, `"none"`, `"busy"` (nothing is queued and `st` is unchanged), `"wait"` (a page asked for under 5 s ago), `"more"` (Snipe owns an incomplete browse), `"again"` (its browse was replaced), else `st.i = st.i % n + 1` and `"query", st.i`.
 
 ### Market view (phase 4, docs/PHASE4_SPEC.md)
-- **Hour rows.** A string of 24 fields `"a:b"` (server hours 0-23) joined by `","`, two counters per hour. Scan.lua keeps one table per day: `rows[day] = { m = <minutes:pairs row>, [classID] = <new:early row> }`.
-  - `C.hourDecode(str)`: returns two arrays `a, b` indexed 0-23. A nil, empty or short row reads as zeros; fields past 24 are ignored.
-  - `C.hourAdd(str, hour, x, y)`: adds `x` and `y` to that hour's counters and returns the new 24-field string.
-  - `C.pruneDays(rows, today, keepDays)`: deletes days `< today - keepDays + 1` in place.
-  - `C.hourTotals(rows, today, keepDays, cls)`: sums the days in `(today - keepDays, today]`. Returns `{new, early, mins}` (arrays 0-23; `new`/`early` for class `cls`, or all classes when `cls` is nil), `minutes` (all observed minutes) and `days` (days with a minutes row).
-- `C.pushTop(list, x, n, field)`: `list` is sorted by `x[field]`, largest first. Inserts `x` after its equals and keeps at most `n` entries; `x` is dropped when it would land past `n`. O(n) per call, so a top list is kept during a time-sliced pass with no sort at the end.
-- `C.floodRatio(str, today)`: today's listing count `now` (the point with `d == today`) against the average `n` of the earlier points with `today-14 <= d < today`. Returns `now * days / sum` when `now >= 5`, `days >= 3` and `now * days > 2 * sum` (more than 2x, compared in integers so 2.0x exactly is no flood); otherwise nil.
+The hour rows (`C.hourDecode`, `hourAdd`, `pruneDays`, `hourTotals`), `C.pushTop` and `C.floodRatio` were retired with the scan's deal, flood and hour lists in v2 phase 5 (docs/V2_PHASE5_SPEC.md 19).
 - `C.isTrap(item, st)`: `item` is the `L.byItem` row for the name (or nil), `st` is `C.stats` (or nil). Returns `true, reason` when:
   - `item.n >= 2` and `item.medianROI < 0`: reason `"median ROI -12% over 3 flips"`; else
   - `st.obs >= 5` and `st.str < 0.2`: reason `"sell-through 14% over 5 observations"`.
@@ -167,39 +158,19 @@ Returns `{flips = {...}, open = {...}}`. `open` holds the remaining lots, oldest
   - Else `nil`.
 - `L.byItem(flips)`: non-farmed flips grouped by `name` into `{name, n, profit, wins, medianROI, medianHold, lastSell}` (`wins` counts `profit > 0`; the medians skip nil values and are nil with none; `lastSell` is the newest `sellT`), sorted by `profit` descending, ties by `name` ascending.
 
-## Ideas.lua (`ns.Ideas`, called `I` below; docs/PHASE6_SPEC.md A)
-
-Suggestion cards for the Ideas tab. Pure like the files above; it also uses `ns.Core` (`maxBuy`, `depositEstimate`, `netSale`, `daysToSell`, `isTrap`, `median`, `suffixOf`). `Data.lua`'s `QF.ideas()` gathers the input from data already kept (no request, no AH call) and returns `I.build`'s cards.
-
-**`I.build(input)`** returns the cards `{ id, kind, title, why, score, action }`. `input` holds:
-- `now` (epoch seconds), `today` (day number), `house` (`"F"` or `"G"`, where the player is);
-- `cut = { F, G }`, `k` (deposit multipliers, as `C.depositEstimate`), `copperOK`;
-- `flips`, `open`, `items`: `QF.ledger()`'s `r.flips`, `r.open` and `r.items`;
-- `info`: name -> `{ market = { F, G }, src = { F, G }, st, sold, vendor, base, slot }`: both houses' `QF.market` value and source letter, this house's `C.stats`, this house's scan-detected sale prices (`QF.scanSalePrices`), the vendor price and base name (`GetItemInfo`), and the equip slot's label (`GetItemInfoInstant`'s equipLoc as its global string, cached per name; nil for none). `market` and `src` are always tables; any value may be nil;
-- `owned`: `{ name, status, yours, low }` per owned auction, `status` as the Sell tab shows it (`"sold"`, `"lowest"`, `"undercut"`, `"unchecked"`);
-- `flooded`: this house's `db.flooded.list` (`{ name, n, ratio }`), else empty;
-- `hours`: `QF.hours()` (`early` and `mins`, 0-23), or nil;
-- `searches`: `db.searches`; `dismissed`: `db.dismissed`.
-
-Missing lists count as empty. Money in titles and reasons reads like `"7g 10s"`. "Yours" below means a name with an open lot (held) or a flip (sold). One card per name and kind, `id = kind .. ":" .. name` (FOCUS: `"FOCUS:slots"`), so the id stays when the title changes.
-
-| Kind | When (all `>=` unless stated) | Score |
-|---|---|---|
-| REPEAT WINNER | an `items` row with `wins >= 3` and `wins * 3 >= n * 2`, a market value here, and no saved search that has the name, or whose `text` is in the name (any case) with an empty suffix list or one the name contains. `max = C.maxBuy(0.3, {market, cut, deposit = one 24 h deposit here, str = st.str, copperOK})`; `maxPct = floor(max * 100 / market) / 100` must be above 0. Action `{ text = "Create saved search", search = { name, text = base or name, maxPct, suffixes = { C.suffixOf(name, base) } } }` | the item's profit |
-| UNDERCUT | an `owned` entry with status `"undercut"` and a `low`. The reason adds the days to sell at the lowest (`C.daysToSell(0, st.salesPerDay)`) and a 24 h deposit when known. Action `{ text = "Open in Sell", name }` | `yours - low` |
-| STALE LOT | an open lot held over 7 days (`now - buyT > 7 * 86400`) or posted 3+ times (the oldest such lot per name). The title says "held over a week" and/or "posted N times", never the day count, so a dismissal holds while the lot ages. The reason adds the vendor price and the median of `sold`. Action as UNDERCUT | `cost + sunk` |
-| FLOODED | a `flooded` entry that is yours. "until HH:00 server time": the hour with the most `early` per observed minute, when at least 3 hours were observed; otherwise "for now" | `ratio` |
-| TREND | yours, `st.trend >= 0.1`, `st.listings <= 3` and a market value here; suggests `floor(1.1 * market)` | `trend` |
-| TRAP | `C.isTrap(items row, st)` for a name with an open lot or that a saved search finds (as REPEAT WINNER); the reason is isTrap's | 0 |
-| FOCUS | 10+ non-farmed flips with a slot sold in the last 30 days (`sellT > now - 30 * 86400`) across 2+ slots. Per slot, profit per day held = summed profit / max(summed held days, 1/24); the top 3, the best above 0 | 0 |
-| GOBLIN AH | an open lot with fair values in both houses, neither on Thin evidence (v2 phase 1; before: source not `"S"`), where the other house's `C.netSale(market, cut) - its 24 h deposit` is above 0 and `>= 1.1 x` this house's (in integers: `b * 10 >= a * 11`) | `b - a` |
-
-Cards are sorted by kind in the order above (the mockup's), then `score` descending, then `id`. A card is left out while `dismissed[id]` is `day .. "|" .. title` with this title; `I.build` deletes entries 7+ days old (`today - day >= 7`) and malformed ones, so a card comes back on day 7, or at once when its title changes.
-
-**`I.dismiss(dismissed, card, today)`** sets `dismissed[card.id] = today .. "|" .. card.title`.
+## Explore (v2 phase 5, docs/V2_PHASE5_SPEC.md 6)
+An entry is one item + suffix name's cheapest other listing at the last scan: `{ key = id .. "|" .. name, p, p2, p3, p4, n, v, ev, gain, dep, g, class, sub, inv, q, req, ilvl, lo, hi, kind, sfx, fs }`, `gain = C.profit(0, v, o)` (so the profit is `gain - p`), `fs` the saved searches that find it as `",1,3,"` (`","` none).
+- `C.exploreBand(req, ilvl)`: the required level when known (`> 0`), else the item level, else nil: `lo = max(1, x - x % 5)`, `hi = x - x % 5 + 4`, `kind` "req" or "ilvl".
+- `C.exploreGroupKey(fx)`: `class .. "." .. sub .. "." .. slot .. "." .. q .. "." .. band` (sub for armor and weapons, else 0; slot the inventory type for armor with Robe 20 as Chest 5, else 0; band `lo`, `"i" .. lo` for item level, `"-"` for none), and `lo, hi, kind`.
+- `C.searchFinds(s, q, it)`: would saved search `s` return listing `it = { class, sub, inv, q, req, ilvl, sfx, name }`? `q = { classes = itemClassFilters, qualities = set, minLevel, maxLevel }` as Snipe sends it. `false, step` at the first failing step: "type", "quality", "level" (`C.fits` in three parts; an unknown fact passes), "name" (Name has, plain and case-blind; an unknown name passes), "ilvl", "suffix" (none, or not in `s.suffixes`); else true. Uncollected only and the deal rule are not part of finding.
+- `C.searchWants(s, step)`: what `s` wants at that step, for "Closest: your Plate search, which wants ...": "other types or slots", its qualities ("Rare or better"), "required level 45-60", 'a name with "templar"', "item level 50-60", its suffixes ("... or of the Physician"; more than 4: "one of its 6 suffixes").
+- `C.exploreFilter(entries, F)`: the ideas: `p <= F.maxPct x v` and `gain - p >= F.minProfit` (with the candidate rule exactly `C.verdict`'s full star with vendor flips off), `q >= F.qmin`, `F.cls` (and `F.sub`; armor's subclasses outside Cloth..Shields count as Jewelry & other, 0), `F.inv` (Robe as Chest), `F.reqLo`/`F.reqHi` (an unknown level is out once either is set), `F.sfx` ("0": none), `F.like` (`",i,"` in `fs`, or "flipped": `F.flipped[key]`). Profit order, then key.
+- `C.exploreGroups(ideas)`: one group per `g`: `{ g, n, total, ideas (profit order), notIn, best }`, most total first, then `g`.
+- `C.priceGap(e, cut, minProfit)`: over `ps = { p, p2, p3, p4 }`, a gap at `k` (1-3) when `ps[k] <= 0.6 x ps[k + 1]` and `ps[k + 1] <= 1.1 x v`; `relist = ps[k + 1] - 100`, `buy` the first k, `profit = k x (floor(relist x (1 - cut)) - dep) - buy`. The `k` with the most profit at or over `minProfit`: `{ k, buy, next, relist, profit }`, or nil.
+- `C.sellsFast(sales, today)`: `sales = { { d, p, g, own } }`; `days = today - the oldest scan-seen sale's day + 1` (your own only when none is scan-seen), clamped 1-14, for every group; per group `{ g, n, perDay = n / days, typical = C.median, days, words }`, words "about N a day (M sales seen in D days)" at 1 a day or more, else "M sales seen in D days"; by per day, then n, then g.
 
 ## Tests
-`tests/run.lua` loads `Core.lua`, `Ledger.lua` and `Ideas.lua` into `ns` (each file it loads gets the purity check) and runs `tests/core_test.lua`, `tests/ledger_test.lua` and `tests/ideas_test.lua`; change it only to add a pure file or its tests. Each test file sees `ns`, `T(name, fn)`, `eq(actual, expected, msg)`, `near(actual, expected, eps, msg)` and the standard library.
+`tests/run.lua` loads `Core.lua` and `Ledger.lua` into `ns` (each file it loads gets the purity check) and runs `tests/core_test.lua` and `tests/ledger_test.lua`; change it only to add a pure file or its tests. Each test file sees `ns`, `T(name, fn)`, `eq(actual, expected, msg)`, `near(actual, expected, eps, msg)` and the standard library.
 
 Every function above has at least one test, and these cases are required:
 - the `keyFromLink` examples and the uniqueID/linkLevel invariance;
@@ -207,10 +178,9 @@ Every function above has at least one test, and these cases are required:
 - `commitDay` merging the same day, appending a new day, and trimming;
 - the trimmed codec (4-8 fields read, trailing zeros dropped) and `trimHistory` (variant keys gone, idempotent);
 - the fair-value functions: every threshold boundary, the never-circular rules, the Lofty example and the plate fixture totals (V2_PHASE1_SPEC.md 12.8);
-- `maxBuy`;
+- the Explore functions: `fairSfx` with and without the memo on the sell_case and plate fixtures, the judged item never memoized; the band, group key, searchFinds (the Plate cases), exploreFilter against `C.verdict` over a grid, groups, priceGap and sellsFast examples of docs/V2_PHASE5_SPEC.md 16.1;
 - an unchanged second `browseDiff` pass flagging nothing;
 - the `nextAction` rules: closed, busy (no state change), wait, more, again and wrap-around;
 - `snapDiff`: every band window at its 60 s margin, late, band-aware matching, the relist guard per group, your own asks consumed once; `was` once per price, across groups, not a relist when unambiguous, a relist when more are new than rows were unread (a relist in one group, the row read in another at its price); the sales caps; `sfxFactor` at 9 and 10 samples and its clamp; `upkeep` idempotent;
 - `replay`: buy then post then sold, post with no buy (farmed), post then expired then post then sold (both deposits counted), cancel cost, and two lots of the same name matched FIFO;
-- the `csv` quoting;
-- `tests/ideas_test.lua`: each Ideas rule at its threshold and just below it, and silent on thin data; ids; the dismissal expiry and title change; the sort; REPEAT WINNER's maxPct, FOCUS's per-day and GOBLIN AH's cut and deposit maths.
+- the `csv` quoting.

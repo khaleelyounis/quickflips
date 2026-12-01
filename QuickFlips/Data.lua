@@ -945,7 +945,7 @@ function ev.ADDON_LOADED(name)
     end
   end
   db.opt.minDays = nil -- retired with the median-of-minimums value
-  -- retired with the Ideas tab and the scan's deal, flood and hour lists (docs/V2_PHASE5_SPEC.md 13.4, 19)
+  -- retired in v2 phase 5: the old suggestion cards' dismissals and the scan's deal, flood and hour lists (docs/V2_PHASE5_SPEC.md 13.4, 19)
   db.dismissed, db.scanDeals, db.flooded, db.hours = nil, nil, nil, nil
   for id, list in pairs(db.mailSeen) do
     if type(list) == "table" then

@@ -8,7 +8,9 @@ what items usually sell for, then:
   listings priced well under fair value,
 - Sell: suggests a price for each item in your bags and posts it,
 - Ledger: books your buys and sales and shows your profit,
-- Market and Ideas: price history and suggestions from your own data.
+- Market: price history from your own data,
+- Explore: the flips in your whole last scan, including ones your saved
+  searches miss.
 
 Made for World of Warcraft: Forever only (game version 1.60, Interface 16001).
 It will not load on other WoW versions.
@@ -37,8 +39,10 @@ First steps
 3. Bind a key: Esc > Options > Key Bindings > QuickFlips > "Next saved search".
 4. Snipe: make a saved search with "+ New search", then press your key (or
    Next). Click a starred row to check it, then click Buy.
-5. Sell: pick an item from your bags, check the suggested price, click Post.
-6. Ledger: open a mailbox now and then. Sales and expired auctions are booked
+5. Explore: open it after a scan to see underpriced listings across the whole
+   Auction House; Snipe it checks one live.
+6. Sell: pick an item from your bags, check the suggested price, click Post.
+7. Ledger: open a mailbox now and then. Sales and expired auctions are booked
    from your mail.
 Type /qf help in chat for the commands.
 

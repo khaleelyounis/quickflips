@@ -2113,6 +2113,7 @@ T("sellsFast_rate: per day over the days QuickFlips has seen sales, words, the c
   eq(gs[1].words, "about 2 a day (7 sales seen in 3 days)")
   gs = C.sellsFast({ s(-2, "A"), s(0, "B") }, T0)
   eq(gs[1].g, "A", "ties by n then g"); eq(gs[1].words, "1 sale seen in 3 days")
+  eq(C.sellsFast({ s(-2), s(-1), s(0) }, T0)[1].words, "about 1 a day (3 sales seen in 3 days)", "1 a day exactly")
   gs = C.sellsFast({ s(-8), s(-1), s(0), s(0) }, T0)
   eq(gs[1].words, "4 sales seen in 9 days")
   gs = C.sellsFast({ s(0), s(0), s(0) }, T0)

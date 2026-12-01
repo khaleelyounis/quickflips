@@ -1472,6 +1472,7 @@ T("explore_states: stale at 3 and 4 days, filters with no result and their sugge
   for id in pairs(X.groupOf) do ids[#ids + 1] = id; X.names[id] = nil end
   for _, id in ipairs(ids) do fire("GET_ITEM_INFO_RECEIVED", id, true) end
   eq(entry("9003|of the Monkey").fs, ",", "the name arrived: found again with it, at once")
+  eq(entry("9004|of the Defender").fs, ",1,", "a late name keeps the searches that find it")
   eq(n, 0, "no repaint inside the burst"); eq(nameRow(), "Item 9003 of the Monkey")
   pump(1)
   eq(n, 1, #ids .. " names: one repaint"); ok(#ids > 1, "a burst")
@@ -1496,6 +1497,9 @@ T("explore_states: stale at 3 and 4 days, filters with no result and their sugge
     eq(ups(), 0, "hidden before the frame: nothing left running"); eq(c, 0, "no repaint while hidden")
     click(tab("Explore")); eq(c, 1, "shown again: one repaint"); eq(nameRow(), "Race Legplates of the Monkey")
     pump(1); eq(c, 1, "and no second one")
+    fire("GET_ITEM_INFO_RECEIVED", 9003, true); pump(1); eq(c, 1, "a name already known: no repaint")
+    X.names[9003], W.items[9003].name = nil, nil
+    fire("GET_ITEM_INFO_RECEIVED", 9003, true); pump(1); eq(c, 1, "still no name: no repaint")
     click(tab("Snipe"))
     X.names[9003], W.items[9003].name = nil, "Hidden Legplates"
     fire("GET_ITEM_INFO_RECEIVED", 9003, true)
@@ -1503,6 +1507,15 @@ T("explore_states: stale at 3 and 4 days, filters with no result and their sugge
     Core.exploreGroups = real3
     W.items[9003].name, X.names[9003] = name, name
     pump()
+  end
+  do -- a late name updates every entry of its item
+    local n1, s1, keep = W.items[9001].name, QF.db.names[9001], QF.db.searches
+    local lea = plate(); lea.name, lea.text, lea.suffixes, lea.classes, lea.minLevel, lea.maxLevel = "Lea", "zzz", {}, { 4, { class = 4, sub = 2 } }, 30, 40
+    QF.db.searches = { lea }; W.items[9001].name, QF.db.names[9001] = nil, nil; X.stale = true; show()
+    eq(entry("9001|of Agility").fs .. " " .. entry("9001|of the Monkey").fs, ",1, ,1,", "no name yet: the text test is skipped")
+    W.items[9001].name = n1; fire("GET_ITEM_INFO_RECEIVED", 9001, true)
+    eq(entry("9001|of Agility").fs .. " " .. entry("9001|of the Monkey").fs, ", ,", "the name lacks the text: both entries lose the search")
+    QF.db.searches, QF.db.names[9001] = keep, s1; X.stale = true; show()
   end
   QF.db.searches[2] = nil
   selectView(1)

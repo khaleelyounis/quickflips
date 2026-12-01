@@ -8,7 +8,9 @@ what items usually sell for, then:
   listings priced well under fair value,
 - Sell: suggests a price for each item in your bags and posts it,
 - Ledger: books your buys and sales and shows your profit,
-- Market and Ideas: price history and suggestions from your own data.
+- Price check: type any item from your scans, pick its suffix and a price,
+  and see whether it is a good buy; one click checks the live listings,
+- Ideas: suggestions from your own data.
 
 Made for World of Warcraft: Forever only (game version 1.60, Interface 16001).
 It will not load on other WoW versions.
@@ -40,6 +42,7 @@ First steps
 5. Sell: pick an item from your bags, check the suggested price, click Post.
 6. Ledger: open a mailbox now and then. Sales and expired auctions are booked
    from your mail.
+7. Price check: type an item name, pick its suffix, type a price, press Enter.
 Type /qf help in chat for the commands.
 
 What it never does

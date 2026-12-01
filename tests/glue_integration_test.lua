@@ -711,6 +711,7 @@ end
 local function pprice(g, s, c, enter) -- typed into the price boxes; Enter in the copper box when asked
   local bx = pc().lookup.boxes
   bx[1].__text, bx[2].__text, bx[3].__text = g, s, c
+  for _, b in ipairs(bx) do if b.__scripts.OnTextChanged then within("click", b, b.__scripts.OnTextChanged, b, true) end end
   if enter then within("click", bx[3], bx[3].__scripts.OnEnterPressed, bx[3]) end
 end
 local function pchip() return pc().head.chip.label.__text end
@@ -1485,6 +1486,7 @@ T("price check: edits from a Snipe entry", function()
   QF.showPrice(d)
   pprice("3", "00", "00", true)
   eq(PS().v.pct, 53, "the typed price, not the row's"); eq(PS().item.entry, d, "a price edit keeps the entry")
+  ok(PS().f ~= d.f, "and computes its fair value again at the new price")
   eq(PS().search, d.search, "and its search"); eq(PS().c.simX, QF.db.opt.sim)
   clickMenu("of the Knight")
   eq(PS().item.entry, nil, "a suffix pick drops the entry"); eq(PS().item.sfx, "of the Knight")
@@ -1523,6 +1525,10 @@ T("price check: the rule: the row's search, the first matching search, else the 
   opt.defaultMaxPct = 0.7
   penter()
   eq(PS().good, 39200, "it follows /qf opt defaultMaxPct"); eq(tipLines(LOFTY)["Good buy up to"], "3g 92s", "as the tooltip does")
+  opt.defaultMinProfit = 30000
+  penter()
+  eq(PS().good, 20700, "the profit binds: 53295 - the 2534 lost deposit - 30000"); eq(tipLines(LOFTY)["Good buy up to"], "2g 07s")
+  opt.defaultMinProfit = 10000
   eq(plain(pc().head.rule.__text):sub(1, 25), "Default rule: at most 70%")
   opt.defaultMaxPct = 0.6
   QF.db.searches = searches
@@ -1543,6 +1549,11 @@ T("price check: the rule: the row's search, the first matching search, else the 
   eq(#QF.searchesFor(it), 0, "Any suffix (no sfx): a suffix-listed search never matches")
   it.sfx = "of the Defender"
   eq(#QF.searchesFor(it), 1)
+  it.q = 1
+  eq(#QF.searchesFor(it), 0, "a quality the search does not send")
+  it.q, it.req = 2, 61
+  eq(#QF.searchesFor(it), 0, "over its levels")
+  it.req = 50
   local open = {}
   for k, v in pairs(PLATE) do open[k] = v end
   open.suffixes, open.text, it.sfx = {}, "lofty", nil
@@ -1605,6 +1616,14 @@ T("price check: the answer repaints live and arms Snipe's Buy on your suffix onl
   eq(QF.ui.pages.snipe.__shown, true, "Snipe shown"); eq(sent(), s0, "sends nothing")
   eq(SB().detail.market.__text, "Price check >"); eq(SB().detail.fair.__shown, true, "its detail strip shows the entry")
   click(tabOf("Price check"))
+  local t0 = W.time
+  W.time = W.time + 121 -- Snipe's 120 s freshness: an old answer no longer arms
+  runTickers()
+  eq(pshown(pc().buyLink), false, "stale: no Buy it in Snipe >")
+  ok(not pc().status.__text:find("Buy is ready", 1, true), "and no ready line: " .. pc().status.__text)
+  W.time = t0
+  runTickers()
+  eq(pshown(pc().buyLink), true)
   QF.snipe.opened = { id = 1, row = { min = 1 } } -- Snipe opens another row
   QF.fire(QF.onTarget)
   eq(pc().status.__text, "One search for every listing of this item (all suffixes); then Buy is ready in Snipe.")
@@ -1709,17 +1728,27 @@ T("price check: how much it moves, how fast it sells, crowding", function()
   eq(SP.pace.__text, "Not seen yet: sales show after two scans a few hours apart, and your own from the mail.")
   eq(SP.crowd.__text, "Crowding: 3 listed by others (all suffixes, none of the Defender); usual needs 3 scan days.")
   eq(PS().f.all, 3, "the tooltip's (3 all suffixes)")
+  local hist = QF.db.h.F[tostring(LOFTY)]
+  local pts = Core.decode(hist)
+  pts[#pts].n = 9 -- the history counts every listing, yours too: never the "now"
+  QF.db.h.F[tostring(LOFTY)] = Core.encode(pts)
+  penter()
+  eq(SP.crowd.__text, "Crowding: 3 listed by others (all suffixes, none of the Defender); usual needs 3 scan days.")
+  QF.db.h.F[tostring(LOFTY)] = hist
   -- two sales of the Defender your scans saw and one of yours
   QF.db.sales.F[tostring(LOFTY)] = Core.salesPush(nil, 20783, { { p = 60000, g = "b" .. SFX_ID["of the Defender"] },
     { p = 61000, g = "b" .. SFX_ID["of the Defender"] }, { p = 50000, g = "b" .. SFX_ID["of the Beast"] } })
   local name, key = "Lofty Legguards of the Defender", "14928:b" .. SFX_ID["of the Defender"]
-  QF.logEvent({ e = "buy", name = name, key = key, amt = 20000 })
+  QF.logEvent({ e = "buy", name = name, key = key, amt = 20000, link = resultLink(LOFTY, SFX_ID["of the Defender"], name) })
   QF.logEvent({ e = "post", name = name, key = key, amt = 60000, dep = 0 })
   QF.logEvent({ e = "sold", name = name, amt = 57000 })
   penter()
   eq(SP.pace.__text, "About 2 a day (3 sales in 2 days: 1 yours, 2 seen at your scans).")
   eq(plain(pc().listed.history.__text), "Your history: 1 finished flip of it, +" .. plain(QF.money(QF.ledger().flips[1].profit, "signed")):sub(2)
     .. " in total; last sold for 6g 00s 00c (" .. os.date("%b %d", QF.ledger().flips[1].sellT) .. ").")
+  QF.showPrice(QF.ui.ledgerItem(name))
+  eq(PS().item.sfx, "of the Defender", "a Ledger row: its link's suffix"); eq(PS().f.v, (QF.market(key)), "Fair now's value")
+  for i = 1, 3 do eq(pc().lookup.boxes[i].__text, "", "no price") end
   QF.db.sales.F[tostring(LOFTY)] = nil
   QF.db.log = {}
   QF.fire(QF.onLog, {})

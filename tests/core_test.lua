@@ -447,6 +447,8 @@ T("crowding: few days, flooded, under half, the flood edge, no snapshot", functi
   eq(t.now, nil, "no snapshot: nothing"); eq(t.days, nil)
   eq(C.crowding("6:1:1:4;7:1:1:4;8:1:1:4", 20, 1).days, 3, "a point 14 days before counts")
   eq(C.crowding("5:1:1:4;7:1:1:4;8:1:1:4", 20, 1).days, 2, "15 days before does not")
+  eq(C.crowding("5:1:1:4;7:1:1:4;8:1:1:4", 20, 9).usual, nil, "2 earlier days: no usual yet")
+  eq(C.crowding("5:1:1:4;7:1:1:4;8:1:1:4", 20, 9).flooded, nil)
   eq(C.crowding("20:1:1:9;10:1:1:4", 20, 1).days, 1, "the scan day itself is not an earlier day")
   eq(C.crowding("1:1:1:3;2:1:1:3;3:1:1:3", 4, 1).few, false, "usual 3: not few (needs 4)")
   eq(C.crowding("1:1:1:4;2:1:1:4;3:1:1:4", 4, 2).few, true, "exactly half: few")
@@ -504,6 +506,7 @@ T("searchFinds_plate: each step of docs/V2_PHASE5_SPEC.md 6.4", function()
   eq(f(s, q, it(4, 7, 50, "of the Defender", "x", { q = 1 })), "false quality")
   eq(f(s, q, it(4, 7, 50, nil, "Plain Legplates")), "false suffix", "no suffix against a suffix list")
   eq(f(s, q, it(4, 7, 50, "of the Defender", "x", { ilvl = 401 })), "false ilvl")
+  eq(f(s, q, it(4, 7, 50, "of the Defender", "x", { ilvl = 400 })), "true", "at ilvlMax")
   local t = { text = "templar", ilvlMin = 0, ilvlMax = 0, suffixes = {} }
   eq(f(t, q, it(4, 7, 52, "of the Monkey", "Templar Legplates of the Monkey")), "true", "Name has, any case")
   t.text = "lofty"

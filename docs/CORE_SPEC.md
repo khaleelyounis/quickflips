@@ -119,8 +119,16 @@ Every price is a logarithm. A key is an item + suffix name (`"0"`: none). `C.SFX
   - `item.n >= 2` and `item.medianROI < 0`: reason `"median ROI -12% over 3 flips"`; else
   - `st.obs >= 5` and `st.str < 0.2`: reason `"sell-through 14% over 5 observations"`.
   - Otherwise `false`.
-- `C.volatilityLabel(v)`: `"-"` for nil, `"Low"` below 0.1, `"Medium"` below 0.25, else `"High"`.
-- `C.trendText(t)`: nil for nil; the rounded percentage of `|t|`; `"0%"` when that is 0; otherwise green `"|cff1eff00+N%|r"` up or red `"|cffff4a3a-N%|r"` down. (A sign, not an arrow: the arrow glyphs of the mockup are not in the game font as far as is known.)
+- `C.trendText(t)` (reworded in v2 phase 4 for Price check's trend line): nil for nil; `p` = the rounded percentage of `|t|`; `"flat"` when `p` is 0; else `"up p%"` or `"down p%"`, no colour codes (the caller colours the line). `C.volatilityLabel` went with the Market tab.
+
+### Price check (v2 phase 4, docs/V2_PHASE4_SPEC.md 17.1)
+- `C.nameMatches(want, list, limit, more)` -> `out, total, done`: `want` trimmed and lower-cased; under 2 characters `{}, 0, true`. `list` = `{ { id, name, low } }`. Tiers: 1 `low == want`, 2 `low` starts with `want`, 3 a word of `low` starts with it, 4 anywhere; each entry in its first tier only; each tier A-Z by `low`, then by id. `out` = the first `limit`; `total` = every match looked at. `more` (optional, the glue's clock) is called after every 500 entries while entries remain; false stops the pass (`done` false).
+- `C.splitName(text, suffixes)` -> `base, sfx`: the longest name in `suffixes` that ends `text` after a space, any case; `base` trimmed, `sfx` as listed; none or nothing before it: `text, nil`.
+- `C.crowding(hist, scanDay, now)` -> `t`: `{}` without `scanDay`; else `t.now`, and `t.days`, `t.sum` over the points with `scanDay - 14 <= d < scanDay` (`C.floodRatio`'s window); with 3 or more days `t.usual = sum / days`, `t.ratio = now / usual`, `t.flooded` = `now >= 5 and now * days > 2 * sum`, `t.few` = `usual >= 4 and ratio <= 0.5`.
+- `C.paceText(n, days)`: nil for no sale; `per = n / days`: `"about N a day"` (per >= 1), `"about N a week"` (per x 7 >= 1), else `"about 1 every N days"` (each rounded half up).
+- `C.moveWord(p25, p75)`: nil unless both and `p25 > 0`; `p75 / p25` under 1.3 `"A little"`, under 2 `"Some"`, else `"A lot"`.
+- `C.dayBars(hist, today, keepDays, n, W)` -> `bars, lo, hi`: the newest `n` points with `d > today - keepDays` and `min > 0`, oldest first, each `{ d, lo = min, hi = max(min, med), n, x0, x1 }` on one scale over the drawn bars (`x(p) = floor((p - lo) / (hi - lo) * W + 0.5)`, at least 2 px, kept inside W); no span: `floor(W / 2) - 1 .. + 1`.
+- `C.searchFinds(s, q, it)` -> `true`, or `false, step` (docs/V2_PHASE5_SPEC.md 6.4; one copy for both phases): would saved search `s` (recorded as `q`, the way Snipe records what it sends) return listing `it = { class, sub, inv, q, req, ilvl, sfx, name }`? Steps: `"type"`, `"quality"`, `"level"` (`C.fits` in three parts), `"name"` (Name has against a known name, plain and lower-cased), `"ilvl"` (a known item level outside `ilvlMin..ilvlMax`, 0 = any), `"suffix"` (a suffix list and no `it.sfx` or one not in it). Unknown facts pass; "Uncollected only" and the deal rule are not checked.
 
 ## Ledger.lua (`ns.Ledger`, called `L` below)
 

@@ -379,16 +379,139 @@ T("isTrap boundaries: median ROI below 0 over 2+ flips; sell-through below 0.2 o
   eq(C.stats(C.encode({ pt(99, 1, 1, 1, 0, 2, 3) }), 100).obs, 5, "stats counts early + late")
 end)
 
-T("volatilityLabel and trendText", function()
+T("trendText: up, down, flat", function()
   local C = ns.Core
-  eq(C.volatilityLabel(nil), "-"); eq(C.volatilityLabel(0), "Low"); eq(C.volatilityLabel(0.0999), "Low")
-  eq(C.volatilityLabel(0.1), "Medium"); eq(C.volatilityLabel(0.2499), "Medium"); eq(C.volatilityLabel(0.25), "High")
   eq(C.trendText(nil), nil)
-  eq(C.trendText(-0.06), "|cffff4a3a-6%|r"); eq(C.trendText(0.125), "|cff1eff00+13%|r", "rounded")
-  eq(C.trendText(0.004), "0%", "flat"); eq(C.trendText(-0.004), "0%")
+  eq(C.trendText(-0.06), "down 6%"); eq(C.trendText(0.125), "up 13%", "rounded")
+  eq(C.trendText(0.004), "flat"); eq(C.trendText(-0.004), "flat")
   local function day(d, min) return pt(d, min, min, 1, 0) end
   local st = C.stats(C.encode({ day(88, 100), day(89, 100), day(90, 100), day(95, 94), day(96, 94), day(97, 94) }), 100)
-  eq(C.trendText(st.trend), "|cffff4a3a-3%|r", "7-day median 94 over 14-day median 97")
+  eq(C.trendText(st.trend), "down 3%", "7-day median 94 over 14-day median 97")
+end)
+
+-- Price check (docs/V2_PHASE4_SPEC.md 17.1)
+T("nameMatches: tiers, first tier only, A-Z, limit, total, more", function()
+  local function e(id, name) return { id = id, name = name, low = name:lower() } end
+  local list = { e(99002, "Plofty Ring"), e(14928, "Lofty Legguards"), e(99001, "Gauntlets of the Lofty"), e(14930, "Lofty Helm") }
+  local function ids(out) local t = {}; for i, x in ipairs(out) do t[i] = x.id end; return table.concat(t, ",") end
+  local out, total, done = C.nameMatches("lofty", list, 8)
+  eq(ids(out), "14930,14928,99001,99002", "tier 2 A-Z (Helm, Legguards), tier 3, tier 4; Lofty Helm once")
+  eq(total, 4); eq(done, true)
+  out, total = C.nameMatches("lofty", list, 2)
+  eq(ids(out), "14930,14928", "limit 2"); eq(total, 4, "total counts every match")
+  out, total = C.nameMatches("  Lofty Legguards ", list, 8)
+  eq(ids(out), "14928", "tier 1, trimmed and lower-cased"); eq(total, 1)
+  eq(ids((C.nameMatches("lo", list, 8))), "14930,14928,99001,99002", "lo: the same four in the same order")
+  out, total, done = C.nameMatches("l", list, 8)
+  eq(#out, 0); eq(total, 0); eq(done, true, "under 2 characters: nothing")
+  eq(ids((C.nameMatches("lofty", { e(7, "Lofty Helm"), e(3, "Lofty Helm") }, 8))), "3,7", "the same name: lower id first")
+  local big, calls = {}, 0
+  for i = 1, 600 do big[i] = e(i, "Lo " .. i) end
+  out, total, done = C.nameMatches("lo", big, 8, function() calls = calls + 1; return false end)
+  eq(done, false, "more said stop"); eq(total, 500, "only entries 1-500 looked at"); eq(calls, 1)
+  out, total, done = C.nameMatches("lo", big, 8, function() return true end)
+  eq(done, true); eq(total, 600)
+  local five = {}
+  for i = 1, 500 do five[i] = e(i, "Lo " .. i) end
+  eq(select(3, C.nameMatches("lo", five, 8, function() return false end)), true, "500 entries: all looked at, not asked")
+end)
+
+T("splitName: the longest suffix at the end, any case", function()
+  local S = { "of the Defender", "of Defense", "of the Bear" }
+  local b, s = C.splitName("Lofty Legguards of the Defender", S)
+  eq(b, "Lofty Legguards"); eq(s, "of the Defender")
+  b, s = C.splitName("lofty legguards OF THE BEAR", S)
+  eq(b, "lofty legguards"); eq(s, "of the Bear", "the name as listed")
+  b, s = C.splitName("Staff of Jordan", S)
+  eq(b, "Staff of Jordan"); eq(s, nil)
+  b, s = C.splitName("of the Bear", S)
+  eq(b, "of the Bear"); eq(s, nil, "nothing before it")
+  b, s = C.splitName("Ring of the Bear Cub", { "Bear Cub", "of the Bear Cub" })
+  eq(b, "Ring"); eq(s, "of the Bear Cub", "the longer wins")
+end)
+
+T("crowding: few days, flooded, under half, the flood edge, no snapshot", function()
+  local t = C.crowding("20782:24500:62100:3;20783:62100:93972:2", 20783, 3)
+  eq(t.now, 3); eq(t.days, 1); eq(t.usual, nil, "fewer than 3 earlier days")
+  local h = "20779:100:200:4;20780:100:200:4;20781:100:200:5;20783:100:200:22"
+  t = C.crowding(h, 20783, 22)
+  eq(t.days, 3); eq(t.sum, 13); near(t.usual, 13 / 3, 1e-9); near(t.ratio, 22 * 3 / 13, 1e-9); eq(t.flooded, true); eq(t.few, false)
+  t = C.crowding(h, 20784, 2)
+  eq(t.days, 4); eq(t.sum, 35); near(t.usual, 8.75); near(t.ratio, 2 / 8.75); eq(t.few, true); eq(t.flooded, false)
+  eq(C.crowding("1:1:1:4;2:1:1:4;3:1:1:5", 4, 9).flooded, true, "27 > 26")
+  eq(C.crowding("1:1:1:4;2:1:1:4;3:1:1:4", 4, 8).flooded, false, "24 = 24: the > edge")
+  eq(C.crowding("1:1:1:4;2:1:1:4;3:1:1:4", 4, 5).flooded, false, "5 now: 15 > 24 fails")
+  t = C.crowding(h, 20783, 4)
+  eq(t.flooded, false); eq(t.few, false, "4 against 4.33: neither")
+  t = C.crowding(h, nil, 4)
+  eq(t.now, nil, "no snapshot: nothing"); eq(t.days, nil)
+  eq(C.crowding("6:1:1:4;7:1:1:4;8:1:1:4", 20, 1).days, 3, "a point 14 days before counts")
+  eq(C.crowding("5:1:1:4;7:1:1:4;8:1:1:4", 20, 1).days, 2, "15 days before does not")
+  eq(C.crowding("20:1:1:9;10:1:1:4", 20, 1).days, 1, "the scan day itself is not an earlier day")
+  eq(C.crowding("1:1:1:3;2:1:1:3;3:1:1:3", 4, 1).few, false, "usual 3: not few (needs 4)")
+  eq(C.crowding("1:1:1:4;2:1:1:4;3:1:1:4", 4, 2).few, true, "exactly half: few")
+  eq(C.crowding("1:1:1:4;2:1:1:4;3:1:1:4", 4, 3).few, false, "over half: not few")
+end)
+
+T("paceText: a day, a week, every N days, none", function()
+  eq(C.paceText(6, 3), "about 2 a day"); eq(C.paceText(3, 14), "about 2 a week", "1.5 rounds up")
+  eq(C.paceText(2, 14), "about 1 a week"); eq(C.paceText(1, 14), "about 1 every 14 days"); eq(C.paceText(0, 5), nil)
+  eq(C.paceText(1, 1), "about 1 a day", "exactly 1 a day"); eq(C.paceText(1, 7), "about 1 a week", "exactly 1 a week")
+  eq(C.paceText(1, 8), "about 1 every 8 days")
+end)
+
+T("moveWord: thresholds", function()
+  eq(C.moveWord(62100, 79900), "A little", "1.287"); eq(C.moveWord(50000, 90000), "Some"); eq(C.moveWord(50000, 120000), "A lot")
+  eq(C.moveWord(nil, 5), nil); eq(C.moveWord(5, nil), nil); eq(C.moveWord(0, 5), nil)
+  eq(C.moveWord(1000, 1300), "Some", "exactly 1.3"); eq(C.moveWord(1000, 2000), "A lot", "exactly 2")
+end)
+
+T("dayBars: the Lofty history, one day, the 14-day edge, n 1", function()
+  local h = "20782:24500:62100:3;20783:62100:93972:2"
+  local bars, lo, hi = C.dayBars(h, 20784, 14, 2, 136)
+  eq(#bars, 2); eq(lo, 24500); eq(hi, 93972)
+  eq(bars[1].d, 20782); eq(bars[1].x0, 0); eq(bars[1].x1, 74); eq(bars[1].lo, 24500); eq(bars[1].hi, 62100); eq(bars[1].n, 3)
+  eq(bars[2].d, 20783); eq(bars[2].x0, 74); eq(bars[2].x1, 136)
+  bars = C.dayBars(h, 20796, 14, 2, 136)
+  eq(#bars, 1, "20782 is outside 14 days"); eq(bars[1].d, 20783); eq(bars[1].x0, 0); eq(bars[1].x1, 136, "its own scale")
+  bars = C.dayBars(h, 20784, 14, 1, 136)
+  eq(#bars, 1); eq(bars[1].d, 20783, "the newest"); eq(bars[1].x0, 0, "the drawn bars' scale"); eq(bars[1].x1, 136)
+  bars = C.dayBars("20783:50000:50000:1", 20784, 14, 2, 136)
+  eq(bars[1].x0, 67); eq(bars[1].x1, 69, "no span: a 2 px bar in the middle")
+  bars = C.dayBars("20782:50000:50000:1;20783:60000:60000:1", 20784, 14, 2, 136)
+  eq(bars[2].x0, 134); eq(bars[2].x1, 136, "at least 2 px, inside the track")
+  eq(#C.dayBars("20783:0:50000:1", 20784, 14, 2, 136), 0, "no minimum: not drawn")
+  eq(#C.dayBars(nil, 20784, 14, 2, 136), 0, "no history")
+  bars = C.dayBars("20783:200:100:1;20782:100:300:2", 20784, 14, 2, 100)
+  eq(bars[1].d, 20782, "oldest first"); eq(bars[2].hi, 200, "hi is at least the minimum")
+end)
+
+T("searchFinds_plate: each step of docs/V2_PHASE5_SPEC.md 6.4", function()
+  local s = { text = "", classes = { 4, { class = 4, sub = 4 } }, qualities = { 2, 3, 4 }, minLevel = 45, maxLevel = 60,
+    ilvlMin = 0, ilvlMax = 400, suffixes = { "of the Champion", "of the Defender", "of the Knight", "of the Physician" } }
+  local q = { classes = { { classID = 4, subClassID = 4 } }, qualities = { [2] = true, [3] = true, [4] = true }, minLevel = 45, maxLevel = 60 }
+  local function it(sub, inv, req, sfx, name, x)
+    local t = { class = 4, sub = sub, inv = inv, q = 2, req = req, sfx = sfx, name = name }
+    for k, v in pairs(x or {}) do t[k] = v end
+    return t
+  end
+  local function f(...) local a, b = C.searchFinds(...); return tostring(a) .. (b and (" " .. b) or "") end
+  eq(f(s, q, it(4, 7, 52, "of the Monkey", "Templar Legplates of the Monkey")), "false suffix", "fits, its suffix is not listed")
+  eq(f(s, q, it(4, 7, 50, "of the Defender", "Lofty Legguards of the Defender")), "true")
+  eq(f(s, q, it(2, 5, 36, "of the Monkey", "Nightscape Tunic of the Monkey")), "false type", "leather")
+  eq(f(s, q, it(4, 7, 61, "of the Champion", "Commander's Leggings of the Champion")), "false level", "req 61")
+  eq(f(s, q, it(4, 7, nil, "of the Champion", "Commander's Leggings of the Champion")), "true", "an unknown level passes")
+  eq(f(s, q, it(4, 7, 50, "of the Defender", "x", { q = 1 })), "false quality")
+  eq(f(s, q, it(4, 7, 50, nil, "Plain Legplates")), "false suffix", "no suffix against a suffix list")
+  eq(f(s, q, it(4, 7, 50, "of the Defender", "x", { ilvl = 401 })), "false ilvl")
+  local t = { text = "templar", ilvlMin = 0, ilvlMax = 0, suffixes = {} }
+  eq(f(t, q, it(4, 7, 52, "of the Monkey", "Templar Legplates of the Monkey")), "true", "Name has, any case")
+  t.text = "lofty"
+  eq(f(t, q, it(4, 7, 52, "of the Monkey", "Templar Legplates of the Monkey")), "false name")
+  eq(f(t, q, it(4, 7, 52, "of the Monkey", nil)), "true", "an unknown name passes")
+  t.ilvlMin = 30
+  eq(f(t, q, it(4, 7, 52, nil, nil, { ilvl = 29 })), "false ilvl", "under ilvlMin")
+  eq(f(t, q, it(4, 7, 52, nil, nil)), "true", "an unknown item level passes")
 end)
 
 T("selling: breakEven, netSale (5% floor), receive and profit", function()

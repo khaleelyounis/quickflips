@@ -684,6 +684,7 @@ G = {
   C_AuctionHouse = stubbed("C_AuctionHouse", {
     IsThrottledMessageSystemReady = function() return true end,
     SupportsCopperValues = function() return true end,
+    MakeItemKey = function(id, lvl, sfx, pet) return { itemID = id, itemLevel = lvl or 0, itemSuffix = sfx or 0, battlePetSpeciesID = pet or 0 } end,
     GetItemKeyInfo = function(k)
       local it = ITEMS[k.itemID] or KEYONLY[k.itemID]
       if it then return { itemName = it[1] .. (KEYSFX[k.itemSuffix or 0] or ""), quality = it[2], isEquipment = true, isCommodity = false } end
@@ -1403,33 +1404,6 @@ state("ledger_totals", function()
   if not press("Totals by item") then return "no Totals by item view" end
   if not press("Bloodforged Chestpiece") then return "no Bloodforged Chestpiece item to open" end
 end)
-local function marketBox()
-  for _, o in ipairs(objects) do
-    if o.__type == "EditBox" and visible(o) and o.__scripts.OnEnterPressed then return o end
-  end
-end
-state("market_full", function() -- typed: several names match, the first A-Z is shown
-  if not press("Market") then return "no Market tab" end
-  local box = marketBox()
-  if not box then return "no Item box on the Market tab" end
-  box.__text = "of the"
-  box.__scripts.OnEnterPressed(box)
-end)
-state("market_nodata", function()
-  if not QF.showMarket then return "no QF.showMarket" end
-  QF.showMarket({ name = ITEMS[9107][1], key = "9107", quality = 2, link = link(9107) })
-end)
-state("market_flooded", function() -- a TRAP item (sell-through) and the Flooded list
-  QF.showMarket({ name = ITEMS[9109][1], key = "9109", quality = 2, link = link(9109) })
-  if not press("Flooded markets (3)") then return "no Flooded markets button" end
-end)
-state("market_empty", function() -- no item chosen and no scan lists yet
-  QF.db.scanDeals, QF.db.flooded = nil, nil
-  QF.showMarket(nil)
-  local box = marketBox()
-  if box then box.__text = "" end -- as before any choice; showMarket(nil) keeps the last text
-end)
-
 -- V2SellFocus, V2SellFocusStates and SellFocusPanel (docs/V2_SELL_FOCUS_SPEC.md 16): the user's six bag items and every
 -- listing near them (tests/fixtures/sell_nearby.lua), the scan 4 h 25 min before, their log and fair values; Your
 -- auctions from the Sell mockup's 23 auctions (tests/fixtures/sell_sample.lua), 6 of them checked
@@ -1781,6 +1755,155 @@ state("auctions_none", function()
 end)
 fire("OWNED_AUCTIONS_UPDATED")
 press("In your bags")
+-- Price check (docs/V2_PHASE4_SPEC.md 19): the Sell focus world's real scan, its log and names; scan days 3 h apart; the
+-- Plate search. The preview renders Size 100% only (GetEffectiveScale), so the 115% and 130% boards are not drawn here.
+local function pcPage() return QF.ui.pages.price end
+local function pcType(text) local b = pcPage().lookup.box; b.__text = text; b.__scripts.OnTextChanged(b, true) end
+local function pcEnter(text) local b = pcPage().lookup.box; if text then b.__text = text end; b.__scripts.OnEnterPressed(b) end
+local function pcPrice(c) -- typed into the price boxes, then Enter
+  local bx = pcPage().lookup.boxes
+  bx[1].__text = c and tostring(math.floor(c / 10000)) or ""
+  bx[2].__text = c and ("%02d"):format(math.floor(c / 100) % 100) or ""
+  bx[3].__text = c and ("%02d"):format(c % 100) or ""
+  bx[3].__scripts.OnEnterPressed(bx[3])
+end
+local function pcCheck(results, id) -- Check listings now, and the item search's answer
+  click(pcPage().check)
+  SEARCH = results
+  NOW = NOW + 5
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  SEARCH = {}
+end
+local function hit(id, sfx, price) return { auctionID = 8000 + price % 997, buyoutAmount = price, quantity = 1, timeLeft = 2,
+  itemLink = NB.link(id, sfx), itemKey = { itemID = id, itemLevel = 54, itemSuffix = 0, battlePetSpeciesID = 0 } } end
+QF.db.names = {}
+for id, it in pairs(NB.items) do if it[1] then QF.db.names[id] = it[1] end end
+QF.db.names[9107] = ITEMS[9107][1]
+local scanDay = math.floor(NB.scanAt / D)
+QF.db.scanAt.F = { [scanDay - 1] = NB.scanAt - D - 3 * 3600, [scanDay] = NB.scanAt }
+QF.fire(QF.onLog, {})
+local REV = 10128
+state("price_empty", function()
+  if not press("Price check") then return "no Price check tab" end
+  pcPage().P.item = nil
+  QF.fire(QF.onLog, {})
+end)
+state("price_lofty", function() -- the board: an item with suffixes, its suffix, a typed price, the Plate rule
+  pcEnter("Revenant Chestplate of the Defender")
+  pcPrice(40000)
+end)
+state("price_noprice", function() pcPrice(nil) end)
+state("price_suggest", function() pcPrice(40000); pcType("rev") end)
+state("price_suffixes", function()
+  pcPage().suggest:Hide()
+  pcEnter("Revenant Chestplate")
+end)
+state("price_checked", function()
+  pcPage().sfxMenu:Hide()
+  pcEnter("Revenant Chestplate of the Defender")
+  pcPrice(40000)
+  pcCheck({ hit(REV, "of the Defender", 30000), hit(REV, "of the Knight", 41000), hit(REV, "of the Champion", 52000) }, REV)
+end)
+state("price_one_suffix", function()
+  QF.pruneLive(function() return false end); QF.sell.liveItem = {}; QF.fairChanged()
+  pcCheck({ hit(REV, "of the Knight", 41000) }, REV)
+end)
+QF.pruneLive(function() return false end); QF.sell.liveItem = {}; QF.fairChanged()
+state("price_nofair", function() -- a gear item no scan saw: no fair value, what to do
+  QF.db.items[9301] = "4:4:7:2:20:25::"
+  QF.db.names[9301] = "Bulwark Legplates"
+  QF.loadItems()
+  QF.fire(QF.onLog, {})
+  pcEnter("Bulwark Legplates of the Physician")
+end)
+state("price_goods", function() pcEnter(ITEMS[9107][1]); pcPrice(9000) end)
+local LONG = "Alabaster Plate Pauldrons"
+local function longWorld(on) -- a 30-character search name first; a newer look at the item at about 180g
+  if on then
+    local s = {}
+    for k, v in pairs(PLATE) do s[k] = v end
+    s.name = "Plate pauldrons for my alt 60%"
+    table.insert(QF.db.searches, 1, s)
+    QF.recordLive(8319, "of the Physician", { 1790000, 1800000, 1810000, 1820000, 1830000 }, 5)
+  else
+    table.remove(QF.db.searches, 1)
+    QF.pruneLive(function() return false end)
+    QF.fairChanged()
+  end
+end
+state("price_long", function()
+  longWorld(true)
+  pcEnter(LONG .. " of the Physician")
+  pcPrice(1234500)
+end)
+state("price_wide", function()
+  local f = pcPage().P.f
+  if not f.v then return "no fair value for the long item" end
+  pcPrice(math.floor(f.v * 1.51 / 100) * 100)
+end)
+longWorld(false)
+state("price_history", function() -- a losing item: Risky and a long history line
+  local n = #QF.db.log
+  for i = 1, 2 do
+    local t = NOW - (3 - i) * D
+    local name, key = "Templar Crown of the Knight", NB.key(10168, "of the Knight")
+    QF.db.log[#QF.db.log + 1] = { e = "buy", t = t, name = name, key = key, link = NB.link(10168, "of the Knight"), amt = 1234500, house = "F" }
+    QF.db.log[#QF.db.log + 1] = { e = "post", t = t + 60, name = name, key = key, amt = 999999, dep = 2006, house = "F" }
+    QF.db.log[#QF.db.log + 1] = { e = "sold", t = t + 3600, name = name, amt = 949999, house = "F" }
+  end
+  QF.db.log[#QF.db.log + 1] = { e = "buy", t = NOW - 60, name = "Templar Crown of the Knight", key = NB.key(10168, "of the Knight"),
+    amt = 19900, house = "F" }
+  QF.fire(QF.onLog, {})
+  pcEnter("Templar Crown of the Knight")
+  pcPrice(19900)
+  for i = #QF.db.log, n + 1, -1 do QF.db.log[i] = nil end
+end)
+QF.fire(QF.onLog, {})
+state("price_trend", function() -- 8 scan days: the trend line under the bars
+  local pts = {}
+  for k = 1, 8 do pts[k] = ("%d:%d:%d:6"):format(scanDay - 12 + (k > 4 and k + 3 or k), k > 4 and 47000 or 50000, 52000) end
+  QF.db.h.F["14920"] = table.concat(pts, ";")
+  pcEnter("Jade Legplates of the Champion")
+  pcPrice(30000)
+end)
+QF.db.h.F["14920"] = NB.h[14920]
+state("price_notfound", function() pcEnter("Zzzz Legplates of Nothing at All") end)
+state("price_nonames", function() -- a fresh snapshot, but no names yet
+  local names = QF.db.names
+  QF.db.names, pcPage().P.item, pcPage().P.notFound = {}, nil, nil
+  QF.fire(QF.onLog, {})
+  QF.db.names = names
+end)
+state("price_stale_nonames", function()
+  local names, snap = QF.db.names, QF.db.snap.F
+  QF.db.names, QF.db.snap.F, pcPage().P.item = {}, nil, nil
+  QF.fire(QF.onLog, {})
+  QF.db.names, QF.db.snap.F = names, snap
+end)
+state("price_stale", function() -- the scan over 3 days old: the page still renders from history
+  local snap = QF.db.snap.F
+  QF.db.snap.F = { t = snap.t - 4 * D, n = snap.n, u = "", i = snap.i }
+  QF.fairChanged()
+  QF.fire(QF.onLog, {})
+  pcEnter("Revenant Chestplate of the Defender")
+  pcPrice(40000)
+  QF.db.snap.F = snap
+  QF.fairChanged()
+end)
+state("price_closed", function() -- floating away from the AH: everything from saved data, Check listings now disabled
+  M.Hide(AH)
+  fire("AUCTION_HOUSE_CLOSED")
+  slash("ledger")
+  if not press("Price check") then return "no Price check tab while floating" end
+  pcEnter("Revenant Chestplate of the Defender")
+  pcPrice(40000)
+end)
+slash("ledger")
+for _, t in ipairs(tops()) do if rawget(t, "CloseButton") then click(t.CloseButton) end end
+M.Show(AH)
+fire("AUCTION_HOUSE_SHOW")
+pcPage().P.item = nil
+
 -- back to the other boards' world
 NOW, QF.db.log, QF.db.snap.F, QF.market, QF.db.lastScan = KEEP.now, KEEP.log, KEEP.snap, KEEP.market, KEEP.lastScan
 QF.fire(QF.onLog, {})
@@ -1862,7 +1985,6 @@ end)
 
 -- A new player: no scan, no saved search, no mail read, no observed hours, no suggestions (the empty states' widths)
 QF.db.snap, QF.db.lastScan, QF.db.searches, QF.db.mailReadAt = {}, 0, {}, nil
-QF.observed = function() return { minutes = 0, days = 0 } end
 QF.ideas = function() return {} end
 state("first_snipe", function()
   if not press("Snipe") then return "no Snipe tab" end
@@ -1876,12 +1998,10 @@ state("first_ideas", function()
   if not press("Ideas") then return "no Ideas tab" end
   QF.fire(QF.onLog, {})
 end)
-state("first_market", function()
-  if not press("Market") then return "no Market tab" end
-  local box = marketBox()
-  if not box then return "no Item box on the Market tab" end
-  box.__text = "Zzz"
-  box.__scripts.OnEnterPressed(box)
+state("price_first", function()
+  if not press("Price check") then return "no Price check tab" end
+  QF.ui.pages.price.P.item = nil
+  QF.fire(QF.onLog, {})
 end)
 
 local f = assert(io.open(OUT .. "/lint.txt", "wb"))

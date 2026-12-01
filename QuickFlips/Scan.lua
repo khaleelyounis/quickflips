@@ -70,6 +70,7 @@ local function readRow(s, i, isRetry)
     base, _, _, ilvl, req, _, _, _, _, _, vendor = C_Item.GetItemInfo(itemID)
     s.base[itemID], s.vendor[itemID] = base or false, vendor -- vendor price: deal deposits, from the same read
     if cls ~= Enum.ItemClass.Battlepet then -- every cage shares one itemID
+      if base and base ~= "" and QF.db.names[itemID] ~= base then QF.db.names[itemID] = base end -- Price check's lookup, from this read
       req = req and req > 0 and req or nil
       QF.setItem(itemID, { class = cls, sub = sub, inv = C_Item.GetItemInventoryTypeByID(itemID), q = quality, req = req,
         ilvl = ilvl, lvl = level and level > 0 and level or nil, vendor = vendor })
@@ -212,6 +213,9 @@ local function finish(s)
   db.scanDeals = { t = s.t, house = s.house, list = s.deals }
   db.flooded = { t = s.t, house = s.house, list = s.floods }
   if s.lc.n > 0 then db.lvlCheck = { n = s.lc.n, req = s.lc.req, ilvl = s.lc.ilvl, t = s.t } end
+  local at = db.scanAt[s.house] -- this day's last full scan, for Price check's day bars
+  at[s.today] = s.t
+  Core.pruneDays(at, s.today, s.keepDays)
   if s.pairMin then -- a scan pair: its minutes and its activity per class, under the scan's server hour
     local rows = db.hours[s.house]
     local day = rows[s.today] or {}

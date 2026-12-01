@@ -532,6 +532,32 @@ T("scan is time-sliced, retries missing rows, commits base items and writes the 
   eq(S.QF.scanState().running, false); eq(S.tick(), 0, "no OnUpdate left")
 end)
 
+T("Price check's saved data: a scan writes db.names from its item read (not pets, not uncached) and db.scanAt, 14 days", function()
+  local N = login(newWorld(nil))
+  N.fire("AUCTION_HOUSE_SHOW")
+  local db, today = N.QF.db, N.Core.day(N.time)
+  eq(next(db.names), nil, "names: empty at install"); eq(next(db.scanAt.F), nil); eq(next(db.scanAt.G), nil)
+  N.base[7414], N.base[3842], N.base[82800] = "Infiltrator Pants", "Green Iron Leggings", "Pet Cage"
+  db.names[3842] = "Old Name" -- a renamed item: the scan's read wins
+  db.scanAt.F[today - 14], db.scanAt.F[today - 13] = 111, 222
+  local rows = scanRows()
+  rows[#rows + 1] = { id = 82800, q = 2, count = 1, buyout = 3000, left = 3, link = "|cff0070dd|Hbattlepet:1234:1:3:100:10:10:0|h[Cat]|h|r" }
+  N.rows = rows
+  N.QF.startScan()
+  local reads = N.count("GetItemInfo")
+  runScan(N)
+  eq(db.names[7414], "Infiltrator Pants", "the base name, once per item"); eq(db.names[3842], "Green Iron Leggings")
+  eq(db.names[82800], nil, "a battle pet cage is not a name"); eq(db.names[2000], nil, "an uncached base writes nothing")
+  eq(N.count("GetItemInfo") - reads <= 8, true, "no extra item reads: " .. (N.count("GetItemInfo") - reads))
+  eq(db.scanAt.F[today], db.lastScan, "today's last scan: its start time")
+  eq(db.scanAt.F[today - 14], nil, "15 days back: pruned"); eq(db.scanAt.F[today - 13], 222, "14 days kept")
+  eq(next(db.scanAt.G), nil, "the other house untouched")
+  N.advance(901)
+  N.QF.startScan()
+  runScan(N)
+  eq(db.scanAt.F[today], db.lastScan, "a later scan the same day replaces it")
+end)
+
 T("scan refuses within 900 s, also after a reload with the same db", function()
   S.time = S.QF.db.lastScan + 60
   S.QF.startScan()
@@ -764,7 +790,7 @@ T("scan deals: link keys passing the default rule, top by profit, names, vendor 
   eq(fl.t, db.lastScan); eq(fl.house, "F"); eq(#fl.list, 1)
   eq(fl.list[1].key, "2000"); eq(fl.list[1].name, "Filler"); eq(fl.list[1].quality, 2); eq(fl.list[1].n, 30)
   eq(fl.list[1].ratio, 3, "30 now over an average of 10")
-  eq(H.QF.observed().minutes, 30, "no pair yet: the old rows only"); eq(H.QF.observed().days, 1, "today-14 is outside")
+  eq(H.QF.hours().minutes, 30, "no pair yet: the old rows only"); eq(H.QF.hours().days, 1, "today-14 is outside")
   eq(db.hours.F[HT - 14] ~= nil, true, "nothing pruned without a pair")
 end)
 
@@ -795,7 +821,7 @@ T("a scan pair adds new and early per class under the scan's server hour, and it
   eq(n15[14], 1); eq(e15[14], 0)
   eq(H.Core.hourDecode(day[17])[14], 1, "pets under their own class")
   eq(db.hours.F[HT - 14], nil, "pruned to keepDays"); ok(db.hours.F[HT - 13], "today-13 kept")
-  local o = H.QF.observed()
+  local o = H.QF.hours()
   eq(o.minutes, 47); eq(o.days, 2)
   eq(H.QF.hours(4).early[14], 2); eq(H.QF.hours(4).early[2], 3, "older day"); eq(H.QF.hours().new[14], 3, "all classes")
   eq(db.scanDeals.t, db.lastScan, "lists replaced by the newest scan")
@@ -970,11 +996,11 @@ T("a scan pair exactly 30 min apart counts its minutes; 30 min and 1 s apart cou
     H.rows = named(fillers())
     H.QF.startScan(); runScan(H)
   end
-  local m0 = H.QF.observed().minutes
+  local m0 = H.QF.hours().minutes
   pairScan(1800)
-  eq(H.QF.observed().minutes, m0 + 30, "1800 s: a pair of 30 min")
+  eq(H.QF.hours().minutes, m0 + 30, "1800 s: a pair of 30 min")
   pairScan(1801)
-  eq(H.QF.observed().minutes, m0 + 30, "1801 s: no counters")
+  eq(H.QF.hours().minutes, m0 + 30, "1801 s: no counters")
 end)
 
 T("a scan pair at the goblin house goes to hours.G; F is untouched; hours and observed read the current house", function()
@@ -985,7 +1011,7 @@ T("a scan pair at the goblin house goes to hours.G; F is untouched; hours and ob
     table.sort(out)
     return table.concat(out, "|")
   end
-  local fBefore, fMin = snap(db.hours.F), H.QF.observed().minutes
+  local fBefore, fMin = snap(db.hours.F), H.QF.hours().minutes
   H.map, H.hour = 1446, 9
   H.advance(901); H.rows = named(fillers())
   H.QF.startScan(); runScan(H) -- the previous scan was at F: no pair
@@ -1000,10 +1026,10 @@ T("a scan pair at the goblin house goes to hours.G; F is untouched; hours and ob
   eq(m[9], 15, "901 s pair under the scan's hour"); eq(n[9], 1)
   eq(H.Core.hourDecode(day[4])[9], 1, "Armor new at G")
   eq(snap(db.hours.F), fBefore, "F hours untouched")
-  eq(H.QF.observed().minutes, 15, "observed reads G"); eq(H.QF.observed().days, 1)
+  eq(H.QF.hours().minutes, 15, "observed reads G"); eq(H.QF.hours().days, 1)
   eq(H.QF.hours(4).new[9], 1, "hours reads G")
   H.map = 1456
-  eq(H.QF.observed().minutes, fMin, "back at F: F's minutes"); eq(H.QF.hours(4).new[9], 0)
+  eq(H.QF.hours().minutes, fMin, "back at F: F's minutes"); eq(H.QF.hours(4).new[9], 0)
 end)
 
 T("a key gone completely books its early under its own class from the previous scan, not Armor", function()

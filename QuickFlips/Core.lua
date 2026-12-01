@@ -996,17 +996,136 @@ function C.isTrap(item, st)
   return false
 end
 
-function C.volatilityLabel(v)
-  if not v then return "-" end
-  return v < 0.1 and "Low" or v < 0.25 and "Medium" or "High"
-end
-
--- C.stats trend as a signed, coloured percentage (green up, red down), or nil without one.
+-- C.stats trend in plain words for Price check's trend line: "up 13%", "down 6%", "flat", or nil without one.
 function C.trendText(t)
   if not t then return nil end
   local p = math.floor(math.abs(t) * 100 + 0.5)
-  if p == 0 then return "0%" end
-  return (t > 0 and "|cff1eff00+" or "|cffff4a3a-") .. p .. "%|r"
+  if p == 0 then return "flat" end
+  return (t > 0 and "up " or "down ") .. p .. "%"
+end
+
+-- Price check (docs/V2_PHASE4_SPEC.md 17.1) ---------------------------------------------------------------------
+local function trim(s) return (s:match("^%s*(.-)%s*$")) end
+
+-- Saved names matching want: tier 1 the whole name, 2 its start, 3 a word's start, 4 anywhere; each entry in its first
+-- tier only, each tier A-Z then by id. list = { { id, name, low } }. more (optional, the glue's clock): asked after
+-- every 500 entries; false stops the pass there (done false). Returns the first limit, the total found and done.
+function C.nameMatches(want, list, limit, more)
+  want = trim(want or ""):lower()
+  if #want < 2 then return {}, 0, true end
+  local tiers, total, done = { {}, {}, {}, {} }, 0, true
+  for i, e in ipairs(list) do
+    local low = e.low
+    local t = low == want and 1 or low:find(want, 1, true) == 1 and 2 or (" " .. low):find(" " .. want, 1, true) and 3
+      or low:find(want, 1, true) and 4
+    if t then
+      total = total + 1
+      table.insert(tiers[t], e)
+    end
+    if i % 500 == 0 and i < #list and more and not more() then
+      done = false
+      break
+    end
+  end
+  local out = {}
+  for _, tier in ipairs(tiers) do
+    table.sort(tier, function(a, b)
+      if a.low ~= b.low then return a.low < b.low end
+      return a.id < b.id
+    end)
+    for _, e in ipairs(tier) do if #out < limit then out[#out + 1] = e end end
+  end
+  return out, total, done
+end
+
+-- The longest suffix name that ends text after a space (any case): base (trimmed), the name as listed; else text, nil.
+function C.splitName(text, suffixes)
+  local low, best = text:lower(), nil
+  for _, s in ipairs(suffixes) do
+    local tail = " " .. s:lower()
+    if #low > #tail and low:sub(-#tail) == tail and (not best or #s > #best) then best = s end
+  end
+  local base = best and trim(text:sub(1, #text - #best - 1))
+  if not base or base == "" then return text, nil end
+  return base, best
+end
+
+-- Crowding: now (the other sellers' listings at the snapshot of scanDay) against the mean of the earlier scan days in
+-- C.floodRatio's window; usual, ratio, flooded (C.floodRatio's test) and few (under half a usual of 4+) need 3 days.
+function C.crowding(hist, scanDay, now)
+  local t = {}
+  if not scanDay then return t end
+  local sum, days = 0, 0
+  for _, p in ipairs(C.decode(hist)) do
+    if p.d >= scanDay - 14 and p.d < scanDay then sum, days = sum + p.n, days + 1 end
+  end
+  t.now, t.days, t.sum = now, days, sum
+  if days >= 3 then
+    t.usual = sum / days
+    t.ratio = now / t.usual
+    t.flooded = now >= 5 and now * days > 2 * sum
+    t.few = t.usual >= 4 and t.ratio <= 0.5
+  end
+  return t
+end
+
+-- How fast it sells, lower case: "about 2 a day", "about 2 a week", "about 1 every 14 days"; nil without a sale.
+function C.paceText(n, days)
+  if not n or n <= 0 then return nil end
+  local per = n / days
+  if per >= 1 then return "about " .. math.floor(per + 0.5) .. " a day" end
+  if per * 7 >= 1 then return "about " .. math.floor(per * 7 + 0.5) .. " a week" end
+  return "about 1 every " .. math.floor(days / n + 0.5) .. " days"
+end
+
+-- How much the middle half spreads: p75 / p25 under 1.3 "A little", under 2 "Some", else "A lot"; nil without both.
+function C.moveWord(p25, p75)
+  if not (p25 and p75) or p25 <= 0 then return nil end
+  local r = p75 / p25
+  return r < 1.3 and "A little" or r < 2 and "Some" or "A lot"
+end
+
+-- The newest n scan days of hist within keepDays (min > 0), oldest first, each { d, lo = min, hi = max(min, med), n,
+-- x0, x1 } on one scale over the drawn bars, W px wide; a bar is at least 2 px. Also the scale's lo and hi.
+function C.dayBars(hist, today, keepDays, n, W)
+  local pts = {}
+  for _, p in ipairs(C.decode(hist)) do
+    if p.d > today - keepDays and p.min > 0 then pts[#pts + 1] = p end
+  end
+  table.sort(pts, function(a, b) return a.d < b.d end)
+  local bars, lo, hi = {}, nil, nil
+  for i = math.max(1, #pts - n + 1), #pts do
+    local p = pts[i]
+    local b = { d = p.d, lo = p.min, hi = math.max(p.min, p.med), n = p.n }
+    bars[#bars + 1] = b
+    lo, hi = math.min(lo or b.lo, b.lo), math.max(hi or b.hi, b.hi)
+  end
+  local half = math.floor(W / 2)
+  for _, b in ipairs(bars) do
+    if hi > lo then
+      local function x(p) return math.floor((p - lo) / (hi - lo) * W + 0.5) end
+      b.x0, b.x1 = x(b.lo), math.max(x(b.hi), x(b.lo) + 2)
+      if b.x1 > W then b.x0, b.x1 = W - 2, W end
+    else
+      b.x0, b.x1 = half - 1, half + 1
+    end
+  end
+  return bars, lo, hi
+end
+
+-- Would saved search s return listing it = { class, sub, inv, q, req, ilvl, sfx, name } (docs/V2_PHASE5_SPEC.md 6.4)?
+-- q: the search as Snipe records it when sending. True, or false and the step that fails: "type", "quality", "level"
+-- (sent), "name" (Name has, a known name), "ilvl", "suffix" (Snipe's own checks). Unknown facts pass.
+function C.searchFinds(s, q, it)
+  if not C.fits({ classes = q.classes }, it) then return false, "type" end
+  if not C.fits({ qualities = q.qualities }, it) then return false, "quality" end
+  if not C.fits({ minLevel = q.minLevel, maxLevel = q.maxLevel }, it) then return false, "level" end
+  local text = s.text or ""
+  if text ~= "" and it.name and not it.name:lower():find(text:lower(), 1, true) then return false, "name" end
+  local x, lo, hi = it.ilvl, s.ilvlMin or 0, s.ilvlMax or 0
+  if x and ((lo > 0 and x < lo) or (hi > 0 and x > hi)) then return false, "ilvl" end
+  if #(s.suffixes or {}) > 0 and not (it.sfx and contains(s.suffixes, it.sfx)) then return false, "suffix" end
+  return true
 end
 
 -- The v2 look (docs/V2_PHASE2B_SPEC.md 4.4, 5.3, 6.2, 7.9) -----------------------------------------------

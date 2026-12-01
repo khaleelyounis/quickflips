@@ -16,6 +16,6 @@ Scan.lua
 Sniper.lua
 UI.lua
 LedgerUI.lua
-MarketUI.lua
+PriceUI.lua
 SellUI.lua
 IdeasUI.lua

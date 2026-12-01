@@ -1550,7 +1550,7 @@ T("saturation through a real browse: the browse row's total, the order and the s
   draw({ page = 0 })
 end)
 
-T("detail strip: the placeholder, the ruler, fair value with pips and sources, each verdict sentence, Market > sends nothing", function()
+T("detail strip: the placeholder, the ruler, fair value with pips and sources, each verdict sentence, Price check > sends nothing", function()
   local D = SB().detail
   draw({})
   eq(D.hint.__shown, true); eq(D.hint.__text, "Click a row to see where its price sits and get Buy ready."); eq(D.verdict.__shown, false)
@@ -1605,13 +1605,14 @@ T("detail strip: the placeholder, the ruler, fair value with pips and sources, e
   eq(sentence(entry(113, 5000, 100000, { left = "suffix", sfxName = "of the Wolf", search = PLATE })),
     "Left out: other suffix (of the Wolf). Show matches to go back.")
   local shown
-  local real = QF.showMarket
-  QF.showMarket = rec("QF.showMarket", function(x) shown = x end)
+  local real = QF.showPrice
+  QF.showPrice = rec("QF.showPrice", function(x) shown = x end)
   local r0 = requests()
+  eq(D.market.__text, "Price check >")
   click(D.market)
-  eq(shown, QF.snipe.opened, "Market > opens the row's item"); eq(requests(), r0, "and sends nothing")
-  eq(tipOf(D.market), "Opens this item in the Market tab. Sends nothing.")
-  QF.showMarket = real
+  eq(shown, QF.snipe.opened, "Price check > opens the row's item"); eq(requests(), r0, "and sends nothing")
+  eq(tipOf(D.market), "Opens this item in Price check, at this row's price. Sends nothing.")
+  QF.showPrice = real
   draw({ page = 0 })
 end)
 
@@ -2663,17 +2664,17 @@ T("shell: 760 x 620 from the template, the title bar, and five tabs on panel.tab
   local bp = bar.__points[1]
   eq(bp[1] .. "," .. tostring(bp[2] == panel) .. "," .. bp[3] .. "," .. bp[4] .. "," .. bp[5], "TOPLEFT,true,BOTTOMLEFT,0,2")
   local order, prev = {}, nil
-  for _, k in ipairs({ "snipe", "ideas", "market", "sell", "ledger" }) do
+  for _, k in ipairs({ "snipe", "ideas", "price", "sell", "ledger" }) do
     local b = bar.tabs[k]
     eq(b.__parent, bar, k .. " on the tab bar")
     order[#order + 1] = b.label.__text
     if prev then eq(b.__points[1][2], prev, k .. " right of the one before"); eq(b.__points[1][4], 2, k .. ": 2 apart") end
     prev = b
   end
-  eq(table.concat(order, ","), "Snipe,Ideas,Market,Sell,Ledger")
+  eq(table.concat(order, ","), "Snipe,Ideas,Price check,Sell,Ledger")
   for _, f in ipairs(frames) do
     local t = tostring(rawget(f, "__text") or "")
-    assert(not t:find("Explore") and not t:find("Price check"), "no tab promises a later phase: " .. t)
+    assert(not t:find("Explore"), "no tab promises a later phase: " .. t)
   end
 end)
 
@@ -2682,7 +2683,7 @@ T("tabs: a click shows only its page and closes Options; sends nothing; Snipe gr
   local bar, pages, before = QF.panel.tabBar, QF.ui.pages, requests()
   click(gear())
   eq(optionsPage().__shown, true, "Options open")
-  for _, k in ipairs({ "ledger", "market", "sell", "ideas", "snipe" }) do
+  for _, k in ipairs({ "ledger", "price", "sell", "ideas", "snipe" }) do
     click(bar.tabs[k])
     for name, pg in pairs(pages) do eq(pg.__shown, name == k, k .. ": page " .. name) end
     eq(optionsPage().__shown, false, "a tab closes Options")
@@ -2972,7 +2973,7 @@ end)
 T("Options: closing it shows the page it opened over, from every tab, by the gear or < Back", function()
   setAH(true)
   local bar, pages = QF.panel.tabBar, QF.ui.pages
-  for _, k in ipairs({ "ideas", "market", "sell", "ledger", "snipe" }) do
+  for _, k in ipairs({ "ideas", "price", "sell", "ledger", "snipe" }) do
     click(bar.tabs[k])
     for _, how in ipairs({ "gear", "< Back" }) do
       click(gear())
@@ -3264,9 +3265,9 @@ T("section 16: every control, clicked once, sends what the table says and nothin
   state(); sends("the match filter", B.fun.stages[2], 0); sends("the deals filter", B.fun.stages[4], 0)
   state(); sends("Show left-out", B.leftLink, 0)
   state(); sends("the thin link", SB().card.buttons.thin, 0); click(find(function(f) return f.__text == "Cancel" and f.__parent == editorFrame() end))
-  QF.showMarket = rec("QF.showMarket")
-  state(); sends("Market >", B.detail.market, 0)
-  QF.showMarket = nil
+  QF.showPrice = rec("QF.showPrice")
+  state(); sends("Price check >", B.detail.market, 0)
+  QF.showPrice = nil
   state(); sends("a result row", snipeTable().rows[1], 1)
   state(); sends("Load more", B.loadLink, 1)
   state(); sends("Next", B.next, 1)
@@ -3295,7 +3296,7 @@ T("section 16: every control, clicked once, sends what the table says and nothin
   local r0 = requests()
   click(B.buy)
   eq(requests() - r0, 1, "Buy: one PlaceBid"); eq(lastCall("C_AuctionHouse.PlaceBid").args[1], 77)
-  for _, t in ipairs({ "Ideas", "Market", "Sell", "Ledger", "Snipe" }) do sends("the " .. t .. " tab", find(function(f) return f.__parent == QF.panel.tabBar and f.label and f.label.__text == t end), 0) end
+  for _, t in ipairs({ "Ideas", "Price check", "Sell", "Ledger", "Snipe" }) do sends("the " .. t .. " tab", find(function(f) return f.__parent == QF.panel.tabBar and f.label and f.label.__text == t end), 0) end
   local g = atlasOwner("questlog-icon-setting")
   sends("the gear", g, 0)
   local seg = find(function(f) return rawget(f, "parts") and f.parts[1].__text == "100%" end)

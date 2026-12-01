@@ -38,6 +38,8 @@ local function defaults()
     items = {}, -- itemID -> "class:sub:inv:q:req:ilvl:lvl:vendor", an empty field unknown (QF.setItem, from scans)
     hours = { F = {}, G = {} }, -- day -> Core hour rows from scan pairs (Scan.lua finish)
     dismissed = {}, -- Ideas card id -> "day|title" (Ideas.dismiss)
+    names = {}, -- itemID -> its base name, from each scan's item read (Scan.lua readRow): Price check's lookup
+    scanAt = { F = {}, G = {} }, -- day -> the server time of that day's last full scan (Scan.lua finish), 14 days
   } -- scanDeals, flooded and lvlCheck (Scan.lua finish) stay nil until the first scan
 end
 
@@ -136,11 +138,6 @@ function QF.learnSuffix(name, base, isVariant, key, sfxId)
   if not db.sfxBonus[sfx] then db.sfxBonus[sfx] = {} end
   local parts = db.sfxBonus[sfx]
   if parts[part] ~= today then parts[part], partName[part] = today, sfx end
-end
-
--- The ItemKey string an item search taught for a link key (db.keymap).
-function QF.itemKeyOf(key)
-  for ks, v in pairs(QF.db.keymap) do if v == key then return ks end end
 end
 
 -- Every suffix seen, plus every saved search's own, A-Z.
@@ -659,7 +656,7 @@ end
 
 -- Fair value for one item, for a listing at price (nil: none judged). hk: its h key, tostring(itemID) or
 -- "p:<species>" (pets have no similar items); fx: its facts, QF.factsFor(id) by default, with fx.sfx its suffix name.
--- One model for every caller (Sell, the tooltip, Snipe, scan deals, Ledger, Market, the logged fair): gear by its
+-- One model for every caller (Sell, the tooltip, Snipe, scan deals, Ledger, Price check, the logged fair): gear by its
 -- suffix (gearFair), everything else Core.fair over its own listings and sales, with no similar items.
 function QF.fair(hk, id, c, price, fx)
   c = c or QF.ctx()
@@ -692,6 +689,20 @@ end
 -- The same as goodBuy's o, for the tooltip.
 local function terms(c, vendor, f)
   return { cut = QF.db.opt.cut[c.house], deposit = QF.deposit(vendor, DEFAULT_DUR, c), str = f.st and f.st.str }
+end
+
+-- Gear's keys of one item (keysOf's: suffix name -> { prices, n, t, scan, view, outs }, others' listings only, each
+-- suffix's newest look), for Price check's suffix menu and its Listed block. Memoized with keysOf.
+function QF.itemKeys(id, c)
+  c = c or QF.ctx()
+  QF.needFacts()
+  memoFor(c.today)
+  return keysOf(c, id).keys
+end
+
+-- Good buy up to: the most that still passes rule at f's fair value (Core.goodBuy with the tooltip's terms), or nil.
+function QF.goodBuy(f, rule, c, vendor)
+  return f.v and Core.goodBuy(f.v, rule, terms(c or QF.ctx(), vendor, f))
 end
 
 -- Fair value, evidence, weight, the itemID's history string and the whole QF.fair table, for every caller outside
@@ -831,10 +842,6 @@ end
 -- Scan-pair activity in this house over keepDays (Core.hourTotals); cls nil = every class.
 function QF.hours(cls) return Core.hourTotals(QF.db.hours[QF.house()], QF.today(), QF.db.opt.keepDays, cls) end
 
-function QF.observed()
-  local t = QF.hours()
-  return { minutes = t.minutes, days = t.days }
-end
 
 -- The Ideas cards (Ideas.build) from what is already kept: the ledger, both houses' fair values, this house's
 -- stats, early prices, flood list and hours, the Sell tab's owned auctions. Pure reads, nothing sent.
@@ -936,8 +943,7 @@ TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, 
     end
     lines[#lines + 1] = { "Sells", f.ns > 0 and (plural(f.ns, "sale") .. " seen (14 days)") or "not seen yet" }
   end
-  local good = f.v and Core.goodBuy(f.v, rule or QF.defaultRule(),
-    terms(c, fx and fx.vendor or select(11, C_Item.GetItemInfo(link or data.id)), f))
+  local good = f.v and QF.goodBuy(f, rule or QF.defaultRule(), c, fx and fx.vendor or select(11, C_Item.GetItemInfo(link or data.id)))
   if good then lines[#lines + 1] = { "Good buy up to", m(good, "table") } end
   -- this name in the ledger: QF.ledger() (Mail.lua) is cached, so a tooltip never replays the log
   local led = QF.ledger and QF.ledger()

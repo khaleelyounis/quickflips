@@ -1464,7 +1464,7 @@ local function header()
 end
 
 -- Tab bar (6.6): the design's order; a tab keeps the name of what it shows until its own phase rebuilds it.
-local TABS = { { "snipe", "Snipe" }, { "ideas", "Ideas" }, { "market", "Market" }, { "sell", "Sell" }, { "ledger", "Ledger" } }
+local TABS = { { "snipe", "Snipe" }, { "ideas", "Ideas" }, { "price", "Price check" }, { "sell", "Sell" }, { "ledger", "Ledger" } }
 local function paintTabs()
   local st = QF.snipe
   local deals = st and st.current and st.page > 0 and st.n.deals or 0
@@ -1746,9 +1746,9 @@ local function createSnipe(p)
   detail.src:SetMaxLines(4)
   detail.verdict = line(detail, FONTS[12][2], 634)
   detail.verdict:SetPoint("TOPLEFT", 6, -81)
-  detail.market = btn(detail, "link", nil, 16, "Market >", function() QF.showMarket(QF.snipe.opened) end)
+  detail.market = btn(detail, "link", nil, 16, "Price check >", function() QF.showPrice(QF.snipe.opened) end)
   detail.market:SetPoint("TOPRIGHT", -10, -80)
-  tip(detail.market, function() return "Opens this item in the Market tab. Sends nothing." end)
+  tip(detail.market, function() return "Opens this item in Price check, at this row's price. Sends nothing." end)
 
   -- footer (y 550-610): the status over Next, the armed listing's name over Buy
   statusText = line(p, FONTS[12][2], 248, "CENTER")
@@ -2810,7 +2810,7 @@ local function create()
   tip(scanBtn, function() return QF.ahOpen and "Full scan of the Auction House. Sends 1 scan (once every 15 min)." or AH_ONLY end)
 
   -- pages: content runs y 68-610; the re-hosted ones keep their phase 2a layout 16 px lower (11.1); Sell is v2 (phase 3)
-  local REHOSTED = { ideas = true, market = true }
+  local REHOSTED = { ideas = true }
   for _, t in ipairs(TABS) do
     local pg = CreateFrame("Frame", nil, panel)
     pg:SetPoint("TOPLEFT", 0, REHOSTED[t[1]] and -16 or 0)
@@ -2823,7 +2823,7 @@ local function create()
   createSnipe(sb)
   createEditor(pages.snipe)
   if QF.ui.buildLedger then QF.ui.buildLedger(pages.ledger) end -- LedgerUI.lua
-  if QF.ui.buildMarket then QF.ui.buildMarket(pages.market) end -- MarketUI.lua
+  if QF.ui.buildPrice then QF.ui.buildPrice(pages.price) end -- PriceUI.lua
   if QF.ui.buildSell then QF.ui.buildSell(pages.sell) end -- SellUI.lua
   if QF.ui.buildIdeas then QF.ui.buildIdeas(pages.ideas) end -- IdeasUI.lua
   createOptions()
@@ -2928,7 +2928,7 @@ QF.onAH(function(open)
   end
 end)
 
--- shared with LedgerUI.lua, MarketUI.lua, SellUI.lua and IdeasUI.lua, which fill the other tabs; onTick: run each
+-- shared with LedgerUI.lua, PriceUI.lua, SellUI.lua and IdeasUI.lua, which fill the other tabs; onTick: run each
 -- second while shown. money / exact / signed: QF.money's table, exact and signed text (signed coloured).
 QF.ui = { label = label, line = line, button = button, pick = pick, inset = inset, setItem = setItem, showTab = showTab, pages = pages,
   makeTable = makeTable, MONEY = MONEY, GREY = GREY, RED = RED, onTick = {}, plural = plural, AH_ONLY = AH_ONLY,

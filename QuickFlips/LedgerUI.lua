@@ -52,7 +52,7 @@ local function colored(name)
   return (c and c.hex or "|cffffffff") .. name .. "|r"
 end
 
--- A name as the Market tab's item (MarketUI.lua), by its newest link.
+-- A name as Price check's item (PriceUI.lua), by its newest link.
 function ui.ledgerItem(name)
   local link = QF.ledger().links[name]
   return { name = name, link = link, key = QF.keyFromLink(link), quality = quality(link) }
@@ -136,7 +136,7 @@ local FILL = {
   end,
 }
 
--- An open row's lines (12 px, exact money), with the Market > / Sell > links after their line.
+-- An open row's lines (12 px, exact money), with the Price check > / Sell > links after their line.
 local function bought(x, short)
   return x.farmed and "Farmed: no buy recorded" or ("Bought " .. when(x.buyT, short) .. " for " .. exact(x.cost))
 end
@@ -193,7 +193,7 @@ local ID = {
   totals = function(it) return it.name end,
 }
 local COUNT = { totals = function(it) return math.max(1, math.min(#it.sfx, 4)) end }
--- The item a row's Market > opens: the most profitable suffix's for Totals by item.
+-- The item a row's Price check > opens: the most profitable suffix's for Totals by item.
 local function nameOf(x) return x.sfx and x.sfx[1] and x.sfx[1].name or x.name end
 
 local function tip(x)
@@ -323,8 +323,8 @@ local function makeRow(key)
     local cr, cg, cb = ui.rgb("5a8cff")
     r.dbg:SetColorTexture(cr, cg, cb, 0.09) -- the open row's details on sel at 0.09
     for k, l in ipairs(r.lines) do l:SetPoint("TOPLEFT", 40, -34 - (k - 1) * 16) end
-    r.market = ui.btn(r, "link", nil, 16, "Market >", function() QF.showMarket(ui.ledgerItem(nameOf(r.item))) end)
-    ui.tip(r.market, function() return "Opens this item in the Market tab. Sends nothing." end)
+    r.market = ui.btn(r, "link", nil, 16, "Price check >", function() QF.showPrice(ui.ledgerItem(nameOf(r.item))) end)
+    ui.tip(r.market, function() return "Opens this item in Price check. Sends nothing." end)
     r.sell = ui.btn(r, "link", nil, 16, "Sell >", function() QF.showSell(r.item.name) end)
     ui.tip(r.sell, function() return "Puts this item on top of the Sell tab's bag list. Sends nothing." end)
     if key == "unsold" then

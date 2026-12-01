@@ -76,6 +76,19 @@ function QF.searchQuery(s)
   }
 end
 
+-- The saved searches that would return listing it = { class, sub, inv, q, req, ilvl, sfx, name }, in saved order:
+-- Core.searchFinds against each search as send records it (docs/V2_PHASE4_SPEC.md 17.3). Builds tables, sends nothing.
+function QF.searchesFor(it)
+  local out = {}
+  for _, s in ipairs(QF.db.searches) do
+    local quals = {}
+    for _, x in ipairs(s.qualities) do quals[x] = true end
+    local q = { classes = QF.searchQuery(s).itemClassFilters, qualities = quals, minLevel = s.minLevel, maxLevel = s.maxLevel }
+    if Core.searchFinds(s, q, it) then out[#out + 1] = s end
+  end
+  return out
+end
+
 local function rotating()
   local list = {}
   for _, s in ipairs(QF.db.searches) do
@@ -442,6 +455,16 @@ function QF.openDeal(d)
   fire(QF.onTarget)
 end
 
+-- An item search result's link key part, "0" for none.
+local function partOf(link) return (Core.keyFromLink(link) or ""):match("^%d+:(.+)$") or "0" end
+-- o.onlySfx (a Price check entry: its suffix name, "0" for none): only results of that suffix name count; a part
+-- whose name is not learned yet never does. Without it every result counts.
+local function sameSfx(o, x)
+  if not o.onlySfx then return true end
+  local pt = partOf(x.itemLink)
+  return (pt == "0" and "0" or QF.sfxName(pt)) == o.onlySfx
+end
+
 local function onItem(itemKey)
   local st = QF.snipe
   if not st.itemKey or Core.itemKeyString(itemKey) ~= Core.itemKeyString(st.itemKey) then return end
@@ -452,7 +475,7 @@ local function onItem(itemKey)
   local fv, n, under = o.f and o.f.v, 0, 0
   for i = 1, C_AuctionHouse.GetNumItemSearchResults(itemKey) do
     local x = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
-    if x and (x.buyoutAmount or 0) > 0 and not x.containsOwnerItem and not x.containsAccountItem then
+    if x and (x.buyoutAmount or 0) > 0 and not x.containsOwnerItem and not x.containsAccountItem and sameSfx(o, x) then
       r, n = r or x, n + 1
       if fv and x.buyoutAmount / math.max(x.quantity or 1, 1) < fv then under = under + 1 end
     end
@@ -464,7 +487,7 @@ local function onItem(itemKey)
     local info = C_AuctionHouse.GetItemKeyInfo(itemKey)
     local unit = math.floor(r.buyoutAmount / math.max(r.quantity or 1, 1))
     -- the listed one may have sold meanwhile: arm Buy at its price or below, or while a starred row stays starred
-    -- (Market's Ctrl-click entry is a scan deal: starred, with no fair value yet)
+    -- (a Price check entry: the lower of its typed price and its Good buy up to)
     local armed = unit <= o.row.min
     if not armed and (not o.v or o.v.star) then
       local c = QF.ctx(o.search.sim)

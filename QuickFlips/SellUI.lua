@@ -54,10 +54,10 @@ local CHIP = { lowest = { "Lowest", "1e1b18", "ffd100", "ffd100", true }, underc
 -- moved: the automatic search just answered { guid, price } (its price shown while it waited); one: GUID -> true when
 -- Post takes 1 of several copies (21.4); settle: { p, tok }, the released post of several a late CREATED booked a copy
 -- of, whose other copies settle (21.5).
-local S = { lows = {}, onOwned = QF.hooks(), view = "bags", sort = "bag", armAt = 0, body = "nearby", lineOffset = 0,
+local S = { lows = {}, onOwned = QF.hooks(), onLive = QF.hooks(), view = "bags", sort = "bag", armAt = 0, body = "nearby", lineOffset = 0,
   page = 1, choice = {}, custom = {}, showAll = {}, posted = {}, late = {}, released = {}, live = {}, liveItem = {},
   cancelled = {}, browsed = {}, checked = {}, noFresh = {}, one = {}, auto = {} }
-QF.sell = S -- onOwned: after each owned-auctions read (the Ideas tab)
+QF.sell = S -- onOwned: after each owned-auctions read (the Ideas tab); onLive(itemKey): after each item search answer (Price check)
 
 local page, bagsView, aucView, confirm, pb -- pb: the one Post button
 -- the header strip, the queue, the item header, the body, the price strip, empty bags, Your auctions, the notice bar
@@ -1832,6 +1832,7 @@ function ev.ITEM_SEARCH_RESULTS_UPDATED(itemKey)
   end
   if S.waiting == ks then S.waiting, S.status = nil, nil end
   live()
+  QF.fire(S.onLive, itemKey)
 end
 ev.ITEM_SEARCH_RESULTS_ADDED = ev.ITEM_SEARCH_RESULTS_UPDATED -- rows Blizzard's list loads as it scrolls
 

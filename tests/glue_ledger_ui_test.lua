@@ -222,7 +222,7 @@ QF.market = rec("QF.market", function(key) -- Data.lua's: v, ev, weight, history
 end)
 QF.fairSources = function(f) return f.nm .. " similar items" end -- Data.lua's short form
 QF.fairWhy = function() return "No price: no similar items, no history" end
-QF.showMarket, QF.showSell = rec("QF.showMarket"), rec("QF.showSell") -- MarketUI.lua's and SellUI.lua's
+QF.showPrice, QF.showSell = rec("QF.showPrice"), rec("QF.showSell") -- PriceUI.lua's and SellUI.lua's
 
 load("Mail.lua")
 local realLedger = QF.ledger
@@ -615,9 +615,9 @@ T("Totals by item: one row per base item from the range's flips, suffixes merged
   click(r[1])
   eq(details(r[1]), "of the Wolf · 1 flip · " .. PLUS .. "+9s|r\nof the Bear · 1 flip · " .. PLUS .. "+3s|r",
     "a line per suffix, most profit first (not by name)")
-  eq(r[1].market.__shown, true, "Market > on line 1")
+  eq(r[1].market.__shown, true, "Price check > on line 1")
   click(r[1].market)
-  eq(lastCall("QF.showMarket").args[1].name, "Lofty Legguards of the Wolf", "Market > opens the most profitable suffix")
+  eq(lastCall("QF.showPrice").args[1].name, "Lofty Legguards of the Wolf", "Price check > opens the most profitable suffix")
   click(r[1])
   -- more than 4 suffixes: the 4th line sums the rest
   local n, id = #db.log, 410
@@ -670,7 +670,7 @@ T("accordion: one row open at a time, remembered by record; Sold flips 2 lines, 
   eq(openRows(), "2")
   eq(details(r[2]), "Bought <" .. (NOW - 9 * D) .. "> for 20s 00c · sold <" .. (NOW - 2 * D) .. "> · the mail paid 10s 00c (after the cut)\n"
     .. "Deposits 1s 00c · posted once · held 7.0 days", "Sold flips: the buy, the sale and the mail; deposits, posts, held")
-  eq(r[2].market.__shown, true, "Market > after line 2"); eq(r[2].sell.__shown, false)
+  eq(r[2].market.__shown, true, "Price check > after line 2"); eq(r[2].sell.__shown, false)
   click(r[1])
   eq(openRows(), "1", "one open at a time")
   eq(details(r[1]):find("^Farmed: no buy recorded · sold <", 1) ~= nil, true, "farmed")
@@ -778,12 +778,12 @@ T("Unsold line 4: below cost, below fair value, listed at a share of fair, in yo
   view("Sold flips")
 end)
 
-T("Market > and Sell > call their functions and send nothing; rows answer the left button only", function()
+T("Price check > and Sell > call their functions and send nothing; rows answer the left button only", function()
   local r = shownRows()
   click(r[2])
-  local n = count("QF.showMarket")
+  local n = count("QF.showPrice")
   click(r[2].market)
-  eq(count("QF.showMarket"), n + 1); eq(lastCall("QF.showMarket").args[1].name, "B", "the row's item")
+  eq(count("QF.showPrice"), n + 1); eq(lastCall("QF.showPrice").args[1].name, "B", "the row's item")
   click(r[2])
   view("Unsold")
   r = shownRows()

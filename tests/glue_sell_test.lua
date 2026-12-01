@@ -638,7 +638,7 @@ end
 T("floating, before the AH: the focus view from the saved scan; Post and both Checks say Open the Auction House; nothing sent", function()
   slash("ledger") -- the AH has never been opened: the panel floats
   local sell = tab("Sell")
-  eq(sell.__points[1][2], tab("Market"), "the fourth tab, after Market")
+  eq(sell.__points[1][2], tab("Price check"), "the fourth tab, after Price check")
   click(sell)
   page = QF.ui.pages.sell
   top, Q, H, B, P, E, A, post = page.top, page.Q, page.H, page.B, page.P, page.E, page.A, page.post
@@ -4313,6 +4313,25 @@ T("23: the Fair card keeps its long words when they fit; a no-suffix gear item's
   QF.db.live.F, S.liveItem = {}, {}
   QF.fairChanged()
   reset()
+end)
+
+T("S.onLive: once per item search answer, UPDATED and ADDED alike, after db.live is written (Price check's repaint)", function()
+  local seen = {}
+  local n0 = #S.onLive
+  S.onLive(function(k) seen[#seen + 1] = { id = k.itemID, live = QF.db.live.F["12414"] and QF.db.live.F["12414"]["0"] } end)
+  QF.db.live.F = {}
+  W.search = { { auctionID = 914, buyoutAmount = 4000, quantity = 1, timeLeft = 2, itemLink = THOR.link } }
+  local k = { itemID = 12414, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+  fire("ITEM_SEARCH_RESULTS_UPDATED", k)
+  eq(#seen, 1, "once for UPDATED"); eq(seen[1].id, 12414); eq(seen[1].live, W.time .. ":1:4000", "after recordLive")
+  fire("ITEM_SEARCH_RESULTS_ADDED", k)
+  eq(#seen, 2, "once for ADDED")
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 12414, itemLevel = 40, itemSuffix = 0, battlePetSpeciesID = 0 })
+  eq(#seen, 3, "a specific key's answer too (Price check checks the itemID)")
+  W.search = {}
+  table.remove(S.onLive, n0 + 1)
+  QF.db.live.F, S.liveItem = {}, {}
+  QF.fairChanged()
 end)
 
 T("audit: no rule 1/2 violation, AuctionHouseFrame untouched, only allowed globals, every C_ function original", function()

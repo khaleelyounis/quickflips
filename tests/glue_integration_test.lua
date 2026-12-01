@@ -247,6 +247,7 @@ local API = {
     SendSearchQuery = query("SendSearchQuery"),
     GetNumItemSearchResults = function() return #W.search end,
     GetItemSearchResultInfo = function(_, i) return W.search[i] end,
+    MakeItemKey = function(id, lvl, sfx, pet) return { itemID = id, itemLevel = lvl or 0, itemSuffix = sfx or 0, battlePetSpeciesID = pet or 0 } end,
     GetItemKeyInfo = function(k)
       W.ms = W.ms + (W.rowCost or 0) -- judging a row costs frame time when a test says so
       if W.keyInfoFn then return W.keyInfoFn(k) end
@@ -391,7 +392,7 @@ local IK = { itemID = 3842, itemLevel = 31, itemSuffix = 0, battlePetSpeciesID =
 
 -- tests ------------------------------------------------------------------------------------------
 T("TOC and Bindings.xml", function()
-  eq(table.concat(files, ","), "Core.lua,Ledger.lua,Ideas.lua,Data.lua,Mail.lua,Scan.lua,Sniper.lua,UI.lua,LedgerUI.lua,MarketUI.lua,SellUI.lua,IdeasUI.lua", "TOC load order")
+  eq(table.concat(files, ","), "Core.lua,Ledger.lua,Ideas.lua,Data.lua,Mail.lua,Scan.lua,Sniper.lua,UI.lua,LedgerUI.lua,PriceUI.lua,SellUI.lua,IdeasUI.lua", "TOC load order")
   ok(toc:find("## Interface: 16001", 1, true), "interface 16001")
   ok(toc:find("## SavedVariables: QuickFlipsDB", 1, true), "saved variables")
   local xml = readFile(ADDON .. "Bindings.xml")
@@ -409,12 +410,13 @@ T("every cross-file QF name exists once all files are loaded", function()
   for _, k in ipairs({ "hooks", "fire", "say", "now", "today", "house", "cut", "keyFromLink", "idKey", "market",
     "fair", "verdict", "factsFor", "setItem", "ruleOf", "defaultRule", "fairSources", "fairWhy", "fairChanged", "lvlMode",
     "loadMore", "snipeDrop", "rotating", "deposit", "logEvent", "startScan", "scanState", "searchQuery", "openDeal", "togglePanel",
-    "itemName", "fixNames", "ledger", "toggleLedger", "ctx", "hours", "observed", "showMarket", "showSell" }) do
+    "itemName", "fixNames", "ledger", "toggleLedger", "ctx", "hours", "showPrice", "showSell", "itemKeys", "goodBuy", "searchesFor" }) do
     eq(type(QF[k]), "function", "QF." .. k)
   end
   for _, k in ipairs({ "onReady", "onAH", "onScanDone", "onDeals", "onTarget", "onLog", "snipe", "auctionCache", "ui", "sell" }) do
     eq(type(QF[k]), "table", "QF." .. k)
   end
+  for _, k in ipairs({ "showMarket", "observed", "itemKeyOf" }) do eq(QF[k], nil, "QF." .. k .. " is retired") end
 end)
 
 T("ADDON_LOADED applies defaults over the saved table", function()
@@ -677,34 +679,13 @@ T("ledger: /qf ledger opens the Ledger tab; buy, post and sold mail make one fli
   eq(page.__shown, false, "the Snipe tab hides the Ledger tab")
 end)
 
--- Market tab ---------------------------------------------------------------------------------------
-local mbox -- the Item box; its parent is the Market page
-local function mpage() return mbox.__parent end
+-- Price check tab (docs/V2_PHASE4_SPEC.md 18.2) -------------------------------------------------------------------
 local function under(f, p) while f do if f == p then return true end f = f.__parent end end
-local function mtext(prefix)
-  local f = find(function(x) return x.__type == "FontString" and under(x, mpage()) and type(x.__text) == "string"
-    and x.__text:find(prefix, 1, true) == 1 end)
-  return f and f.__text
-end
-local function mcard(title)
-  local box = find(function(f) return f.__text == title and under(f, mpage()) end).__parent
-  return find(function(f) return f.__parent == box and f.__type == "FontString" and f.__text ~= title end).__text
-end
-local function mlist() return find(function(f) return rawget(f, "rows") and f.__parent == mpage() and f.__shown end) end
-local function mtab(text) return tabOf(text) end
-local function typeName(s) mbox.__text = s; mbox.__scripts.OnEnterPressed(mbox) end
-local function rightClick(f) within("click", f, f.__scripts.OnClick, f, "RightButton", false) end
-local function framesOf(field) -- the bars or hour cells, in creation order
-  local t = {}
-  for _, f in ipairs(frames) do if rawget(f, field) and under(f, mpage()) then t[#t + 1] = f end end
-  return t
-end
 local function created()
   local n = 0
   for _, c in ipairs(calls) do if c.name == "CreateFrame" or c.name:find(":Create") then n = n + 1 end end
   return n
 end
-local hourAdd = Core.hourAdd
 local function richHistory() -- 14 days but one, lows rising 40100..41400, 2 early and 1 late a day
   local pts = {}
   for i = 1, 14 do
@@ -712,250 +693,113 @@ local function richHistory() -- 14 days but one, lows rising 40100..41400, 2 ear
   end
   return Core.encode(pts)
 end
+local function pc() return QF.ui.pages.price end
+local function PS() return pc().P end
+local function plain(s) return (tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
+local function sent() return count("C_AuctionHouse.SendSearchQuery") + count("C_AuctionHouse.SendBrowseQuery")
+  + count("C_AuctionHouse.RequestMoreBrowseResults") + count("C_AuctionHouse.ReplicateItems") end
+local function ptype(text, user) -- typed into the Item box (OnTextChanged with userInput)
+  local b = pc().lookup.box
+  b.__text = text
+  within("click", b, b.__scripts.OnTextChanged, b, user ~= false)
+end
+local function penter(text)
+  local b = pc().lookup.box
+  if text then b.__text = text end
+  within("click", b, b.__scripts.OnEnterPressed, b)
+end
+local function pprice(g, s, c, enter) -- typed into the price boxes; Enter in the copper box when asked
+  local bx = pc().lookup.boxes
+  bx[1].__text, bx[2].__text, bx[3].__text = g, s, c
+  if enter then within("click", bx[3], bx[3].__scripts.OnEnterPressed, bx[3]) end
+end
+local function pchip() return pc().head.chip.label.__text end
+local function pshown(f) return f.__shown and f:IsVisible() end
+local function etitle() return pc().empty.title.__text end
 
-T("market: the third tab; a right-click in Snipe or Ledger shows the item; cards, bars and hours", function()
-  mbox = find(function(f) return f.__type == "EditBox" and f.__scripts.OnEnterPressed and under(f, QF.ui.pages.market) end)
-  ok(mbox, "an Item box")
-  eq(mtab("Market").__points[1][2], mtab("Ideas"), "Market is the third tab, after Ideas")
-  click(mtab("Market"))
-  eq(mpage().__shown, true, "Market page shown")
-  eq(mtext("Use Market"), "Use Market > in Snipe or Ledger, or type a name", "no item yet")
-  eq(mtext("No observed"), "No observed hours yet: they come from your scans", "nothing observed yet")
-  click(mtab("Snipe"))
-  local deals = find(function(f) return rawget(f, "rows") and f.rows[1].item == QF.snipe.rows[1] end)
-  local sent = count("C_AuctionHouse.SendSearchQuery")
-  eq(table.concat(deals.rows[1].__clicks, ","), "LeftButtonUp", "rows answer the left button only: no right-click")
-  QF.snipe.opened = deals.rows[1].item -- the row last clicked: the detail strip shows it (the click itself is one item search)
-  QF.fire(QF.onTarget)
-  click(QF.ui.pages.snipe.body.detail.market) -- the Junk Armor vendor flip's "Market >"
-  eq(mpage().__shown, true, "Market > in the detail strip opens the Market tab")
-  eq(mbox.__text, "Junk Armor", "with its name")
-  eq(mtext("No scan data"), "No scan data for this item yet", "and no history")
-  eq(count("C_AuctionHouse.SendSearchQuery"), sent, "Market > sends nothing")
-  QF.snipe.opened = nil
-
-  local saved, snap = QF.db.h.F["3842"], QF.db.snap
-  QF.db.h.F["3842"], QF.db.snap = richHistory(), {} -- history only (phase 1's layer 2 rule): the numbers below
-  QF.fairChanged()
-  local day = {} -- a scan pair at 12-14 h: armor busy at three hours, weapons far busier
-  day.m = hourAdd(hourAdd(hourAdd(nil, 12, 30, 1), 13, 30, 1), 14, 30, 1)
-  day[4] = hourAdd(hourAdd(hourAdd(nil, 12, 1, 3), 13, 6, 0), 14, 2, 1)
-  day[2] = hourAdd(nil, 13, 100, 100)
-  QF.db.hours.F = { [QF.today()] = day }
-  click(mtab("Ledger"))
-  local ledgerRows = find(function(f) return rawget(f, "rows") and f.__parent ~= mpage() and f.__shown and f.rows[1].item
-    and f.rows[1].item.name == "Green Iron Leggings" end)
-  click(ledgerRows.rows[1]) -- the accordion row opens, with "Market >"
-  click(ledgerRows.rows[1].market)
-  eq(mpage().__shown, true, "Market > on a ledger row opens the Market tab")
-  eq(mbox.__text, "Green Iron Leggings", "name")
-  eq(mbox.__tc[1], 0.1, "in its quality colour (from the log's link)")
-  eq(mtext("Fair value"), "Fair value |cff808080(Some)|r", "its evidence")
-  eq(find(function(f) return f.__text == "4g 28s 00c" and under(f, mpage()) end) ~= nil, true, "fair value: (3 x your 40000c sale + 4 x 45000c) / 7")
-  eq(mtext("Based on"), "Based on 2 observed hours over 1 day", "observed")
-  eq(mcard("Sell-through"), "66%", "27/41")
-  eq(mcard("Sales / day"), "2.0", "26 early over 13 days")
-  eq(mcard("Days to sell"), "0.5", "as the cheapest")
-  eq(mcard("Trend 7d / 14d"), "|cff1eff00+1%|r", "up is green")
-  eq(mcard("Listed now"), 4, "listings")
-  eq(mcard("Evidence"), "7 (Some)", "weight and evidence")
-  eq(mcard("Volatility"), "Low", "volatility")
-  eq(mcard("Your flips"), "1 · |cff5fe08f+2g 30s|r", "the ledger's flip")
-  local bars = framesOf("bar")
-  eq(#bars, 14, "14 bars")
-  eq(bars[9].bar.__shown, false, "no data that day: a gap")
-  eq(bars[1].bar.__h, 12, "the window's lowest is the shortest, still visible")
-  eq(bars[8].bar.__h, 12 + 7 / 13 * 26, "linear between the window's lowest and highest")
-  eq(bars[14].bar.__h, 38, "today's is the highest here")
-  eq(bars[14].bar.__color[1], 1, "today gold"); eq(bars[13].bar.__color[1], 0.42, "the rest grey")
-  ok(bars[14].tip:find(" · 4g 14s 00c$"), "hover: date and price: " .. bars[14].tip)
-  ok(bars[9].tip:find(" · no data$"), "a gap says so")
-  local cells = framesOf("fill")
-  eq(#cells, 48, "2 x 24 hour cells")
-  local post, snipe = cells[13], cells[24 + 14] -- 12 h Post, 13 h Snipe
-  eq(post.tip, "12:00 · 6.0 per hour · 30 min observed", "Post = early per observed hour, armor only")
-  eq(post.fill.__color[1], 1, "the busiest hour is the brightest")
-  eq(cells[14].fill.__color[1], 0.118, "13 h: none early, the darkest observed shade")
-  eq(cells[15].fill.__color[1], 0.42, "14 h: a third of the top, the third shade")
-  eq(snipe.tip, "13:00 · 12.0 per hour · 30 min observed", "Snipe = new listings per observed hour")
-  eq(cells[1].tip, "00:00 · not observed yet", "an hour no scan pair saw")
-  eq(cells[1].edge.__color[1], 0.35, "grey border"); eq(cells[1].fill.__color[1], 0.06, "dark")
-  ok(not mtext("Best hours"):find("all items", 1, true), "the item's own class")
-  -- a Snipe row opened here shows the row's own fair value (its suffix, levels and price), never the plain key's 4g 28s
-  QF.showMarket({ key = "3842", name = "Green Iron Leggings", row = { min = 30000 },
-    f = { v = 51234, ev = "Thin", w = 2, hist = QF.db.h.F["3842"] } })
-  eq(mtext("Fair value"), "Fair value |cff808080(Thin)|r", "the row's evidence")
-  eq(find(function(f) return f.__text == "5g 12s 34c" and under(f, mpage()) end) ~= nil, true, "the row's value")
-  eq(mcard("Evidence"), "2 (Thin)", "the row's weight")
-  local rich = QF.db.h.F["3842"]
-  QF.db.h.F["3842"] = Core.encode({ { d = QF.today(), min = 40000, med = 40000, n = 1, s = 0, early = 1, late = 1, new = 0 } })
-  QF.showMarket(QF.ui.ledgerItem("Green Iron Leggings"))
-  eq(mcard("Sell-through"), "-", "fewer than 3 observations")
-  QF.db.h.F["3842"] = rich
-  day[4] = hourAdd(hourAdd(nil, 12, 1, 3), 13, 6, 0) -- armor active in 2 hours only: every class
-  QF.showMarket(QF.ui.ledgerItem("Green Iron Leggings"))
-  ok(mtext("Best hours"):find("all items", 1, true), "falls back to all classes")
-  eq(cells[14].tip, "13:00 · 200.0 per hour · 30 min observed", "weapons included")
-  day[4] = hourAdd(hourAdd(hourAdd(nil, 12, 1, 3), 13, 6, 0), 14, 2, 1) -- armor at three hours again
-  day[2] = hourAdd(hourAdd(day[2], 12, 0, 4), 14, 1, 0) -- weapons at three hours too
-  day[17] = hourAdd(hourAdd(hourAdd(nil, 12, 0, 7), 13, 2, 0), 14, 1, 0)
-  QF.db.h.F["12998"], QF.db.h.F["p:1234"] = rich, rich
-  QF.showMarket({ key = "12998", name = "Some Weapon" }) -- class 2 in the mock
-  ok(not mtext("Best hours"):find("all items", 1, true), "a weapon reads its own class")
-  eq(post.tip, "12:00 · 8.0 per hour · 30 min observed", "weapon Post, not armor's 6.0")
-  eq(snipe.tip, "13:00 · 200.0 per hour · 30 min observed", "weapon Snipe, not armor's 12.0")
-  QF.showMarket({ key = "p:1234", name = "Some Pet" })
-  eq(post.tip, "12:00 · 14.0 per hour · 30 min observed", "a pet key reads the battle pet rows")
-  eq(snipe.tip, "13:00 · 4.0 per hour · 30 min observed")
-  day[2] = hourAdd(nil, 13, 100, 100) -- weapons back to one hour: every class, while armor has three
-  QF.showMarket({ key = "12998", name = "Some Weapon" })
-  ok(mtext("Best hours"):find("all items", 1, true), "the weapon falls back to all classes")
-  QF.db.h.F["3842"], QF.db.h.F["12998"], QF.db.h.F["p:1234"], day[17] = saved, nil, nil, nil
-  QF.db.snap = snap
-  QF.fairChanged()
+T("price check: the third tab; the start state; sends nothing", function()
+  local bar = QF.panel.tabBar
+  eq(bar.tabs.price.label.__text, "Price check", "key price, label Price check")
+  eq(bar.tabs.price.__points[1][2], bar.tabs.ideas, "the third tab, after Ideas")
+  eq(bar.tabs.market, nil, "no Market tab")
+  local from, s0 = #calls, sent()
+  click(tabOf("Price check"))
+  eq(pc().__shown, true, "Price check shown")
+  eq(QF.db.names[3842], "Green Iron Leggings", "the scan saved its name")
+  eq(etitle(), "Is this price a good deal?", "names, no item: the start state")
+  eq(pc().empty.hint.__text, "Price check > in Snipe's detail strip or on a Ledger row opens an item here too.")
+  eq(pshown(pc().head), false, "no header without an item"); eq(pshown(pc().check), false, "no Check listings now")
+  for i = from + 1, #calls do ok(not calls[i].name:find("^C_AuctionHouse%.") or calls[i].name == "C_AuctionHouse.SupportsCopperValues"
+    or calls[i].name == "C_AuctionHouse.IsThrottledMessageSystemReady", "opening it called " .. calls[i].name) end
+  eq(sent(), s0, "sends nothing")
 end)
 
-T("market: typed names, the scan lists and their rows; Ctrl-click is one item search with the AH open", function()
-  typeName("leggings") -- before the scan lists: the ledger's names and the Snipe deals only
-  eq(mbox.__text, "Green Iron Leggings", "a ledger name")
-  eq(mtext("Fair value"), "Fair value |cff808080(Some)|r", "with its link key")
-  typeName("junk")
-  eq(mbox.__text, "Junk Armor", "a Snipe deal name")
-  QF.db.scanDeals = { t = W.time, house = "F", list = {
-    { key = "3842", link = GIL, name = "Green Iron Leggings", quality = 2, price = 30000, profit = 5000, market = 42800, source = "Some" },
-    { key = "9774", link = link(9774, "Late Loader"), name = "Late Loader", quality = 2, price = 7000, profit = -200 } } }
-  QF.db.flooded = { t = W.time, house = "F", list = { { key = "2000", name = "Filler", quality = 2, n = 20, ratio = 2.5 } } }
-  typeName("late")
-  eq(mbox.__text, "Late Loader", "a part of a known name")
-  eq(mtext("No scan data"), "No scan data for this item yet", "chosen, no history")
-  typeName("e")
-  eq(mbox.__text, "Filler", "several: the first A-Z")
-  ok(find(function(f) return f.__text == "|cff8080801 of 5 matches|r" end), "with the count (Snipe's rows add two names)")
-  typeName("er")
-  ok(find(function(f) return f.__text == "|cff8080801 of 2 matches|r" end), "two matches: Filler, Late Loader")
-  table.insert(QF.db.flooded.list, { key = "2001", name = "Loader", quality = 2, n = 9, ratio = 3 })
-  typeName("loader")
-  eq(mbox.__text, "Loader", "an exact name wins over an earlier A-Z match (Late Loader)")
-  table.remove(QF.db.flooded.list)
-  typeName("GREEN IRON LEGGINGS")
-  eq(mbox.__text, "Green Iron Leggings", "an exact name, any case")
-  ok(not find(function(f) return type(f.__text) == "string" and f.__text:find("matches") and under(f, mpage()) end), "one match: no count")
-  typeName("zzz")
-  ok(find(function(f) return f.__text == "|cff808080No item matches that name|r" end), "no match")
-  eq(mtext("Use Market"), "Use Market > in Snipe or Ledger, or type a name", "and no item")
-  typeName("leggings")
-  typeName("   ")
-  ok(find(function(f) return f.__text == "|cff808080No item matches that name|r" end), "blank text matches nothing")
-  eq(mtext("Use Market"), "Use Market > in Snipe or Ledger, or type a name", "and clears the item")
-  QF.fire(QF.onScanDone) -- the scan's lists arrive while the tab is shown
-  eq(find(function(f) return f.__text == "Scan deals (2)" end).__locked, true, "Scan deals (2), selected")
-  ok(find(function(f) return f.__text == "Flooded markets (1)" end), "Flooded markets (1)")
-  eq(mtext("From the scan at"), "From the scan at " .. os.date("%H:%M", W.time), "the list's age")
-  local list = mlist()
-  local r1, r2 = list.rows[1], list.rows[2]
-  eq(r1.name.__text, "|cff1eff00Green Iron Leggings|r", "item")
-  eq(r1.cells[2].__text, "3g 00s", "price"); eq(r1.cells[3].__text, "|cff5fe08f+50s|r", "profit signed")
-  eq(r2.cells[3].__text, "|cffff8a7a-2s|r", "a loss red")
-  r1.__scripts.OnEnter(r1)
-  eq(lastCall("GameTooltip:SetHyperlink").args[1], GIL, "row tooltip: the item")
-  eq(lastCall("GameTooltip:AddLine").args[1], "Ctrl-click: search it, ready to Buy", "and the Ctrl-click hint")
-  local sent = count("C_AuctionHouse.SendSearchQuery")
-  click(r2)
-  eq(mbox.__text, "Late Loader", "a row click shows it")
-  eq(r2.__locked, true, "its row stays highlighted")
-  eq(count("C_AuctionHouse.SendSearchQuery"), sent, "a plain click sends nothing")
-  W.ready = false
-  W.ctrl = true
-  click(r1)
-  eq(count("C_AuctionHouse.SendSearchQuery"), sent, "busy: nothing sent")
-  eq(QF.snipe.status, "busy", "busy")
-  W.ready = true
-  click(r1)
-  eq(count("C_AuctionHouse.SendSearchQuery"), sent + 1, "Ctrl-click: one item search")
-  local k = lastCall("C_AuctionHouse.SendSearchQuery").args[1]
-  eq(Core.itemKeyString(k), "3842:31:0:0", "the item key an earlier search taught (keymap)")
-  eq(mpage().__shown, false, "the Snipe tab")
-  eq(QF.ui.pages.snipe.__shown, true, "is shown")
-  W.search = { { auctionID = 701, buyoutAmount = 30000, quantity = 1, itemLink = GIL, itemKey = k, containsOwnerItem = false, containsAccountItem = false } }
-  fire("ITEM_SEARCH_RESULTS_UPDATED", k)
-  runTickers()
-  eq(QF.snipe.target and QF.snipe.target.auctionID, 701, "the listing is ready")
-  eq(buy.__enabled, true, "Buy enabled"); eq(buy.__text, "Buy · 3g 00s 00c", "Buy text")
-  click(mtab("Market"))
-  click(mlist().rows[2])
-  eq(count("C_AuctionHouse.SendSearchQuery"), sent + 2, "a never-searched deal: one search too")
-  k = lastCall("C_AuctionHouse.SendSearchQuery").args[1]
-  eq(Core.itemKeyString(k), "9774:28:0:0", "its itemID, item level from the link, no suffix")
-  click(mtab("Market"))
-  click(find(function(f) return f.__text == "Flooded markets (1)" end))
-  local fl = mlist()
-  eq(fl.rows[1].cells[2].__text, 20, "listed"); eq(fl.rows[1].cells[3].__text, "2.5×", "x usual")
-  click(fl.rows[1])
-  eq(count("C_AuctionHouse.SendSearchQuery"), sent + 2, "Ctrl-click on a flooded row sends nothing")
-  eq(mbox.__text, "Filler", "it shows the item")
-  W.ctrl = false
-  QF.db.flooded = nil
-  QF.fire(QF.onScanDone)
-  eq(fl.empty.__shown, true, "Run a Scan here to fill this")
-  eq(fl.empty.__text, "Run a Scan here to fill this")
-  click(find(function(f) return f.__text == "Scan deals (2)" end))
-  eq(#violations, 0, table.concat(violations, "; "))
+T("price check: the same value as the Ledger's Fair now and the tooltip", function()
+  local key = "3842"
+  local s0 = sent()
+  QF.showPrice(QF.ui.ledgerItem("Green Iron Leggings"))
+  local P = PS()
+  eq(pc().__shown, true, "the tab is shown")
+  eq(P.item.id, 3842); eq(P.item.sfx, "0", "a link key without a suffix")
+  eq(P.f.v, (QF.market(key)), "Fair now's value")
+  eq(pc().lookup.box.__text, "Green Iron Leggings", "the box: the name")
+  for i = 1, 3 do eq(pc().lookup.boxes[i].__text, "", "price boxes empty") end
+  ok(pchip():find("^Good buy up to "), "no price: Good buy up to is the answer: " .. tostring(pchip()))
+  eq(pchip(), "Good buy up to " .. QF.money(P.good, "table"))
+  local tip = tooltip(GIL)
+  ok(tip:find("Fair value=" .. QF.money(P.f.v, "table") .. " · " .. P.f.ev .. " evidence", 1, true), "the tooltip's fair value: " .. tip)
+  ok(tip:find("Good buy up to=" .. QF.money(P.good, "table"), 1, true), "Green legs is 60% and 1g, as the default rule")
+  eq(plain(pc().head.rule.__text), "Green legs rule: at most 60%, 1g profit, Some evidence", "the saved search that returns it")
+  QF.showPrice({ name = "Green Iron Leggings", link = GIL, key = key, quality = 4 })
+  eq(PS().f.v, (QF.market(key)), "a link whose quality differs: the same value")
+  eq(pc().head.line.__text, "Fair value " .. QF.money(P.f.v, "table") .. ". Type a price to judge it.")
+  eq(plain(pc().head.meta.__text), "Req. 25", "no slot in the mock: goods, its required level")
+  eq(sent(), s0, "sends nothing")
 end)
 
-T("market: refreshes create no frames, font strings or textures", function()
-  local n = created()
-  QF.showMarket(QF.ui.ledgerItem("Green Iron Leggings"))
-  typeName("late")
-  click(find(function(f) return f.__text == "Flooded markets (0)" end))
-  click(find(function(f) return f.__text == "Scan deals (2)" end))
-  QF.fire(QF.onScanDone)
+T("price check: empty states", function()
+  local db, P = QF.db, PS()
+  local item, last, snap, names = P.item, db.lastScan, db.snap, db.names
+  P.item = nil
+  db.lastScan = 0
   QF.fire(QF.onLog, {})
-  mlist().__scripts.OnMouseWheel(mlist(), -1)
-  eq(created(), n, "nothing created")
+  eq(etitle(), "No scan yet", "a fresh install")
+  ok(pc().empty.body.__text:find("press Scan", 1, true), "what to do")
+  eq(pc().empty.hint.__text, "Nothing is sent until you press Scan.")
+  db.lastScan, db.snap, db.names = last, {}, {}
+  QF.fire(QF.onLog, {})
+  eq(etitle(), "Your last scan is over 3 days old", "scanned before, no snapshot, no names")
+  db.snap = snap
+  QF.fire(QF.onLog, {})
+  eq(etitle(), "Type an item from your scans", "a fresh snapshot, no names yet")
+  ok(pc().empty.body.__text:find("Item names are saved by each scan from now on", 1, true))
+  db.names = names
+  penter("xyz")
+  eq(etitle(), 'No item called "xyz" in your scans', "a name not found")
+  eq(pc().lookup.box.__text, "xyz", "the text stays")
+  ptype("Green Iron Leggings")
+  penter()
+  eq(PS().item.id, 3842, "a whole saved name")
+  eq(pshown(pc().empty), false)
+  P.item = item
 end)
 
-T("market lists: only the scan of the current house; a pet row promises a Ctrl-click search only when one is sent", function()
-  click(mtab("Market"))
-  local deals, flooded = QF.db.scanDeals, QF.db.flooded
-  QF.db.scanDeals = { t = W.time, house = "G", list = {
-    { key = "3842", link = GIL, name = "Green Iron Leggings", quality = 2, price = 30000, profit = 5000 } } }
-  QF.db.flooded = { t = W.time, house = "G", list = { { key = "2000", name = "Filler", quality = 2, n = 20, ratio = 2.5 } } }
-  QF.fire(QF.onScanDone)
-  ok(find(function(f) return f.__text == "Scan deals (0)" end), "a goblin scan at the faction AH: no deals")
-  ok(find(function(f) return f.__text == "Flooded markets (0)" end), "and no floods")
-  local list = mlist()
-  eq(list.empty.__shown, true, "the empty state"); eq(list.empty.__text, "Run a Scan here to fill this")
-  eq(list.rows[1].__shown, false, "no row")
-  eq(mtext("From the scan at"), nil, "no age line")
-  typeName("filler")
-  eq(mbox.__text, "filler", "its names are not offered")
-  ok(find(function(f) return f.__text == "|cff808080No item matches that name|r" end), "no match")
-  local map = W.map
-  W.map = 1446 -- Tanaris: the goblin AH opens while the tab shows
-  fire("AUCTION_HOUSE_SHOW")
-  ok(find(function(f) return f.__text == "Scan deals (1)" end), "at the goblin AH they show")
-  eq(mtext("From the scan at"), "From the scan at " .. os.date("%H:%M", W.time), "with their age")
-  W.map = map
-  QF.db.scanDeals = { t = W.time, house = "F", list = { { key = "p:1234", name = "Pet", quality = 3, price = 10000, profit = 20000 } } }
-  QF.fire(QF.onScanDone)
-  local r1, lines, sent = mlist().rows[1], count("GameTooltip:AddLine"), count("C_AuctionHouse.SendSearchQuery")
-  r1.__scripts.OnEnter(r1)
-  eq(lastCall("GameTooltip:SetText").args[1], "Pet", "the pet's name")
-  eq(count("GameTooltip:AddLine"), lines, "a pet never searched: no Ctrl-click promise")
-  W.ctrl = true; click(r1); W.ctrl = false
-  eq(count("C_AuctionHouse.SendSearchQuery"), sent, "and Ctrl-click sends nothing")
-  QF.db.keymap["82800:25:0:1234"] = "p:1234"
-  r1.__scripts.OnEnter(r1)
-  eq(count("GameTooltip:AddLine"), lines + 1, "a pet an item search taught: one line")
-  eq(lastCall("GameTooltip:AddLine").args[1], "Ctrl-click: search it, ready to Buy", "the promise")
-  W.ctrl = true; click(r1); W.ctrl = false
-  eq(count("C_AuctionHouse.SendSearchQuery"), sent + 1, "and sent")
-  eq(Core.itemKeyString(lastCall("C_AuctionHouse.SendSearchQuery").args[1]), "82800:25:0:1234", "its ItemKey")
-  W.search = {}
-  fire("ITEM_SEARCH_RESULTS_UPDATED", lastCall("C_AuctionHouse.SendSearchQuery").args[1])
-  QF.db.keymap["82800:25:0:1234"] = nil
-  QF.db.scanDeals, QF.db.flooded = deals, flooded
-  eq(#violations, 0, table.concat(violations, "; "))
+T("price check: refreshes create no frames, font strings or textures", function()
+  local n = created()
+  for _ = 1, 4 do
+    QF.showPrice(QF.ui.ledgerItem("Green Iron Leggings"))
+    ptype("gre"); ptype("Green Iron Leggings"); penter()
+    pprice("1", "00", "00", true)
+    penter("zzz")
+    QF.fire(QF.onScanDone); QF.fire(QF.onLog, {}); QF.fire(QF.onTarget)
+    runTickers()
+  end
+  QF.showPrice({ key = "p:1234", name = "Some Pet" })
+  eq(PS().item.pet, true); eq(pc().check.__enabled, false, "a pet: Check listings now disabled")
+  pc().check.__scripts.OnEnter(pc().check)
+  eq(lastCall("GameTooltip:SetText").args[1], "Pets can't be checked from here: search them in Blizzard's Buy tab.")
+  eq(pshown(pc().lookup.sfx), false, "goods: no suffix button")
+  eq(created(), n, "nothing created")
 end)
 
 T("tooltip block (12.1): fair value, typical, sells, good buy, You and Risky in plain words; the ledger is built once, not per tooltip", function()
@@ -995,13 +839,14 @@ T("tooltip block (12.1): fair value, typical, sells, good buy, You and Risky in 
   ok(s:find("Risky: only 13% of its listings sold, over 6 scans", 1, true), "the Risky line: " .. s)
   local c = colors["Risky: only 13% of its listings sold, over 6 scans"]
   eq(c[1] .. "," .. c[2] .. "," .. c[3], "1,0.54,0.48", "in the minus colour")
-  QF.showMarket(QF.ui.ledgerItem("Green Iron Leggings"))
-  ok(find(function(f) return f.__text == "|cffff4a3aRisky|r  " end), "Risky in the Market header")
+  QF.showPrice(QF.ui.ledgerItem("Green Iron Leggings"))
+  eq(pc().head.risky.__shown, true, "Risky in Price check's header")
+  eq(pc().head.risky.tipText, "Risky: only 13% of its listings sold, over 6 scans", "its reason on hover")
   QF.db.h.F["3842"], L.replay, QF.db.snap = saved, replay, snap
   QF.fairChanged()
 end)
 
-T("tooltip and Market: a losing item is a TRAP by median ROI; Your flips red; Open lots counts and ages the oldest", function()
+T("tooltip and Price check: a losing item is a TRAP by median ROI; Your flips red; Open lots counts and ages the oldest", function()
   local LB = link(6100, "Losing Blade")
   W.items[6100] = { name = "Losing Blade", vendor = 100 }
   for _ = 1, 2 do
@@ -1015,21 +860,22 @@ T("tooltip and Market: a losing item is a TRAP by median ROI; Your flips red; Op
   local c = colors["Risky: you lost money on 2 of 2 flips"]
   eq(c[1] .. "," .. c[2] .. "," .. c[3], "1,0.54,0.48", "the Risky line in the minus colour")
   eq(s:find("holding", 1, true), nil, "nothing held")
-  QF.showMarket(QF.ui.ledgerItem("Losing Blade"))
-  ok(find(function(f) return f.__text == "|cffff4a3aRisky|r  " end), "Risky in the Market header")
-  local tipF = find(function(f) return f.__scripts and f.__scripts.OnEnter and rawget(f, "tip") and under(f, mpage())
-    and f.tip:find("^Risky") end)
-  eq(tipF.tip, "Risky: you lost money on 2 of 2 flips", "its reason on hover")
-  tipF.__scripts.OnEnter(tipF)
-  eq(lastCall("GameTooltip:SetText").args[1], tipF.tip, "hover shows it")
-  local src = find(function(f) return rawget(f, "tip") and f.tip:find("^Solid: ") end)
-  ok(src and src.tip:find("Some: enough to act on.", 1, true) and src.tip:find("Thin: very few prices.", 1, true),
-    "the evidence words explained on hover")
-  QF.showMarket(QF.ui.ledgerItem("Green Iron Leggings"))
-  eq(tipF.tip, nil, "no TRAP, no hover text")
-  local shown = count("GameTooltip:Show")
-  tipF.__scripts.OnEnter(tipF)
-  eq(count("GameTooltip:Show"), shown, "and hovering shows nothing")
+  QF.showPrice(QF.ui.ledgerItem("Losing Blade"))
+  local H = pc().head
+  eq(H.risky.__shown, true, "Risky in Price check's header")
+  eq(H.risky.tipText, "Risky: you lost money on 2 of 2 flips", "its reason on hover")
+  H.risky.__scripts.OnEnter(H.risky)
+  eq(lastCall("GameTooltip:SetText").args[1], H.risky.tipText, "hover shows it")
+  local last = QF.ledger().byName["Losing Blade"].flips[2]
+  eq(plain(pc().listed.history.__text), "Your history: 2 finished flips of it, -2g 00s in total; last sold for "
+    .. plain(QF.money(last.ask or last.net, "exact")) .. " (" .. os.date("%b %d", last.sellT) .. ").")
+  QF.logEvent({ e = "sold", name = "Losing Blade", amt = 5000 }) -- farmed: no buy, so no profit
+  QF.showPrice(QF.ui.ledgerItem("Losing Blade"))
+  ok(plain(pc().listed.history.__text):find("^Your history: 2 finished flips of it, %-2g 00s in total"), "a farmed sale is not a flip")
+  QF.showPrice(QF.ui.ledgerItem("Green Iron Leggings"))
+  eq(H.risky.__shown, false, "no trap: no badge")
+  table.remove(QF.db.log)
+  QF.fire(QF.onLog, {})
   QF.logEvent({ e = "buy", name = "Losing Blade", link = LB, key = "6100", amt = 20000 })
   advance(1800)
   ok(tooltip(LB):find("You=bought 2g 00s 00c · sold 1g 00s 00c · holding 1", 1, true), "holding 1")
@@ -1047,6 +893,12 @@ T("events, timers, tickers and OnUpdate never send a query (rule 2)", function()
   pressBinding(bindingBody) -- busy: refused, and nothing may be queued for later
   eq(QF.snipe.status, "busy")
   W.ready = true
+  click(tabOf("Price check")) -- Price check shown with an item: its listeners and ticker send nothing either
+  QF.showPrice(QF.ui.ledgerItem("Green Iron Leggings"))
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 3842, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  fire("ITEM_SEARCH_RESULTS_ADDED", { itemID = 3842, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  QF.fire(QF.onTarget); runTickers()
+  for _, fn in ipairs(QF.ui.onTick) do fn() end
   for _, e in ipairs({ "AUCTION_HOUSE_THROTTLED_SYSTEM_READY", "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED",
     "AUCTION_HOUSE_BROWSE_FAILURE", "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" }) do fire(e) end
   for _, e in ipairs({ "ITEM_KEY_ITEM_INFO_RECEIVED", "GET_ITEM_INFO_RECEIVED" }) do fire(e, 3842, true); fire(e, 7414, true) end
@@ -1093,23 +945,21 @@ T("AH close mid-scan aborts it; nothing is sent while closed", function()
   eq(count("C_AuctionHouse.ReplicateItems"), reps + 1, "no scan while closed")
 end)
 
-T("market floating (AH closed): it renders; Ctrl-click searches nothing; the hint says to open the AH", function()
-  QF.db.scanDeals.list ={ { key = "3842", link = GIL, name = "Green Iron Leggings", quality = 2, price = 30000, profit = 5000 } }
+T("price check floating (AH closed): it renders; nothing is sent", function()
   slash("ledger")
   eq(panel.__shown, true, "the panel floats")
-  click(mtab("Market"))
-  eq(mpage().__shown, true, "Market works floating")
-  eq(mtab("Snipe").__enabled, false, "Snipe greyed")
-  local sent = count("C_AuctionHouse.SendSearchQuery")
-  local r1 = mlist().rows[1]
-  W.ctrl = true
-  click(r1)
-  W.ctrl = false
-  eq(count("C_AuctionHouse.SendSearchQuery"), sent, "nothing sent")
-  eq(mpage().__shown, true, "stays on Market")
-  eq(mbox.__text, "Green Iron Leggings", "the row's item")
-  r1.__scripts.OnEnter(r1)
-  eq(lastCall("GameTooltip:AddLine").args[1], "Ctrl-click search: Open the auction house", "hint")
+  click(tabOf("Price check"))
+  eq(pc().__shown, true, "Price check works floating")
+  local s0 = sent()
+  QF.showPrice(QF.ui.ledgerItem("Green Iron Leggings"))
+  eq(pshown(pc().head), true, "everything from saved data shows")
+  eq(pc().check.__enabled, false, "Check listings now disabled")
+  pc().check.__scripts.OnEnter(pc().check)
+  eq(lastCall("GameTooltip:SetText").args[1], "Open the Auction House")
+  eq(pshown(pc().buyLink), false, "no Buy it in Snipe >")
+  eq(pc().status.__text, "Open the Auction House to check live listings.")
+  ptype("gre"); penter("Green Iron Leggings"); pprice("1", "00", "00", true)
+  eq(sent(), s0, "nothing sent")
   eq(#violations, 0, table.concat(violations, "; "))
 end)
 
@@ -1457,6 +1307,509 @@ T("Plate replay at P = 500 / 250 / 100, warm cache: one request per press, every
   eq(line, nil, "a ☆ (Thin) deal: no chat line")
   eq(#violations, 0, table.concat(violations, "; "))
   restoreWorld()
+end)
+
+-- Price check on the Plate replay (docs/V2_PHASE4_SPEC.md 6.5, 18.2): Lofty Legguards of the Defender, 2g 69s 69c ----
+local LOFTY = 14928
+local LOFTY_IK = { itemID = LOFTY, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+local PLAIN = 99100 -- a pair of plate boots listed without a suffix (added for these tests; another slot, so no similar item of Lofty)
+local pcSaved, LOFTY_D -- the Plate world's saved tables; Lofty's Snipe row entry from the replay
+local function resultLink(id, bonus, name) -- an item search result's link: one bonus (the suffix part "b<bonus>")
+  local f = { id, "", "", "", "", "", "", "", "", "", "", "", bonus and 1 or "", bonus }
+  return "|cnIQ2:|Hitem:" .. table.concat(f, ":") .. "|h[" .. name .. "]|h|r"
+end
+local aid = 9000
+local function res(id, sfx, price, mine, bonus) -- an other seller's listing of id with suffix name sfx (nil: none)
+  aid = aid + 1
+  local b = bonus or (sfx and SFX_ID[sfx])
+  return { auctionID = aid, buyoutAmount = price, quantity = 1, itemLink = resultLink(id, b, "x"), timeLeft = 2,
+    itemKey = { itemID = id, itemLevel = 55, itemSuffix = 0, battlePetSpeciesID = 0 }, containsOwnerItem = mine or false,
+    containsAccountItem = false }
+end
+local function answer(list, id) -- the generic item search answers (Data, Sniper, then Sell's handler and S.onLive)
+  advance(1)
+  W.search = list
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = id or LOFTY, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+end
+local function clearLive()
+  QF.pruneLive(function() return false end)
+  QF.sell.liveItem[LOFTY], QF.sell.liveItem[PLAIN] = nil, nil
+  QF.fairChanged()
+end
+local function tipsOf(parent) -- every hover text of parent's children
+  local t = {}
+  for _, f in ipairs(frames) do
+    if f.__parent == parent and f.__scripts.OnEnter then
+      local n = #calls
+      f.__scripts.OnEnter(f)
+      for i = n + 1, #calls do if calls[i].name == "GameTooltip:SetText" then t[#t + 1] = calls[i].args[1] end end
+    end
+  end
+  return table.concat(t, "\n")
+end
+local function rowOf(list, sfx) for i, r in ipairs(list) do if r.sfx == sfx then return i end end end
+local function clickMenu(sfx) -- the suffix menu's row for sfx, scrolled into view
+  local SM = pc().sfxMenu
+  if not SM.__shown then click(pc().lookup.sfx) end
+  SM.offset = rowOf(PS().sm, sfx) - 1
+  SM.refresh()
+  for _, r in ipairs(SM.rows) do if r.__shown and r.item and r.item.sfx == sfx then return click(r) end end
+  error("no menu row for " .. sfx)
+end
+local function gold(fs) local c = fs.__tc; return c and c[1] == 1 and c[3] == 0 end
+
+T("price check: the same value as Snipe's row (the Lofty replay)", function()
+  replayWorld("req", false)
+  pcSaved = { names = QF.db.names, scanAt = QF.db.scanAt.F }
+  QF.db.names = {}
+  for _, it in ipairs(FX.items) do QF.db.names[it.id] = it.name end -- as a scan saves them
+  replay(100000, "price check", function() LOFTY_D = QF.snipe.byKey[LOFTY_KEY] end)
+  local d = LOFTY_D
+  click(tabOf("Price check"))
+  local s0 = sent()
+  QF.showPrice(d)
+  local P = PS()
+  eq(P.f, d.f, "the row's own fair value table"); eq(P.f.v, 56100); eq(P.f.ev, "Thin")
+  eq(QF.fairSources(P.f), QF.fairSources(d.f))
+  eq(P.item.sfx, "of the Defender", "the row's suffix"); eq(pc().lookup.box.__text, "Lofty Legguards of the Defender")
+  local bx = pc().lookup.boxes
+  eq(bx[1].__text .. "/" .. bx[2].__text .. "/" .. bx[3].__text, "2/69/69", "the row's price in the boxes")
+  eq(pchip(), "48% · Very low"); eq(pc().head.good.__text, "Good buy up to 3g 92s")
+  eq(pc().head.line.__text, "Thin evidence: |cff5fe08f+2g 37s|r at fair value.", "the profit through ui.signed")
+  ok(pc().head.rule.__text:find("^Plate rule:"), "the row's search: " .. pc().head.rule.__text)
+  ok(tipsOf(pc().head):find("This row's search, Plate.", 1, true), "its tooltip")
+  eq(PS().v, d.v, "the row's verdict")
+  eq(pc().fair.value.__text, "5g 61s"); eq(pc().fair.ev.__text, "Thin evidence")
+  eq(pc().fair.src.__text, "Mostly other suffixes of this and similar items, scaled to the Defender", "the long sources fit")
+  eq(pc().fair.ruler.mark.__text, "2g 69s 69c · 48%", "the ruler marks the price")
+  local t0 = W.time
+  W.time = W.time + 6 * 3600 -- the clock on 6 h, and a newer look at the Defender written without S.onLive
+  QF.recordLive(LOFTY, "of the Defender", { 30000 }, 1)
+  QF.showPrice(d)
+  eq(PS().f, d.f, "no answer or scan since: still the row's numbers"); eq(PS().f.v, d.f.v)
+  QF.fire(QF.sell.onLive, LOFTY_IK)
+  ok(PS().f ~= d.f, "the answer: computed again"); eq(PS().f.key and PS().f.key.n, 1, "with the live key")
+  W.time = t0
+  clearLive()
+  eq(sent(), s0, "sends nothing")
+end)
+
+T("price check: suggestions from saved names; Enter with a full name; Enter only; sends nothing", function()
+  local s0 = sent()
+  QF.fire(QF.onLog, {}) -- the names list is built again
+  pprice("", "", "")
+  ptype("loft")
+  local SG = pc().suggest
+  eq(SG.__shown, true, "suggestions after 2 letters")
+  local function row(name) for _, r in ipairs(SG.rows) do if r.__shown and plain(r.name.__text) == name then return r end end end
+  ok(row("Lofty Legguards"), "Lofty Legguards offered")
+  eq(row("Lofty Legguards").cells[2].__text, "Legs · Req. 50 · ×3", "its slot, required level and listings at the scan")
+  ptype("lofty legguards of the d")
+  eq(SG.__shown, true); eq(plain(SG.rows[1].name.__text), "Lofty Legguards", "again on the text before its last ' of '")
+  ptype("l")
+  eq(SG.__shown, false, "under 2 characters: none")
+  ptype("loft", false)
+  eq(SG.__shown, false, "a change that is not typing shows nothing")
+  penter("Lofty Legguards of the Defender")
+  eq(SG.__shown, false)
+  eq(PS().item.id, LOFTY); eq(PS().item.sfx, "of the Defender", "a saved name and a known suffix"); eq(PS().item.entry, nil)
+  ok(pchip():find("^Good buy up to"), "no price yet")
+  local chip, v = pchip(), PS().v
+  pprice("2", "69", "69")
+  eq(pchip(), chip, "typing a price changes nothing"); eq(PS().v, v)
+  pprice("2", "69", "69", true)
+  eq(pchip(), "48% · Very low", "Enter checks it"); eq(PS().item.price, 26969)
+  eq(PS().f.v, 56100, "the same value as the row")
+  penter("lofty legguards OF THE DEFENDER")
+  eq(PS().item.sfx, "of the Defender", "any case")
+  penter("Lofty")
+  eq(PS().item.base, "Lofty Helm", "else the first suggestion (tier 2, A-Z)"); eq(PS().item.sfx, "?")
+  eq(sent(), s0, "sends nothing"); eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("price check: the 5 ms limit", function()
+  local names = QF.db.names
+  QF.db.names = {}
+  for i = 1, 600 do QF.db.names[900000 + i] = "Lo Thing " .. i end
+  QF.fire(QF.onLog, {})
+  local real, t = G.debugprofilestop, 0
+  G.debugprofilestop = function() t = t + 6; return t end -- 6 ms a call: the first look at the clock stops the pass
+  ptype("lo")
+  G.debugprofilestop = real
+  local sg = PS().sg
+  eq(#sg, 8, "7 matches and the note"); eq(sg[8].msg, "Keep typing to narrow it")
+  eq(plain(pc().suggest.rows[8].name.__text), "Keep typing to narrow it")
+  ptype("lo")
+  eq(PS().sg[8].msg, "+593 more: keep typing", "with time: all 600 looked at")
+  QF.db.names = names
+  QF.fire(QF.onLog, {})
+end)
+
+T("price check: has suffixes comes from the item's keys", function()
+  -- a pair of plate boots listed only without a suffix (another slot: not a similar item of Lofty)
+  CLASS[PLAIN], SUB[PLAIN], INV[PLAIN] = 4, 4, 8
+  W.items[PLAIN] = { name = "Plain Boots", vendor = 1000, ilvl = 35, req = 30 }
+  QF.db.items[PLAIN] = Core.itemEncode({ class = 4, sub = 4, inv = 8, q = 2, req = 30, ilvl = 35, lvl = 30, vendor = 1000 })
+  QF.loadItems()
+  QF.db.snap.F.i[tostring(PLAIN)] = Core.snapEncode({ ["0"] = { 50000 * 4 + 2, 50000 * 4 + 2, 52000 * 4 + 2 } })
+  QF.db.names[PLAIN] = "Plain Boots"
+  QF.fairChanged()
+  QF.fire(QF.onLog, {})
+  local n = created()
+  pprice("", "", "")
+  penter("Lofty Legguards")
+  eq(PS().item.sfx, "?", "an item with suffixes: Any suffix"); eq(pc().lookup.sfx.__text, "Any suffix")
+  eq(pc().sfxMenu.__shown, true, "the suffix menu opens by itself")
+  local sm = PS().sm
+  eq(sm[1].label .. " | " .. sm[1].meta, "Any suffix | priced on its other suffixes")
+  eq(sm[2].label .. " | " .. sm[2].meta, "of Magic | ×1 from 6g 21s", "its listed suffixes, most listed first, then A-Z")
+  eq(sm[3].label, "of the Beast"); eq(sm[4].label, "of the Champion")
+  eq(sm[5].sfx, nil, "a divider"); eq(sm[5].label, "Other suffixes of this type")
+  ok(rowOf(sm, "of the Defender") > 5, "the type's other suffixes after it")
+  eq(pc().head.line.__text, "Fair value 5g 61s for any suffix: pick one.")
+  penter("Plain Boots")
+  eq(PS().item.sfx, "0", "only keys without a suffix: No suffix"); eq(pc().lookup.sfx.__text, "No suffix")
+  eq(pc().lookup.sfx.__enabled, true, "the menu can still be opened"); eq(pc().sfxMenu.__shown, false, "not by itself")
+  click(pc().lookup.sfx)
+  eq(pc().sfxMenu.__shown, true)
+  sm = PS().sm
+  eq(sm[2].label .. " | " .. sm[2].meta, "No suffix | ×3 from 5g 00s"); eq(sm[3].label, "Other suffixes of this type")
+  ok(rowOf(sm, "of the Defender"), "the plate suffixes under the divider")
+  click(pc().lookup.sfx)
+  eq(pc().sfxMenu.__shown, false, "a second click closes it")
+  eq(created(), n, "the popups were built once")
+end)
+
+T("price check: edits from a Snipe entry", function()
+  local d = LOFTY_D
+  QF.showPrice(d)
+  pprice("3", "00", "00", true)
+  eq(PS().v.pct, 53, "the typed price, not the row's"); eq(PS().item.entry, d, "a price edit keeps the entry")
+  eq(PS().search, d.search, "and its search"); eq(PS().c.simX, QF.db.opt.sim)
+  clickMenu("of the Knight")
+  eq(PS().item.entry, nil, "a suffix pick drops the entry"); eq(PS().item.sfx, "of the Knight")
+  eq(pc().lookup.box.__text, "Lofty Legguards of the Knight"); eq(PS().c.simX, QF.db.opt.sim)
+  eq(PS().search.name, "Plate", "the rule from QF.searchesFor (Knight is a Plate suffix)")
+  eq(pc().sfxMenu.__shown, false)
+end)
+
+T("price check: a Snipe entry keeps its search's level window", function()
+  PLATE.sim = 5
+  local d
+  replay(100000, "price check sim 5", function() d = QF.snipe.byKey[LOFTY_KEY] end)
+  click(tabOf("Price check"))
+  eq(d.f.range, "req. 45-55", "the row's window")
+  QF.showPrice(d)
+  eq(PS().c.simX, 5); eq(PS().f.range, d.f.range)
+  pprice("3", "00", "00", true)
+  eq(PS().f.range, "req. 45-55", "computed again in the row's window")
+  ok(pc().listed.rightHead.__text:find("req. 45-55", 1, true), "the similar items' window: " .. pc().listed.rightHead.__text)
+  PLATE.sim = nil
+end)
+
+T("price check: the rule: the row's search, the first matching search, else the default rule", function()
+  local searches, opt = QF.db.searches, QF.db.opt
+  pprice("2", "69", "69")
+  penter("Lofty Legguards of the Defender")
+  eq(PS().search.name, "Plate"); eq(PS().good, 39200); eq(pc().head.good.__text, "Good buy up to 3g 92s")
+  eq(plain(pc().head.rule.__text), "Plate rule: at most 70%, 1g profit, Some evidence")
+  ok(tipsOf(pc().head):find("Also matching: none", 1, true), "no other search")
+  QF.db.searches = { MAIL_LEGS }
+  penter()
+  eq(plain(pc().head.rule.__text), "Default rule: at most 60%, 1g profit, Some evidence", "no search returns it")
+  eq(PS().good, 33600); eq(pc().head.good.__text, "Good buy up to 3g 36s", "the default rule (60% at install)")
+  W.tipOwner = G.UIParent
+  eq(tipLines(LOFTY)["Good buy up to"], "3g 36s", "the tooltip's: the same number")
+  opt.defaultMaxPct = 0.7
+  penter()
+  eq(PS().good, 39200, "it follows /qf opt defaultMaxPct"); eq(tipLines(LOFTY)["Good buy up to"], "3g 92s", "as the tooltip does")
+  eq(plain(pc().head.rule.__text):sub(1, 25), "Default rule: at most 70%")
+  opt.defaultMaxPct = 0.6
+  QF.db.searches = searches
+  penter("Lofty Legguards of Magic")
+  eq(PS().isDefault, true, "Plate lists no of Magic"); ok(plain(pc().head.rule.__text):find("^Default rule:"))
+  local twin = {}
+  for k, v in pairs(PLATE) do twin[k] = v end
+  twin.name = "Plate twin"
+  QF.db.searches = { MAIL_LEGS, PLATE, twin }
+  penter("Lofty Legguards of the Defender")
+  eq(PS().search.name, "Plate", "the first in saved order")
+  ok(tipsOf(pc().head):find("Also matching: Plate twin.", 1, true), "the rest in its tooltip")
+  QF.db.searches = {}
+  penter()
+  eq(PS().isDefault, true); ok(plain(pc().head.rule.__text):find("^Default rule:"), "no saved searches")
+  local it = { class = 4, sub = 4, inv = 7, q = 2, req = 50, ilvl = 55 }
+  QF.db.searches = { PLATE }
+  eq(#QF.searchesFor(it), 0, "Any suffix (no sfx): a suffix-listed search never matches")
+  it.sfx = "of the Defender"
+  eq(#QF.searchesFor(it), 1)
+  local open = {}
+  for k, v in pairs(PLATE) do open[k] = v end
+  open.suffixes, open.text, it.sfx = {}, "lofty", nil
+  QF.db.searches = { open }
+  eq(#QF.searchesFor(it), 1, "an unknown name passes a text filter")
+  it.name = "Templar Legplates"
+  eq(#QF.searchesFor(it), 0, "a known name that lacks it does not")
+  open.text, open.ilvlMin, it.name = "", 56, nil
+  eq(#QF.searchesFor(it), 0, "under the item level range")
+  QF.db.searches = searches
+end)
+
+T("price check: Check listings now is one item search, only with the AH open and the throttle ready", function()
+  clearLive()
+  pprice("2", "69", "69")
+  penter("Lofty Legguards of the Defender")
+  local n = count("C_AuctionHouse.SendSearchQuery")
+  eq(pc().check.__enabled, true)
+  pc().check.__scripts.OnEnter(pc().check)
+  eq(lastCall("GameTooltip:SetText").args[1], "One item search for every listing of Lofty Legguards (all suffixes). Buy is then "
+    .. "ready in Snipe for the cheapest of the Defender at or under 2g 69s. Sends 1 search.")
+  W.ready = false
+  click(pc().check)
+  eq(count("C_AuctionHouse.SendSearchQuery"), n, "busy: nothing sent")
+  eq(PS().refused, "busy"); eq(pc().status.__text, "Busy: press again")
+  W.ready = true
+  click(pc().check)
+  eq(count("C_AuctionHouse.SendSearchQuery"), n + 1, "one item search")
+  local call = lastCall("C_AuctionHouse.SendSearchQuery")
+  eq(Core.itemKeyString(call.args[1]), "14928:0:0:0", "the generic ItemKey: every suffix")
+  eq(call.args[2][1].sortOrder, 4, "by buyout"); eq(PS().refused, nil)
+  eq(pc().status.__text, "Checking...")
+  eq(pc().check.__enabled, false, "a second click while it waits: disabled")
+  eq(QF.ui.pages.price.__shown, true, "the tab stays")
+  answer({})
+  eq(pc().check.__enabled, true, "answered: enabled again")
+  eq(pc().status.__text, "Checked: no listing of the Defender right now.")
+  eq(pc().listed.note.__text, "checked just now: none listed")
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("price check: the answer repaints live and arms Snipe's Buy on your suffix only", function()
+  clearLive()
+  pprice("2", "69", "69")
+  penter("Lofty Legguards of the Defender")
+  click(pc().check)
+  answer({ res(LOFTY, "of the Beast", 15000), res(LOFTY, "of the Defender", 31000), res(LOFTY, "of Magic", 60000) })
+  eq(QF.snipe.target and QF.snipe.target.buyout, 31000, "the Defender, not the cheaper Beast")
+  eq(QF.snipe.opened.seen.n, 1, "only your suffix counted")
+  local LS = pc().listed
+  eq(LS.title.__text, "Listed now"); eq(LS.note.__text, "checked just now: 3 listings, 3 suffixes")
+  local r1 = LS.sfxRows[1]
+  eq(plain(r1.name.__text), "of the Defender", "your suffix first"); ok(gold(r1.name), "in gold")
+  eq(r1.cells[1].__text .. " " .. r1.cells[2].__text, "×1 3g 10s")
+  eq(pc().status.__text, "Checked: 3 listings, 3 suffixes. Buy is ready in Snipe at 3g 10s 00c.")
+  eq(pshown(pc().buyLink), true, "Buy it in Snipe >")
+  eq(PS().f.key and PS().f.key.n, 1, "the fair value read again, with the answer's Defender")
+  local s0 = sent()
+  click(pc().buyLink)
+  eq(QF.ui.pages.snipe.__shown, true, "Snipe shown"); eq(sent(), s0, "sends nothing")
+  eq(SB().detail.market.__text, "Price check >"); eq(SB().detail.fair.__shown, true, "its detail strip shows the entry")
+  click(tabOf("Price check"))
+  QF.snipe.opened = { id = 1, row = { min = 1 } } -- Snipe opens another row
+  QF.fire(QF.onTarget)
+  eq(pc().status.__text, "One search for every listing of this item (all suffixes); then Buy is ready in Snipe.")
+  eq(pshown(pc().buyLink), false)
+  QF.snipe.target = nil
+end)
+
+T("price check: a two-suffix answer is not a one-suffix answer; an answer that holds one suffix only", function()
+  clearLive()
+  answer({ res(LOFTY, "of the Beast", 15000), res(LOFTY, "of the Defender", 31000) })
+  eq(pc().listed.note.__text, "checked just now: 2 listings, 2 suffixes", "no warning")
+  clearLive()
+  click(pc().check)
+  answer({ res(LOFTY, "of the Beast", 15000) })
+  local LS = pc().listed
+  eq(LS.note.__text, "the answer held only of the Beast: the other suffixes are from your last scan")
+  eq(LS.note.__tc[1], (QF.ui.rgb("e8b45a")), "in the warn colour")
+  local rows = {}
+  for _, r in ipairs(LS.sfxRows) do if r.__shown then rows[#rows + 1] = plain(r.name.__text) .. " " .. tostring(r.cells[2].__text) end end
+  eq(table.concat(rows, ", "), "of the Defender none listed, of the Beast 1g 50s, of Magic 6g 21s, of the Champion 6g 45s",
+    "the others keep their last-scan prices")
+  eq(QF.snipe.target, nil, "no Buy")
+  eq(pc().status.__text, "Checked: only of the Beast came back. Search of the Defender in Blizzard's Buy tab.")
+end)
+
+T("price check: Any suffix arms on any suffix; no price passes arms nothing; no suffix comes back as No suffix", function()
+  clearLive()
+  pprice("", "", "")
+  penter("Lofty Legguards")
+  click(pc().check)
+  eq(PS().deal.onlySfx, nil, "Any suffix: no suffix filter"); eq(PS().deal.row.min, PS().good, "armed up to Good buy up to")
+  answer({ res(LOFTY, "of the Beast", 15000), res(LOFTY, "of the Defender", 31000) }) -- by buyout, as the search sorts
+  eq(QF.snipe.target and QF.snipe.target.buyout, 15000, "the cheapest of any suffix")
+  eq(pc().status.__text, "Checked: 2 listings, 2 suffixes. Buy is ready in Snipe at 1g 50s 00c.")
+  QF.snipe.target = nil
+  clearLive()
+  local mp = QF.db.opt.defaultMinProfit
+  QF.db.opt.defaultMinProfit = 60000 -- 6g: over what 5g 61s can make
+  penter()
+  eq(PS().good, nil, "no price passes")
+  eq(pchip(), "Nothing passes the rule"); eq(pc().head.line.__text, "Fair value 5g 61s: no price reaches the 6g profit.")
+  pc().check.__scripts.OnEnter(pc().check)
+  ok(lastCall("GameTooltip:SetText").args[1]:find("No price passes your rule, so Buy will not be ready. Sends 1 search.", 1, true))
+  click(pc().check)
+  eq(PS().deal.row.min, 0)
+  answer({ res(LOFTY, "of the Beast", 15000) })
+  eq(QF.snipe.target, nil, "nothing armed")
+  eq(pc().status.__text, "Checked. Nothing at a price that passes your rule.")
+  QF.db.opt.defaultMinProfit = mp
+  clearLive()
+  penter("Plain Boots")
+  eq(PS().f.v, 50000, "its own three listings"); eq(PS().good, 30000)
+  click(pc().check)
+  eq(PS().deal.onlySfx, "0", "no suffix: only listings without one")
+  answer({ res(PLAIN, nil, 20000, false, 99999), res(PLAIN, nil, 25000) }, PLAIN)
+  eq(QF.snipe.target and QF.snipe.target.buyout, 25000, "a part with no name is never no suffix")
+  QF.showPrice(QF.snipe.opened)
+  eq(PS().item.sfx, "0", "back as No suffix, not Any suffix"); eq(pc().lookup.sfx.__text, "No suffix")
+  QF.snipe.target = nil
+  clearLive()
+end)
+
+T("price check: a typed price over Good buy up to never arms above it", function()
+  clearLive()
+  penter("Lofty Legguards of the Defender")
+  pprice("8", "00", "00", true)
+  eq(pchip(), "143% · High"); eq(pc().head.line.__text, "Above fair value: |cffff8a7a-2g 92s|r if it sells at fair.")
+  click(pc().check)
+  eq(PS().deal.row.min, 39200, "never above Good buy up to")
+  answer({ res(LOFTY, "of the Defender", 70000) })
+  eq(QF.snipe.target, nil)
+  eq(pc().status.__text, "Checked: the cheapest of the Defender is 7g 00s, over 3g 92s, so Buy is not armed.")
+  clearLive()
+  pprice("3", "00", "00", true)
+  click(pc().check)
+  eq(PS().deal.row.min, 30000, "the typed price, under Good buy up to")
+  answer({ res(LOFTY, "of the Defender", 35000) })
+  eq(QF.snipe.target and QF.snipe.target.buyout, 35000, "over the typed price, but it still passes the rule")
+  QF.snipe.target = nil
+  clearLive()
+end)
+
+T("price check: how much it moves, how fast it sells, crowding", function()
+  clearLive()
+  pprice("2", "69", "69")
+  local T0 = 20782 * 86400 + 20 * 3600
+  QF.db.scanAt.F = { [20782] = T0, [20783] = T0 + 3 * 3600 }
+  penter("Lofty Legguards of the Defender")
+  local MV, SP = pc().moves, pc().sells
+  eq(MV.note.__text, "all suffixes · 3 h apart")
+  QF.db.scanAt.F = {}
+  penter()
+  eq(MV.note.__text, "all suffixes · 2 scan days")
+  eq(MV.bars[1].label.__text, os.date("%b %d", 20782 * 86400 + 43200), "a day with no saved time: its date")
+  eq(MV.bars[2].label.__text, os.date("%b %d", 20783 * 86400 + 43200))
+  local function x0(b) local p = b.bar.__points; return p[#p][4] end
+  eq(x0(MV.bars[1]) .. "-" .. MV.bars[1].bar.__w, "0-128", "the first bar: 24500 to 62100 on 24500..64500")
+  eq(x0(MV.bars[2]) .. "-" .. MV.bars[2].bar.__w, "128-8")
+  eq(MV.bars[1].range.__text, "2g 45s - 6g 21s")
+  eq(MV.text.__text, "Too few listings of the Defender at your last scan to say.")
+  eq(MV.trend.__shown, false, "2 scan days: no trend line")
+  eq(SP.pace.__text, "Not seen yet: sales show after two scans a few hours apart, and your own from the mail.")
+  eq(SP.crowd.__text, "Crowding: 3 listed by others (all suffixes, none of the Defender); usual needs 3 scan days.")
+  eq(PS().f.all, 3, "the tooltip's (3 all suffixes)")
+  -- two sales of the Defender your scans saw and one of yours
+  QF.db.sales.F[tostring(LOFTY)] = Core.salesPush(nil, 20783, { { p = 60000, g = "b" .. SFX_ID["of the Defender"] },
+    { p = 61000, g = "b" .. SFX_ID["of the Defender"] }, { p = 50000, g = "b" .. SFX_ID["of the Beast"] } })
+  local name, key = "Lofty Legguards of the Defender", "14928:b" .. SFX_ID["of the Defender"]
+  QF.logEvent({ e = "buy", name = name, key = key, amt = 20000 })
+  QF.logEvent({ e = "post", name = name, key = key, amt = 60000, dep = 0 })
+  QF.logEvent({ e = "sold", name = name, amt = 57000 })
+  penter()
+  eq(SP.pace.__text, "About 2 a day (3 sales in 2 days: 1 yours, 2 seen at your scans).")
+  eq(plain(pc().listed.history.__text), "Your history: 1 finished flip of it, +" .. plain(QF.money(QF.ledger().flips[1].profit, "signed")):sub(2)
+    .. " in total; last sold for 6g 00s 00c (" .. os.date("%b %d", QF.ledger().flips[1].sellT) .. ").")
+  QF.db.sales.F[tostring(LOFTY)] = nil
+  QF.db.log = {}
+  QF.fire(QF.onLog, {})
+end)
+
+T("price check: the trend line from 7 scan days", function()
+  local h = QF.db.h.F[tostring(LOFTY)]
+  local pts = {}
+  for _, d in ipairs({ -12, -11, -10, -9 }) do pts[#pts + 1] = { d = 20783 + d, min = 100, med = 100, n = 3 } end
+  for _, d in ipairs({ -5, -4, -3 }) do pts[#pts + 1] = { d = 20783 + d, min = 94, med = 94, n = 3 } end
+  QF.db.h.F[tostring(LOFTY)] = Core.encode(pts)
+  penter("Lofty Legguards of the Defender")
+  local MV = pc().moves
+  eq(MV.trend.__shown, true); eq(MV.trend.__text, "Trend: down 6% this week (cheapest, vs 14 days)")
+  table.remove(pts, 4)
+  QF.db.h.F[tostring(LOFTY)] = Core.encode(pts)
+  penter()
+  eq(MV.trend.__shown, false, "6 scan days: hidden")
+  QF.db.h.F[tostring(LOFTY)] = h
+end)
+
+T("price check: Listed rows, similar items, a row click", function()
+  clearLive()
+  pprice("2", "69", "69")
+  penter("Lofty Legguards of the Defender")
+  local LS = pc().listed
+  local function rows(list)
+    local t = {}
+    for _, r in ipairs(list) do
+      if r.__shown then t[#t + 1] = plain(r.name.__text) .. " " .. tostring(r.cells[1].__text) .. " " .. tostring(r.cells[2].__text)
+        .. (r.chip and r.chip.__shown and (" " .. r.chip.label.__text) or "") end
+    end
+    return table.concat(t, ", ")
+  end
+  eq(rows(LS.sfxRows), "of the Defender  none listed, of Magic ×1 6g 21s 111%, of the Champion ×1 6g 45s 115%, of the Beast ×1 7g 00s 125%",
+    "your suffix first (none listed), then by cheapest, % of this suffix's fair")
+  ok(gold(LS.sfxRows[1].name))
+  eq(LS.note.__text, os.date("%H:%M", QF.db.snap.F.t) .. ", " .. QF.ui.ago(W.time - QF.db.snap.F.t))
+  eq(LS.simNone.__text, 'Nothing with "of the Defender" listed within 3 levels at your last scan.'); eq(LS.simRows[1].__shown, false)
+  eq(LS.rightHead.__text, "Similar items of the Defender · req. 47-53")
+  -- more suffixes than rows: the 4th says +N more and lists them in its tooltip
+  for _, s in ipairs({ "of the Bear", "of the Owl" }) do QF.recordLive(LOFTY, s, { 80000 }, 1) end
+  penter()
+  eq(plain(LS.sfxRows[4].name.__text), "+3 more")
+  LS.sfxRows[4].__scripts.OnEnter(LS.sfxRows[4])
+  eq(count("GameTooltip:AddLine") > 0, true)
+  clearLive()
+  penter()
+  -- a row click picks that suffix (sends nothing); its similar items: Core.sellNearby's g3 lines of it
+  local s0, reads = sent(), count("C_Item.GetItemInfo")
+  click(LS.sfxRows[3])
+  eq(PS().item.sfx, "of the Champion"); eq(PS().item.entry, nil); eq(sent(), s0, "sends nothing")
+  eq(count("C_Item.GetItemInfo"), reads, "no item read for the similar names")
+  local fx = QF.factsFor(LOFTY)
+  local list = {}
+  for _, e in ipairs(QF.similarListings(LOFTY, fx, PS().c.simX, PS().c).list) do if not e.mine then list[#list + 1] = e end end
+  local nb = Core.sellNearby({ id = LOFTY, part = "-", sfx = "of the Champion", lvl = 50, ilvl = false, price = 26969,
+    simX = PS().c.simX, range = PS().c.simX, own = {}, sim = list })
+  local want, got = {}, {}
+  for _, l in ipairs(nb.g3.lines) do
+    if l.kind == "similar" and #want < 4 then want[#want + 1] = l.id .. " ×" .. l.n .. " " .. QF.money(l.lo, "table") .. " " .. QF.money(l.med, "table") end
+  end
+  for _, r in ipairs(LS.simRows) do
+    if r.__shown then
+      got[#got + 1] = r.item.id .. " " .. r.cells[1].__text .. " " .. r.cells[2].__text .. " " .. r.cells[3].__text
+      ok(plain(r.name.__text):find("of the Champion", 1, true) or plain(r.name.__text):find("...", 1, true), "named with your suffix")
+    end
+  end
+  ok(#want > 0, "Champion legs near req 50")
+  eq(table.concat(got, ", "), table.concat(want, ", "), "the right column: Core.sellNearby's similar lines")
+  local first = LS.simRows[1].item.id
+  click(LS.simRows[1])
+  eq(PS().item.id, first, "a similar row opens that item"); eq(PS().item.sfx, "of the Champion", "with your suffix")
+  eq(sent(), s0)
+end)
+
+T("price check: refreshes create no frames; the Plate world restored", function()
+  local n = created()
+  local d = LOFTY_D
+  for _ = 1, 20 do
+    QF.showPrice(d); ptype("loft"); penter("Lofty Legguards"); click(pc().lookup.sfx); penter("Plain Boots")
+    QF.fire(QF.sell.onLive, LOFTY_IK); QF.fire(QF.onTarget); runTickers()
+  end
+  eq(created(), n, "nothing created")
+  for _, f in ipairs({ PLAIN }) do CLASS[f], SUB[f], INV[f], W.items[f] = nil, nil, nil, nil end
+  QF.db.names, QF.db.scanAt.F = pcSaved.names, pcSaved.scanAt
+  QF.snipe.opened, QF.snipe.target, QF.snipe.itemKey = nil, nil, nil
+  PS().item, PS().deal = nil, nil
+  restoreWorld()
+  eq(#violations, 0, table.concat(violations, "; "))
 end)
 
 -- Lofty's item info arrives: its name fills in, its values stay, and nothing is sent.
@@ -2055,7 +2408,7 @@ T("audit: restricted calls, queries, Blizzard frames, globals", function()
   for _, c in ipairs(calls) do
     ok(not c.name:find("^AuctionHouseFrame:"), "called " .. c.name)
   end
-  for _, f in ipairs({ "Data.lua", "Mail.lua", "Scan.lua", "Sniper.lua", "UI.lua", "LedgerUI.lua", "MarketUI.lua", "SellUI.lua", "IdeasUI.lua" }) do
+  for _, f in ipairs({ "Data.lua", "Mail.lua", "Scan.lua", "Sniper.lua", "UI.lua", "LedgerUI.lua", "PriceUI.lua", "SellUI.lua", "IdeasUI.lua" }) do
     local src = readFile(ADDON .. f)
     for _, bad in ipairs({ "hooksecurefunc", "securecall", "xpcall", "StaticPopup", "AuctionHouseFrame:", "AuctionHouseFrame%.",
       "Auctionator", "MailFrame", "InboxFrame" }) do

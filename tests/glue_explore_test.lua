@@ -1687,5 +1687,71 @@ T("audit: no rule 1/2 violation, AuctionHouseFrame untouched, only allowed globa
   end
 end)
 
+T("explore_late_name_mid_pass: a name arriving while a whole pass runs names the row and its Name text is tested", function()
+  local name, saved, keep = W.items[9003].name, QF.db.names[9003], QF.db.searches
+  local legs = plate(); legs.name, legs.text, legs.suffixes = "Zed legs", "zzz", {}
+  QF.db.searches = { plate(), legs }
+  W.items[9003].name, QF.db.names[9003] = nil, nil
+  local clock, dps = 0, G.debugprofilestop
+  G.debugprofilestop = function() clock = clock + 2.5; return clock end -- one unit per frame
+  X.stale = true; click(tab("Snipe")); click(tab("Explore"))
+  pump(1); eq(X.groupOf[9003], nil, "the start unit reset the pass")
+  for _ = 1, 20000 do if X.groupOf[9003] then break end; pump(1) end
+  eq(X.state, "running", "9003 decoded, the pass still running"); eq(X.names[9003], nil, "uncached at decode")
+  W.items[9003].name = name; fire("GET_ITEM_INFO_RECEIVED", 9003, true)
+  G.debugprofilestop = dps; pump()
+  eq(X.state, "done")
+  eq(X.names[9003], name, "the late name kept")
+  eq(entry("9003|of the Monkey").fs, ",", "Zed legs' Name text tested with the name")
+  QF.db.searches, QF.db.names[9003] = keep, saved
+  X.stale = true; show()
+end)
+T("explore_card_scan_tick: the Explore card's Scan now stays enabled across a tick while a scan may send, greyed with its countdown in a cooldown", function()
+  local snap = QF.db.snap.F
+  QF.db.snap.F = { t = (TODAY - 4) * 86400 + 3600, n = snap.n, u = "", i = snap.i }
+  X.stale = true; show()
+  eq(page().card.title.__text, "Your last scan is too old"); eq(page().card.scan.__shown, true)
+  eq(QF.ahOpen, true); eq(QF.scanState().running, false); eq(QF.scanState().nextIn, 0, "no cooldown")
+  eq(page().card.scan.__enabled, true, "after the refresh")
+  runTickers()
+  eq(page().card.scan.__enabled, true, "after a tick")
+  local real = QF.scanState
+  QF.scanState = function() return { running = false, nextIn = 125 } end
+  runTickers()
+  eq(page().card.scan.__enabled, false, "a cooldown: greyed at the tick")
+  eq(plain(page().card.scan.__text), "Next scan in 2:05", "with its countdown")
+  QF.scanState = real
+  QF.db.snap.F = snap
+  X.stale = true; show()
+end)
+T("explore_late_name_no_entry: a late name of a pass item with no entry: its sale's Name text is tested at the next refind", function()
+  local name, saved, keep, sales = W.items[9012].name, QF.db.names[9012], QF.db.searches, QF.db.sales.F
+  local mail = plate(); mail.name, mail.text, mail.suffixes, mail.classes, mail.minLevel, mail.maxLevel = "Mailz", "zzz", {}, { 4, { class = 4, sub = 3 } }, 25, 35
+  QF.db.searches = { mail }
+  local s2 = {}; for k, v in pairs(sales) do s2[k] = v end; s2["9012"] = TODAY .. ":9000:b106"; QF.db.sales.F = s2
+  W.items[9012].name, QF.db.names[9012] = nil, nil
+  X.stale = true; show()
+  eq(X.byId[9012], nil, "9012: no entry"); ok(X.groupOf[9012], "in the pass")
+  local function sale() for _, s in ipairs(X.sales) do if s.id == 9012 then return s end end end
+  eq(sale().fs, ",1,", "nameless: the text test skipped")
+  W.items[9012].name = name; fire("GET_ITEM_INFO_RECEIVED", 9012, true); pump()
+  mail.name = "Mailz2"; show() -- a search edit: the found units again
+  eq(sale().fs, ",", "named: Mailz2's Name text tested")
+  QF.db.searches, QF.db.names[9012], QF.db.sales.F = keep, saved, sales
+  X.stale = true; show()
+end)
+T("explore_sales_only_name: a name for a sales-only item (outside the pass) leaves its sale's membership as it was", function()
+  local keep = QF.db.searches
+  local lea = plate(); lea.name, lea.text, lea.suffixes, lea.classes, lea.minLevel, lea.maxLevel = "Leaz", "zzz", {}, { 4, { class = 4, sub = 2 } }, 30, 40
+  QF.db.searches = { lea }
+  X.stale = true; show()
+  eq(X.groupOf[9007], nil, "9007: sales only")
+  local function sale() for _, s in ipairs(X.sales) do if s.id == 9007 then return s end end end
+  eq(sale().fs, ",1,", "nameless")
+  fire("GET_ITEM_INFO_RECEIVED", 9007, true); pump()
+  lea.name = "Leaz2"; show()
+  eq(sale().fs, ",1,", "unchanged after a refind")
+  QF.db.searches = keep; X.stale = true; show()
+end)
 print(("glue_explore_test: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

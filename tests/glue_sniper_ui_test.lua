@@ -1681,7 +1681,7 @@ T("state card: before a search, A, B, C and D with their buttons; what each send
   eq(noteText(), "Press Scan first (about a minute): it prices every item. Make a saved search with + New search, then click Next.")
   local snap = db.snap
   db.snap = { [QF.house()] = { t = QF.now(), n = 0, i = {} } }
-  QF.onDeals[1]()
+  for _, fn in ipairs(QF.onScanDone) do fn() end -- a finished scan alone repaints the card (no deal list to rejudge)
   eq(noteText(), "Make a saved search with + New search, then click Next.", "scanned: no Scan first")
   db.snap = snap
   db.searches = { p }

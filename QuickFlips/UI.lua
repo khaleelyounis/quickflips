@@ -1548,6 +1548,7 @@ local function refresh()
 end
 QF.onDeals[#QF.onDeals + 1] = refresh
 QF.onTarget[#QF.onTarget + 1] = refresh
+QF.onScanDone(refresh) -- the first scan ends "Press Scan first" even when no deal list changes
 
 -- Buy (rule 1): OnClick holds only the restricted call; all bookkeeping lives in PostClick.
 local function createBuy(p)

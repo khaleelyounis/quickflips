@@ -643,7 +643,7 @@ T("ledger: /qf ledger opens the Ledger tab; buy, post and sold mail make one fli
   end
   local v, sub = card("In unsold stock")
   eq(v .. " / " .. sub, "1g 50s / 1 item · 0 stale", "the buy is held")
-  eq(line("Mail not read yet").__text, "Mail not read yet", "no inbox pass yet")
+  eq(line("Open a mailbox").__text, "Open a mailbox to book sales", "no inbox pass yet")
   -- post from Blizzard's UI: the link and deposit arrive with the owned-auctions list
   fire("AUCTION_HOUSE_AUCTION_CREATED", 601)
   advance(30)
@@ -720,7 +720,7 @@ T("market: the third tab; a right-click in Snipe or Ledger shows the item; cards
   click(mtab("Market"))
   eq(mpage().__shown, true, "Market page shown")
   eq(mtext("Use Market"), "Use Market > in Snipe or Ledger, or type a name", "no item yet")
-  eq(mtext("Based on"), "Based on 0 observed hours over 0 days", "nothing observed yet")
+  eq(mtext("No observed"), "No observed hours yet: they come from your scans", "nothing observed yet")
   click(mtab("Snipe"))
   local deals = find(function(f) return rawget(f, "rows") and f.rows[1].item == QF.snipe.rows[1] end)
   local sent = count("C_AuctionHouse.SendSearchQuery")
@@ -1377,7 +1377,7 @@ local function assertLofty(label, reqKnown)
   local tip = rowTooltip(r)
   eq(tip["Fair value"], "5g 61s · Thin evidence", label .. " tooltip: the row's fair value")
   eq(tip["Based on"], nil, "retired: the detail strip names the sources")
-  eq(tip["Listed"], "none of the Defender at your last scan (3 all suffixes)"); eq(tip["Yours"], "none yet")
+  eq(tip["Listed"], "none of the Defender at your last scan (3 all suffixes)"); eq(tip["Your posts"], "none yet")
   eq(tip["Mostly"], "other suffixes, scaled to the Defender", label .. " tooltip: what drove it")
   eq(tip["Good buy up to"], "3g 92s", label .. " under Plate's rule at the row's price")
   local keepSfx = d.sfx

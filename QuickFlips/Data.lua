@@ -907,6 +907,9 @@ TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, 
   if f.v then
     lines[#lines + 1] = { "Fair value", m(f.v, "table") .. " · " .. f.ev .. " evidence" }
     if f.p25 and f.p75 then lines[#lines + 1] = { "Typical", m(f.p25, "table") .. " - " .. m(f.p75, "table") } end
+  elseif f.why == "noscan" or f.gear then -- say why there is no price: gear needs a scan in the last 3 days
+    lines[#lines + 1] = { "Fair value", f.why == "noscan" and "none yet: press Scan at the Auction House"
+      or (QF.fairWhy(f):gsub("^No price: ", "none: ")) }
   end
   if f.gear then -- this item + suffix's own listings and your outcomes, and the layer that drove it (Sell spec 23.4)
     local k, of = f.key or NONE, ofSfx(f)
@@ -924,7 +927,7 @@ TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, 
     if n.sold > 0 then y[#y + 1] = n.sold .. " sold" end
     if n.expired > 0 then y[#y + 1] = n.expired .. " expired" end
     if n.cancel > 0 then y[#y + 1] = n.cancel .. " cancelled" end
-    lines[#lines + 1] = { "Yours", #y > 0 and (table.concat(y, ", ") .. " (14 days, this suffix)") or "none yet" }
+    lines[#lines + 1] = { "Your posts", #y > 0 and (table.concat(y, ", ") .. " (14 days, this suffix)") or "none yet" }
     if n.seen then lines[#lines + 1] = { "Others sold", n.seen .. " seen at your scans (14 days, this suffix)" } end
     if f.v then lines[#lines + 1] = { "Mostly", QF.fairSources(f) } end
   else
@@ -1108,14 +1111,10 @@ local function stats()
   local db = QF.db
   local age = db.lastScan > 0 and (math.floor((QF.now() - db.lastScan) / 60) .. " min ago") or "never"
   QF.say(("faction AH %d items, goblin AH %d items, %d log events"):format(count(db.h.F), count(db.h.G), #db.log))
-  QF.say("last scan: " .. age .. (QF.scanSkipped and (", " .. QF.scanSkipped .. " rows skipped (no item data)") or ""))
+  QF.say("last scan sent: " .. age .. (QF.scanSkipped and (", " .. QF.scanSkipped .. " rows skipped (no item data)") or ""))
   local n, bytes = 0, 0
   for _, v in pairs(db.items) do n, bytes = n + 1, bytes + #v + 16 end
   QF.say(("items: %d known (about %.1f KB)"):format(n, bytes / 1024))
-  local lc = db.lvlCheck
-  local function pct(x) return math.floor(x * 100 / lc.n + 0.5) end
-  QF.say(lc and ("level check (last scan): %d cached items; replicate level = required level for %d (%d%%), = item level for %d (%d%%)")
-    :format(lc.n, lc.req, pct(lc.req), lc.ilvl, pct(lc.ilvl)) or "level check: no scan yet")
   -- phase 2a: the snapshot, sales, suffix factors, time-left values and the saved data's size (estimates)
   local house, today = QF.house(), QF.today()
   local function size(t) -- strings: #value + 16 each
@@ -1174,10 +1173,10 @@ end
 local function help()
   QF.say("/qf - show or hide the panel")
   QF.say("/qf scan - full scan (once per 15 min)")
-  QF.say("/qf stats - data and scan summary")
+  QF.say("/qf stats - data and scan summary (for bug reports)")
   QF.say("/qf ledger - your flips, profit and what you hold")
   QF.say("/qf house F|G|auto - faction or goblin AH prices")
-  QF.say("/qf opt <name> <number> - defaultMaxPct, defaultMinProfit, keepDays")
+  QF.say("/qf opt defaultMaxPct 0.6 (= 60% of fair) · defaultMinProfit <copper, 10000 = 1g> · keepDays <days>")
   QF.say("/qf opt dailyCap|itemCap|tiedCap <gold> - spending caps, 0 = off")
   QF.say("/qf opt alert|dealChat|loginSummary 1|0 - sale alert, new-deal line, login summary")
 end

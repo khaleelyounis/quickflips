@@ -775,8 +775,10 @@ local function whyOf(row, price, chosen, nb, extra) -- extra: room kept for 21.4
   elseif chosen == "suggested" and r.step == 2 then
     return "No fair value yet (" .. whyWords(f) .. "): 1s under its cheapest listing " .. scan .. ", " .. ex(r.cheapest) .. ".", true
   elseif chosen == "suggested" and r.step == 3 then
-    return "No fair value and nothing similar listed: it starts at " .. (mm.basis and "break-even, " or "the vendor price + 1c, ")
-      .. ex(price) .. ". Set the price yourself.", true
+    local scanned = QF.db.snap[QF.house()] -- none yet: say Scan (2 lines at 464 px)
+    return (scanned and "No fair value" or "No scan yet") .. " and nothing similar listed: it starts at "
+      .. (mm.basis and "break-even, " or "the vendor price + 1c, ")
+      .. ex(price) .. (scanned and ". Set the price yourself." or ". Press Scan, or set the price yourself."), true
   end
   -- ledger 214: this exact item listed sets Suggested, and Quick when it is the lower
   if r.exact and (chosen == "suggested" or chosen == "quick" and r.quick == r.exact - 100) then

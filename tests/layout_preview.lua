@@ -1860,6 +1860,30 @@ state("sale_alert", function() -- a posted lot sells: the centre-screen alert an
   fire("CHAT_MSG_SYSTEM", "A buyer has been found for your auction of " .. ITEMS[9101][1] .. ".")
 end)
 
+-- A new player: no scan, no saved search, no mail read, no observed hours, no suggestions (the empty states' widths)
+QF.db.snap, QF.db.lastScan, QF.db.searches, QF.db.mailReadAt = {}, 0, {}, nil
+QF.observed = function() return { minutes = 0, days = 0 } end
+QF.ideas = function() return {} end
+state("first_snipe", function()
+  if not press("Snipe") then return "no Snipe tab" end
+  snipe({ current = false, i = 0, page = 0, rows = {}, left = {}, n = counts(), owned = false, status = false, lastDeals = {},
+    target = false, opened = false })
+end)
+state("first_ledger", function()
+  if not press("Ledger") then return "no Ledger tab" end
+end)
+state("first_ideas", function()
+  if not press("Ideas") then return "no Ideas tab" end
+  QF.fire(QF.onLog, {})
+end)
+state("first_market", function()
+  if not press("Market") then return "no Market tab" end
+  local box = marketBox()
+  if not box then return "no Item box on the Market tab" end
+  box.__text = "Zzz"
+  box.__scripts.OnEnterPressed(box)
+end)
+
 local f = assert(io.open(OUT .. "/lint.txt", "wb"))
 f:write("QuickFlips layout preview lint (mock render; text widths are estimates: chars x 0.55 x font size)\n")
 f:write("Kinds: 1 overlap (visible siblings/text >4 px both axes), 2 truncated, 3 outside top-level frame, 4 unplaced,\n"

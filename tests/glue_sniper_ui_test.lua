@@ -1678,7 +1678,12 @@ T("state card: before a search, A, B, C and D with their buttons; what each send
   eq(noteText(), "Click Next or Plate to search. Tip: set a key in Key Bindings > QuickFlips.")
   db.searches = {}
   QF.onDeals[1]()
-  eq(noteText(), "Make a saved search with + New search, then click Next.")
+  eq(noteText(), "Press Scan first (about a minute): it prices every item. Make a saved search with + New search, then click Next.")
+  local snap = db.snap
+  db.snap = { [QF.house()] = { t = QF.now(), n = 0, i = {} } }
+  QF.onDeals[1]()
+  eq(noteText(), "Make a saved search with + New search, then click Next.", "scanned: no Scan first")
+  db.snap = snap
   db.searches = { p }
   S.bindKey = "F5"
   draw({ current = p, full = true })
@@ -2342,7 +2347,8 @@ T("state messages: before any search, A no listings, B none match, C no scan, D 
   eq(text(), "Press F or click Plate to search.", "before any search")
   S.bindKey = nil; refresh(); eq(text(), "Click Next or Plate to search. Tip: set a key in Key Bindings > QuickFlips.")
   db.searches = { search { name = "Off", rotate = false } }; refresh()
-  eq(text(), "Make a saved search with + New search, then click Next.", "nothing in the rotation")
+  eq(text(), "Press Scan first (about a minute): it prices every item. Make a saved search with + New search, then click Next.",
+    "nothing in the rotation")
   local plate = search { name = "Plate", classes = { 4, AR(4) }, minLevel = 58, maxLevel = 60, qualities = { 4 } }
   db.searches = { plate }
   st.current = plate; refresh()

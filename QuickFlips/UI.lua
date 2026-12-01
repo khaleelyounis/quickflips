@@ -1208,7 +1208,10 @@ local function stateNote()
   local s, n = st.current, st.n
   if not s then
     local first = QF.rotating()[1] -- what the press runs
-    if not first then return "Make a saved search with + New search, then " .. (key() and ("press " .. key()) or "click Next") .. "." end
+    if not first then
+      return (QF.db.snap and QF.db.snap[QF.house()] and "" or "Press Scan first (about a minute): it prices every item. ")
+        .. "Make a saved search with + New search, then " .. (key() and ("press " .. key()) or "click Next") .. "."
+    end
     return key() and ("Press " .. key() .. " or click " .. first.name .. " to search.")
       or ("Click Next or " .. first.name .. " to search. Tip: set a key in Key Bindings > QuickFlips.")
   end
@@ -1660,7 +1663,7 @@ local function createSnipe(p)
     "The cheapest buyout of this item, item level and suffix.",
     "What this item usually sells for, from similar items listed at your last scan, this item's own recent prices, and sales QuickFlips has seen. One cheap listing can't set it.",
     "The price as a share of fair value. Under 50% is very low; 80-110% is about fair; over 150% is very high.",
-    "What you'd keep if it sells at fair value, after the 5% AH cut and about one lost deposit." }
+    "What you'd keep if it sells at fair value, after the AH cut and about one lost deposit." }
   dealList = makeTable(p, { cols = { { "Item", nil, HT[1] }, { "Price", 106, HT[2] }, { "Fair value", 104, HT[3] }, { "% of fair", 70, HT[4] },
       { "Profit", 88, HT[5] } }, gap = 0, pad = 16, rows = 6, h = 38, icon = 30, head = 26, headFont = FONTS[12][1],
     nameFont = FONTS[14][2], cellFont = FONTS[14][2], hl = "hover", make = makeRow, note = function() return fillCard() end,
@@ -2333,7 +2336,7 @@ local function createEditor(p)
   coin("coin-gold", 160)
   at(row(input(R, "silver", 36)), R, 180, 74)
   coin("coin-silver", 220)
-  at(row(words(R, 12, "sec", "after the 5% cut and deposit")), R, 112, 104)
+  at(row(words(R, 12, "sec", "after the AH cut and deposit")), R, 112, 104)
   at(row(words(R, 12, "body", "Evidence at least")), R, 0, 131)
   editor.ev = seg(R, { "Thin", "Some", "Solid" }, 28, act(function(i)
     E.minEv = ({ "Thin", "Some", "Solid" })[i]

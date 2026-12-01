@@ -19,12 +19,12 @@ local EMPTY = { sold = "No sold flips in this range yet.", unsold = "Nothing uns
   totals = "No sold flips in this range yet." }
 local COLS = { -- { header, width, header tooltip }; Item is 330, the last column the rest
   sold = { { "Item", nil, "What you bought and sold. Open a row for its dates and deposits." },
-    { "Paid", 96, "What you paid for it" }, { "Sold for", 104, "What reached your mailbox, after the 5% cut" },
+    { "Paid", 96, "What you paid for it" }, { "Sold for", 104, "What reached your mailbox, after the AH cut" },
     { "Profit", 104, "Sold for minus what you paid and every deposit" }, { "Days held", 84, "From the buy to the sale" } },
   unsold = { { "Item", nil, "What you bought and still hold or have listed. Open a row for what to do with it." },
     { "Paid", 68, "What you paid for it" },
     { "Fair now", 96, "What this item usually sells for today, with how much evidence it rests on" },
-    { "Profit at fair", 104, "Your profit if it sold at today's fair value, after the 5% cut and the deposits you lost so far" },
+    { "Profit at fair", 104, "Your profit if it sold at today's fair value, after the AH cut and the deposits you lost so far" },
     { "Where", 120, "In your bags, or listed at that price" } },
   totals = { { "Item (all suffixes)", nil, "Every flip of this item, all suffixes together. Open a row for each suffix." },
     { "Flips", 80, "Sold flips of this item in the range" }, { "Profit", 140, "The profit of those flips, after the cut and every deposit" },
@@ -203,7 +203,7 @@ end
 
 local function mailLine()
   local at = QF.db.mailReadAt
-  mailText:SetText(at and ("Last mail read " .. math.floor((QF.now() - at) / 60) .. " min ago") or "Mail not read yet")
+  mailText:SetText(at and ("Last mail read " .. math.floor((QF.now() - at) / 60) .. " min ago") or "Open a mailbox to book sales")
 end
 
 local function refresh()

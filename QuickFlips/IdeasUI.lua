@@ -165,7 +165,7 @@ function ui.buildIdeas(pg)
     offset = offset - delta
     layout()
   end)
-  empty = ui.label(list, "No suggestions right now: they come from your flips, scans and auctions", "GameFontDisableSmall")
+  empty = ui.label(list, "No suggestions yet: press Scan, then flip a few items. They come from your scans, flips and auctions.", "GameFontDisableSmall")
   empty:SetPoint("TOP", 0, -20)
   for i = 1, POOL do cards[i] = makeCard(i) end
   pg:SetScript("OnShow", refresh)

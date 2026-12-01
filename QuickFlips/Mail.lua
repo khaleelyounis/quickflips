@@ -209,6 +209,10 @@ end
 -- The login summary: the last 24 h of the log, the auction money the last inbox pass saw, and the Ideas count.
 local function summary()
   local db, now, led, sold, expired = QF.db, QF.now(), QF.ledger(), 0, 0
+  if #db.log == 0 and not db.snap[QF.house()] then -- first run: say what to do instead of a row of zeros
+    QF.say("open the Auction House and press Scan (about a minute) to price every item. /qf help lists the commands.")
+    return
+  end
   for _, r in ipairs(db.log) do
     if r.t > now - 86400 then
       if r.e == "sold" then sold = sold + 1 elseif r.e == "expired" then expired = expired + 1 end

@@ -51,7 +51,7 @@ local function refresh()
   local s = scanOf(list)
   ageText:SetText(s and ("From the scan at " .. date("%H:%M", s.t)) or "")
   local o = QF.observed()
-  observed:SetText("Based on " .. ui.plural(math.floor(o.minutes / 60 + 0.5), "observed hour") .. " over " .. ui.plural(o.days, "day"))
+  observed:SetText(o.minutes == 0 and "No observed hours yet: they come from your scans" or "Based on " .. ui.plural(math.floor(o.minutes / 60 + 0.5), "observed hour") .. " over " .. ui.plural(o.days, "day"))
 
   local q = item and ITEM_QUALITY_COLORS[item.quality]
   if item and not box:HasFocus() then box:SetText(item.name) end
@@ -66,7 +66,7 @@ local function refresh()
   local trap, why = false
   if item then trap, why = Core.isTrap(it, st) end
   noteTip.tip = trap and ("Risky: " .. why) or nil
-  note:SetText((trap and (RED .. "Risky|r  ") or "") .. (matches == 0 and (GREY .. "No item matches that name|r")
+  note:SetText((trap and (RED .. "Risky|r  ") or "") .. (matches == 0 and (GREY .. "No item matches that name" .. (QF.db.snap[QF.house()] and "" or ": press Scan first") .. "|r")
     or (matches or 0) > 1 and (GREY .. "1 of " .. matches .. " matches|r") or ""))
   valueLabel:SetText("Fair value" .. (src and (" " .. GREY .. "(" .. src .. ")|r") or ""))
   valueText:SetText(v and ui.exact(v) or "-")

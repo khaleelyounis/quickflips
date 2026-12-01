@@ -404,7 +404,8 @@ end
 
 T("tooltip block (12.1): plain-words label / value lines; the retired lines gone; nothing without a key or when forbidden", function()
   local s = tooltipLines(A, KNIGHT)
-  eq(s, " \nQuickFlips\nSells=not seen yet\nYou=bought 50s 00c", "a bag item with a buy: its last buy, exact")
+  eq(s, " \nQuickFlips\nFair value=none yet: press Scan at the Auction House\nSells=not seen yet\nYou=bought 50s 00c",
+    "a bag item with a buy: its last buy, exact; no scan yet says Scan")
   local sfx = "|cnIQ2:|Hitem:15420:0:0:0:0:0:1017:12345:30:0:0:0:0|h[Thing of the Owl]|h|r"
   s = tooltipLines(A, sfx)
   eq(s, " \nQuickFlips\nFair value=35s 00c · Thin evidence\nSells=not seen yet\nYou=no trades yet",
@@ -420,7 +421,8 @@ T("tooltip block (12.1): plain-words label / value lines; the retired lines gone
   -- the default rule (60%, 10000): min(60000, 95000 - 1 lost deposit - 10000), whole silver
   ok(s:find("Good buy up to=6g 00s", 1, true), "good buy up to: " .. s)
   A.QF.db.h.F["15420"] = h
-  eq(tooltipLines(A, link(999, "Nothing")), " \nQuickFlips\nSells=not seen yet\nYou=no trades yet", "an item with no data: Sells and You")
+  eq(tooltipLines(A, link(999, "Nothing")), " \nQuickFlips\nFair value=none yet: press Scan at the Auction House\nSells=not seen yet\nYou=no trades yet",
+    "an item with no data: Sells and You")
   eq(tooltipLines(A, nil), "", "nil link")
   ok(tooltipLines(A, nil, false, { id = 15420 }):find("Fair value=35s 00c", 1, true), "no link (Browse row): itemID from the data")
   eq(tooltipLines(A, sfx, true), "", "forbidden")
@@ -456,8 +458,8 @@ T("slash command", function()
   A.QF.togglePanel = function() toggled = toggled + 1 end
   slash(""); eq(toggled, 1, "toggle")
   A.printed = {}
-  slash("stats"); ok(A.said("log events"), "stats"); ok(A.said("last scan: never"), "never scanned")
-  ok(A.said("items: 0 known (about 0.0 KB)"), "items line"); ok(A.said("level check: no scan yet"), "level check line")
+  slash("stats"); ok(A.said("log events"), "stats"); ok(A.said("last scan sent: never"), "never scanned")
+  ok(A.said("items: 0 known (about 0.0 KB)"), "items line"); eq(A.said("level check"), nil, "no level check line")
   slash("help"); ok(A.said("/qf scan"), "help"); eq(A.said("minDays"), nil, "minDays left the help")
   slash("scan"); ok(A.said("open the Auction House"), "scan via slash refused while closed")
   local good, bad = allTagged(A); ok(good, "untagged message: " .. tostring(bad))
@@ -1234,7 +1236,7 @@ T("a scan fills db.items from the reads it already makes: merge, pets skipped, w
   INV[7414], INV[3842] = nil, nil
 end)
 
-T("level check: counted per scan over cached items with a required level; lvlMode at 95% of 50+; both /qf stats lines", function()
+T("level check: counted per scan over cached items with a required level; lvlMode at 95% of 50+; the /qf stats items line", function()
   local P = fixWorld(nil)
   local QF, db = P.QF, P.QF.db
   P.fire("AUCTION_HOUSE_SHOW")
@@ -1262,8 +1264,6 @@ T("level check: counted per scan over cached items with a required level; lvlMod
   P.printed = {}
   P.env.SlashCmdList.QUICKFLIPS("stats")
   ok(P.said("items: 62 known (about "), "items line: the uncached two are known by class")
-  ok(P.said("level check (last scan): 60 cached items; replicate level = required level for 58 (97%), = item level for 2 (3%)"),
-    "level check line: " .. tostring(P.printed[#P.printed]))
   db.lvlCheck = { n = 49, req = 49, ilvl = 0 }; eq(QF.lvlMode(), nil, "under 50 items: lvl unused")
   db.lvlCheck = { n = 100, req = 94, ilvl = 0 }; eq(QF.lvlMode(), nil, "94%: unused")
   db.lvlCheck = { n = 100, req = 0, ilvl = 95 }; eq(QF.lvlMode(), "ilvl")
@@ -1794,7 +1794,7 @@ T("2a suffix factors: 10+ samples per type and name; the Snipe row (by sfxId), t
   ok(s:find("Fair value=1g 50s · Some evidence", 1, true), s)
   ok(s:find("Typical=1g 50s - 1g 50s", 1, true), "the middle half of the same-suffix values: " .. s)
   ok(s:find("Listed=1 of the Knight at your last scan (3 all suffixes)", 1, true), "a fresh snapshot: its listings: " .. s)
-  ok(s:find("Yours=none yet", 1, true), s); ok(s:find("Mostly=this item of the Knight: 1 listed from 1g 50s", 1, true), s)
+  ok(s:find("Your posts=none yet", 1, true), s); ok(s:find("Mostly=this item of the Knight: 1 listed from 1g 50s", 1, true), s)
   eq(s:find("Suffix=", 1, true), nil, "this item drove it: no factor line")
   eq(tooltipLines(W, link(41001, "Plate 41001 of the Bear", 12722)):find("Suffix", 1, true), nil, "a factor of 1.00: no line")
   -- no Knight listed anywhere: other suffixes scaled to the Knight drive it, and the tooltip names the factor
@@ -2301,7 +2301,7 @@ T("226 scan-detected sales join their key's outcomes as sold; one under half the
   local lnk = link(CASE.id, "Item of the Knight", 12755)
   local s = tooltipLines(W, lnk)
   ok(s:find("Others sold=1 seen at your scans (14 days, this suffix)", 1, true), s)
-  ok(s:find("Yours=2 expired (14 days, this suffix)", 1, true), "a seen sale is not one of yours: " .. s)
+  ok(s:find("Your posts=2 expired (14 days, this suffix)", 1, true), "a seen sale is not one of yours: " .. s)
   -- exactly half is not a snipe
   QF.db.sales.F[tostring(CASE.id)] = today .. ":" .. math.ceil(view / 2) .. ":" .. part
   QF.fairChanged()

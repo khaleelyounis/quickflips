@@ -528,5 +528,7 @@ QF.onAH(function(open)
     local st = QF.snipe
     if st.waiting == "browse" or (st.owned and not st.full) then st.replaced = "closed" end
     st.owned, st.waiting, st.itemKey, st.target, st.status = false, nil, nil, nil, nil
+  elseif QF.snipe.status == "closed" then
+    QF.snipe.status = nil -- a press made while it was closed: its "Open the Auction House" is done
   end
 end)

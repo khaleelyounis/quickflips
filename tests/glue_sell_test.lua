@@ -3767,7 +3767,7 @@ T("dismiss: the X stores today and the title in db.dismissed; the card stays gon
   eq(shownTitles(), "Card 4|Card 5|Card 6|Card 7|Card 8", "the wheel stops once the last card shows")
   eq(cardOf("TRAP:x").tag.__text, "|cffff6050RISKY|r", "the TRAP card's tag reads RISKY; its kind stays TRAP")
   eq(count.__text, "8 suggestions · 4-8 shown", "the last card shows")
-  local empty = find(function(f) return (f.__text or ""):find("^No suggestions right now") end)
+  local empty = find(function(f) return (f.__text or ""):find("^No suggestions yet") end)
   eq(empty.__shown, false, "no empty label with cards")
   QF.ideas = function() return {} end
   QF.fire(QF.onLog, {})

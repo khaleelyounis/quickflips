@@ -477,7 +477,7 @@ local function listings(row, fx, c)
     if e.mine then return end
     local same
     if part ~= "0" then same = e.part == part or (sfx ~= nil and e.sfx == sfx) else same = e.id == row.id and e.part == "0" end
-    L[#L + 1] = { p = e.p, same = same, base = e.id == row.id, id = e.id, sfx = e.sfx }
+    L[#L + 1] = { p = e.p, same = same, base = e.id == row.id, id = e.id, sfx = e.sfx, n = e.n }
   end
   if lv then
     for _, e in ipairs(lv.list) do
@@ -491,12 +491,15 @@ local function listings(row, fx, c)
   return L, lv or snap, li
 end
 
--- A row's model: its facts, fair value, L, the pricing r, the card points, its basis and last sale.
+-- A row's model: its facts, fair value, L, the pricing r, the card points, its basis and last sale. The price counts
+-- your suffix only (Sell spec 23.5): L = the similar listings with same set.
 local function model(row, c, led, now)
   local fx = QF.factsFor(row.id)
   fx.sfx = QF.sfxOfKey(row.key)
+  local all, src, li = listings(row, fx, c)
+  local L = {}
+  for _, e in ipairs(all) do if e.same then L[#L + 1] = e end end
   local _, _, _, _, f = QF.market(row.key, row.id, c)
-  local L, src, li = listings(row, fx, c)
   local basis = row.lot and row.lot.cost + row.lot.sunk
   local last, sold = Core.lastSale(led.flips, row.key, now)
   local r = Core.sellPrice({ fair = f.v, L = L, last = last, markup = S.markup, basis = basis, vendor = fx.vendor, cut = QF.cut(),
@@ -675,7 +678,7 @@ local function nearbyLines(row, nb)
 end
 
 -- History (10): listing prices per scan day (kept per base item, so every suffix), then your sales, this one's log
--- lines and the sales seen in scans, of your suffix only (ledger 210; the price model still pools every suffix).
+-- lines and the sales seen in scans, of your suffix only (ledger 210; the price model is by suffix too, spec 23).
 local function historyLines(row)
   local out, db, house, today, led = {}, QF.db, QF.house(), QF.today(), QF.ledger()
   local part, sfx = partOf(row.key), QF.sfxOfKey(row.key)
@@ -738,8 +741,9 @@ local function tailOf(row, price, nb)
   local g = nb.g1
   if g.onlyYours then return " Only yours is listed with " .. quoted(sfx) .. "." end
   if g.n == 0 then return " No other " .. quoted(sfx) .. " is listed." end
-  if g.cheapest >= price then return " The other " .. quoted(sfx) .. " is above you, at " .. m(g.cheapest) .. "." end
-  return " The cheaper " .. quoted(sfx) .. " at " .. m(g.cheapest) .. " is under 80% of fair, so it is not matched."
+  if g.cheapest >= price then return " The other " .. quoted(sfx) .. " is above you, at " .. ex(g.cheapest) .. "." end
+  -- this exact item listed always sets the price (214), so a cheaper one here is from another check than the price's
+  return " The cheaper " .. quoted(sfx) .. " at " .. ex(g.cheapest) .. " is not in the listings this price counts."
 end
 
 -- The one sentence under the boxes: its text and whether it is amber.
@@ -769,20 +773,35 @@ local function whyOf(row, price, chosen, nb, extra) -- extra: room kept for 21.4
     return "No fair value yet (" .. whyWords(f) .. (mm.range and (" at " .. mm.range) or "") .. "), so it is kept under 3 in 4 of the "
       .. #mm.L .. " similar listings" .. (mm.range and (" in " .. mm.range) or "") .. ".", true
   elseif chosen == "suggested" and r.step == 2 then
-    return "No fair value yet (" .. whyWords(f) .. "): 1s under its cheapest listing " .. scan .. ", " .. m(r.cheapest) .. ".", true
+    return "No fair value yet (" .. whyWords(f) .. "): 1s under its cheapest listing " .. scan .. ", " .. ex(r.cheapest) .. ".", true
   elseif chosen == "suggested" and r.step == 3 then
     return "No fair value and nothing similar listed: it starts at " .. (mm.basis and "break-even, " or "the vendor price + 1c, ")
       .. ex(price) .. ". Set the price yourself.", true
+  end
+  -- ledger 214: this exact item listed sets Suggested, and Quick when it is the lower
+  if r.exact and (chosen == "suggested" or chosen == "quick" and r.quick == r.exact - 100) then
+    local n, at = r.exactN, ex(r.exact)
+    local s = chosen == "quick" and ("Quick: 1s under the cheapest of this exact item, " .. at)
+      or n == 1 and ("1 of this exact item is listed at " .. at) or (n .. " of this exact item are listed from " .. at)
+    if held(r, chosen) then
+      return s .. (r.exact < r.floor and ", under " or ", within 1s of ") .. (mm.basis
+        and ("your break-even " .. ex(r.floor) .. ", so it is held at break-even.") or "the vendor price + 1c, so it is held there."), true
+    end
+    return s .. (chosen == "quick" and "." or n == 1 and ", so it goes 1s under it." or ", so it goes 1s under them.")
   end
   if held(r, chosen) and r.fair then
     if mm.basis then return "Fair value " .. m(r.fair) .. " is under what you paid (" .. m(mm.basis) .. "), so it is held at break-even, " .. ex(price) .. ".", true end
     return "Fair value " .. m(r.fair) .. " is under what a vendor pays, so it is held at the vendor price + 1c, " .. ex(price) .. ".", true
   end
   if chosen == "quick" then
+    if r.quickCap then return "Quick: never above Suggested, so it is " .. ex(price) .. " too." end
     if r.quick < r.fair then return "Quick: 1s under the cheapest similar listing at 80% of fair value or more. Sells fastest, makes least." end
     return "Quick: no similar listing is at 80% of fair value or more, so Quick is fair value, " .. m(r.fair) .. "."
-  elseif chosen == "fair" then
-    return "Fair value " .. m(f.v) .. ", " .. f.ev .. " evidence: " .. QF.fairSources(f, true) .. "."
+  elseif chosen == "fair" then -- what drove it (23.4) in 2 lines, else its short words (the card's tooltip has all)
+    local s = "Fair value " .. m(f.v) .. ", " .. f.ev .. " evidence: "
+    local long = s .. QF.fairSources(f, true) .. "."
+    if lines12(long, 464) <= 2 then return long end
+    return s .. QF.fairSources(f) .. "."
   elseif chosen == "usual" then
     if r.usualWhy == "last" then return "Your usual: your last sale of this item and suffix, " .. ex(price) .. "." end
     return "Your usual: " .. ("%.2fx"):format(S.markup) .. " fair value " .. m(r.fair)
@@ -801,19 +820,19 @@ local function whyOf(row, price, chosen, nb, extra) -- extra: room kept for 21.4
         end
       end
     end
-    s = who .. " is listed at " .. m(r.rival) .. ", so it goes 1s under it"
-    if lines12(s .. "; your usual " .. m(u) .. " would sit above it." .. extra, 464) <= 2 then return s .. "; your usual " .. m(u) .. " would sit above it." end
+    s = who .. " is listed at " .. ex(r.rival) .. ", so it goes 1s under it"
+    if lines12(s .. "; your usual " .. ex(u) .. " would sit above it." .. extra, 464) <= 2 then return s .. "; your usual " .. ex(u) .. " would sit above it." end
     return s .. "."
   end
   local s
   if r.counted < 3 then
-    s = (r.counted == 0 and "No similar listing" or ("Only " .. plural(r.counted, "similar listing"))) .. " counted, too few to compare: your usual " .. m(u) .. "."
+    s = (r.counted == 0 and "No similar listing" or ("Only " .. plural(r.counted, "similar listing"))) .. " counted, too few to compare: your usual " .. ex(u) .. "."
   elseif r.fairFloor then
-    s = "Held at fair value: your usual " .. m(u) .. " is over the top quarter (" .. m(r.cap) .. ") of " .. r.counted .. " similar listings."
+    s = "Held at fair value: your usual " .. ex(u) .. " is over the top quarter (" .. ex(r.cap) .. ") of " .. r.counted .. " similar listings."
   elseif r.capped then
-    s = "Kept 1s under the top quarter (" .. m(r.cap) .. ") of " .. r.counted .. " similar listings, down from your usual " .. m(u) .. "."
+    s = "Kept 1s under the top quarter (" .. ex(r.cap) .. ") of " .. r.counted .. " similar listings, down from your usual " .. ex(u) .. "."
   else
-    s = "Your usual " .. m(u) .. " stands: it is under the top quarter (" .. m(r.cap) .. ") of " .. r.counted .. " similar listings."
+    s = "Your usual " .. ex(u) .. " stands: it is under the top quarter (" .. ex(r.cap) .. ") of " .. r.counted .. " similar listings."
   end
   local tail = tailOf(row, price, nb)
   if lines12(s .. tail .. extra, 464) <= 2 then return s .. tail end
@@ -1165,22 +1184,25 @@ local function fillLine(l, it)
     bg(C.head, 1); l.under:Show()
     chev(4, not QF.db.opt.sellFold3)
     put(f[1], 14, "gold", "Similar items · " .. (V.sfx or "no suffix"), 18)
-    put(f[2], 12, "body", g.title, 8, f[1], COL.lvl - 4 - 18 - f[1]:GetWidth() - 8)
-    local range = V.nb.range
-    put(f[3], 12, "gold", range and (range:gsub("^%l", string.upper)) or "Level", COL.lvl)
+    local room = COL.lvl - 4 - 18 - f[1]:GetWidth() - 8
+    local wide = put(f[2], 12, "body", g.title, 8, f[1]):GetWidth() > room -- then "8-34 cheaper" alone (216)
+    put(f[2], 12, "body", wide and (g.nc .. " cheaper") or g.title, 8, f[1], room)
+    local range = V.nb.range -- the numbers only ("50-60"), never into Listed (the tooltip says the range in words)
+    put(f[3], 12, "gold", range and (range:gsub("^%a+%.? ", "")) or "Level", COL.lvl, nil, COL.n - COL.lvl - 8)
     put(f[4], 12, "gold", "Listed", COL.n)
     put(f[5], 12, "gold", "Cheapest", COL.lo, "right")
     put(f[6], 12, "gold", "Median", COL.med, "right")
     l.tipText = "Similar " .. nounOf(row.m) .. " " .. sfxWords() .. ": same armor type, slot and quality, "
       .. (range or "any level") .. ". " .. plural(g.listings, "listing") .. " over " .. plural(g.items, "item") .. "; "
-      .. g.cheaper .. " of them " .. (g.cheaper == 1 and "is" or "are") .. " cheaper than yours. Only listings "
-      .. sfxWords() .. " are shown and counted here; fair value and the suggestion still count every suffix. Closest "
+      .. g.nc .. " of them " .. (g.nc == "1" and "is" or "are") .. " cheaper than yours. Only listings "
+      .. sfxWords() .. " are shown and counted here, as the suggestion counts them; fair value adds other suffixes only as a "
+      .. "fallback. Closest "
       .. "level first, then cheapest; one row per item. Click to fold or open. Sends nothing."
     l.act = function() QF.db.opt.sellFold3 = not QF.db.opt.sellFold3; paint() end
   elseif kind == "listing" then
     bg(C.gold, 0.05)
     local name = row.name
-    local n = it.n > 1 and (" ×" .. it.n) or ""
+    local n = it.n > 1 and not it.from and (" ×" .. it.n) or "" -- a browse row: its count goes with its cheapest
     put(f[1], 14, "white", qhex(V.quality) .. name .. n .. "|r", 22, nil, 390)
     if it.mine then
       l.badge:ClearAllPoints()
@@ -1189,10 +1211,12 @@ local function fillLine(l, it)
     end
     local words = type(it.band) == "number" and BAND[it.band] or it.band == "live" and "live" or it.band or ""
     put(f[2], 12, "sec", words, 476)
-    put(f[3], 14, it.mine and "body" or "white", ex(it.p), 710, "right")
+    put(f[3], 14, it.mine and "body" or "white", it.from and ((it.n > 1 and (it.n .. " listed, from ") or "from ") .. ex(it.p))
+      or ex(it.p), 710, "right")
     local when = type(it.band) == "number" and (BAND_TIP[it.band] .. " at your last scan")
       or it.band == "live" and "live: the cheapest of this item and suffix now" or (it.band and (it.band .. " now")) or ""
-    l.tipText = name .. " · " .. ex(it.p) .. " · " .. plural(it.n, "listing") .. " at this price · " .. when
+    l.tipText = name .. " · " .. ex(it.p) .. " · " .. (it.from and (plural(it.n, "listing") .. ", from this price: only the "
+      .. "cheapest price is known") or (plural(it.n, "listing") .. " at this price")) .. " · " .. when
       .. (it.mine and " · your own listing, not counted" or "")
   elseif kind == "marker" then
     bg(C.gold, 0.10); bar(3)
@@ -1228,15 +1252,15 @@ local function fillLine(l, it)
     local kl = b and b.ilvl -- a browse-only item: the key's item level, shown only (never in L)
     put(f[2], 12, "body", it.lvl and (it.lvl .. " (" .. d .. ")") or kl and ("ilvl " .. kl) or "-", COL.lvl)
     put(f[3], 14, "body", tostring(it.n), COL.n)
-    put(f[4], 14, "white", m(it.lo), COL.lo, "right")
-    put(f[5], 14, "body", it.med and m(it.med) or "-", COL.med, "right")
+    put(f[4], 14, "white", ex(it.lo), COL.lo, "right")
+    put(f[5], 14, "body", it.med and ex(it.med) or "-", COL.med, "right")
     local lvl, ps = QF.factsFor(it.id, nil, nil, true), {}
     for i = 1, math.min(#it.ps, 6) do ps[i] = ex(it.ps[i]) end
     local il = lvl.ilvl or not lvl.req and kl
     l.tipText = name .. (lvl.req and (" · req. " .. lvl.req) or "") .. (il and (" · ilvl " .. il) or "") .. " · "
       .. plural(it.n, "listing") .. " " .. sfxWords() .. (it.live and (" now, cheapest " .. ex(it.lo))
         or (" at your last scan: " .. table.concat(ps, ", ") .. (#it.ps > 6 and (" and " .. (#it.ps - 6) .. " more") or "")))
-      .. (it.med and (" · median " .. m(it.med)) or "")
+      .. (it.med and (" · median " .. ex(it.med)) or "")
       .. (it.mine and (" · " .. it.nm .. " of them yours") or "") .. " · " .. (it.counted and "counted in fair value" or "shown only")
   elseif kind == "divider" then
     l.top:Show()
@@ -1352,7 +1376,10 @@ local function fillTile(t, slot)
     else
       price, chosen = priceOf(row)
       ui.styled(t.text, { FONTS[12][2], on and "white" or "body" })
-      t.text:SetText(price and price > 0 and m(price) or "-")
+      t.text:SetWidth(0) -- unconstrained, to measure (as put): copper only where it fits, the tooltip has it always
+      t.text:SetText(price and price > 0 and ex(price) or "-")
+      if t.text:GetStringWidth() > 62 then t.text:SetText(m(price)) end
+      t.text:SetWidth(62)
     end
   end
   t.tipText = tileTip(row, price, chosen, blizz)
@@ -1485,8 +1512,9 @@ local function boxValue()
 end
 
 local CARD_TIP = {
-  suggested = "Your usual price, kept under 3 in 4 similar listings, never below fair value, and 1s under another seller with your suffix.",
-  quick = "1s under the cheapest similar listing at 80% of fair value or more, never above fair.",
+  suggested = "Your usual price, kept under 3 in 4 similar listings with your suffix, never below fair value, and 1s under another"
+    .. " seller with your suffix; with this exact item listed, 1s under its cheapest (a lone one only up to 1.25x fair value).",
+  quick = "1s under the cheapest similar listing with your suffix at 80% of fair value or more, never above fair value or Suggested.",
   usual = "Your last sale of this item and suffix, else 1.25x fair value (a default until 10 of your sales record fair value).",
 }
 local function paintStrip(row, price, chosen, blizz, nb)
@@ -1503,9 +1531,9 @@ local function paintStrip(row, price, chosen, blizz, nb)
     cd.label:ClearAllPoints()
     cd.label:SetPoint("TOPLEFT", 8, -5)
     local same = name == "usual" and p and mm.pts.suggested == p
-    if p and not same then -- exact, as Post shows it; table money only when that is over the card's 94 px
+    if p and not same then -- exact, as Post shows it; at 12 px when that is over the card's 94 px (copper kept)
       local tok = item and "white" or "dim"
-      if put(cd.price, 14, tok, ex(p), 8):GetStringWidth() > 94 then put(cd.price, 14, tok, m(p), 8) end
+      if put(cd.price, 14, tok, ex(p), 8):GetStringWidth() > 94 then put(cd.price, 12, tok, ex(p), 8) end
     else
       put(cd.price, 12, p and (item and "sec" or "dim") or "dim", same and "= Suggested" or "No fair value", 8)
     end
@@ -1791,6 +1819,12 @@ function ev.ITEM_SEARCH_RESULTS_UPDATED(itemKey)
   S.lows[ks] = { low = low, n = n, t = QF.now() }
   if (itemKey.itemLevel or 0) == 0 and (itemKey.itemSuffix or 0) == 0 then
     S.liveItem[itemKey.itemID] = { at = QF.now(), list = list }
+    local by = {} -- each suffix's others' prices: that key's newest look, for the fair value (23.3)
+    for _, e in ipairs(list) do
+      local name = e.part == "0" and "0" or e.sfx
+      if name and not e.mine then by[name] = by[name] or {}; table.insert(by[name], e.p) end
+    end
+    for name, ps in pairs(by) do QF.recordLive(itemKey.itemID, name, ps, #ps) end
     -- answered (21.3), also by the button's search while it waits; a later answer also clears the last-scan words
     for _, a in pairs(S.auto) do if a.row.id == itemKey.itemID and (a.stale or a.kind == "item") then autoEnd(a, true) end end
   end
@@ -1798,6 +1832,17 @@ function ev.ITEM_SEARCH_RESULTS_UPDATED(itemKey)
   live()
 end
 ev.ITEM_SEARCH_RESULTS_ADDED = ev.ITEM_SEARCH_RESULTS_UPDATED -- rows Blizzard's list loads as it scrolls
+
+-- Your posted copies a browse row b can hold (7.6): that item with the row's suffix (an item without one: both nil),
+-- asking more than its cheapest.
+local function yoursIn(led, b)
+  local k, n = b.itemKey, 0
+  for _, lot in ipairs(led.open) do
+    if lot.ask and lot.ask > b.minPrice and Core.itemIDFromKey(lot.key or "") == k.itemID
+      and QF.sfxOfKey(lot.key) == QF.db.sfxId[k.itemSuffix or 0] then n = n + 1 end
+  end
+  return n
+end
 
 -- Check nearby now's answer: ours only when every row fits what it asked for (as Snipe's check), else someone else's.
 -- Your own rows are kept, marked (7.6).
@@ -1814,10 +1859,14 @@ function ev.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
       return caption("Replaced: press again", "Replaced by another search: press Check nearby now again")
     end
   end
-  local asks, list = QF.ledger().asks, {}
+  local led, list = QF.ledger(), {}
   for _, b in ipairs(res) do
     local k, own = b.itemKey, false
-    for _, p in ipairs(b.containsOwnerItem and asks[k.itemID] or NONE) do if p == b.minPrice then own = true end end
+    for _, p in ipairs(b.containsOwnerItem and led.asks[k.itemID] or NONE) do if p == b.minPrice then own = true end end
+    -- the others': a row holding yours whose cheapest is not your ask counts your copies in it fewer (at least 1, never
+    -- under 1: its cheapest is another seller's); one whose cheapest is yours keeps its total (7.6)
+    local n = b.totalQuantity or 1
+    if b.containsOwnerItem and not own then n = math.max(1, n - math.max(1, yoursIn(led, b))) end
     if (b.minPrice or 0) > 0 then
       local sx, info = k.itemSuffix or 0, C_AuctionHouse.GetItemKeyInfo(k)
       if sx > 0 and info and info.itemName then QF.learnSuffix(info.itemName, nil, true, nil, sx) end -- as Snipe: its suffix's name
@@ -1827,8 +1876,10 @@ function ev.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
         if sx > 0 and sn and name:sub(-#sn - 1) == " " .. sn then name = name:sub(1, -#sn - 2) end
         S.browsed[k.itemID] = { name = name, ilvl = not (fx.req or fx.ilvl) and (k.itemLevel or 0) > 0 and k.itemLevel or nil }
       end
-      list[#list + 1] = { p = b.minPrice, n = b.totalQuantity or 1, id = k.itemID, part = sx == 0 and "0" or ("~" .. sx),
-        sfx = QF.db.sfxId[sx], band = "live", lvl = fx.req or fx.ilvl, mine = own or nil }
+      list[#list + 1] = { p = b.minPrice, n = n, id = k.itemID, part = sx == 0 and "0" or ("~" .. sx),
+        sfx = QF.db.sfxId[sx], band = "live", lvl = fx.req or fx.ilvl, mine = own or nil, from = true } -- its cheapest only
+      -- that key's newest look, for the fair value (23.3): one price, its cheapest; a grouped row (suffix 0) says none
+      if not own and sx > 0 then QF.recordLive(k.itemID, QF.db.sfxId[sx], { b.minPrice }, n) end
     end
   end
   S.live[ck.guid] = { x = ck.x, at = QF.now(), full = C_AuctionHouse.HasFullBrowseResults(), list = list }

@@ -55,7 +55,7 @@ Functions:
 - `C.b36(n)`: a non-negative integer in base 36 (`0-9a-z`). Decoding reads 6 digits at a time, so prices past 2^32 copper stay exact.
 - `C.snapEncode(groups)` / `C.snapDecode(str)`: `{ [group] = { unit * 4 + band, ... } }` to and from `"group=tok,tok;group=tok"`, group `0` first, then string order, tokens ascending; empty groups are not written; `snapDecode(nil)` is `{}`. `C.snapPrices(str)`: every listing's unit price, sorted.
 - `C.snapFresh(snap, today)`: the snapshot's day is within 3 days (it may still weigh layer 2).
-- `C.snapDiff(old, new, gap, mine)`: one base item's pair. Listings match by price, bands high to low (a band only falls); a vanished one is yours (its price in `mine`, consumed once), a relist (its group has a new listing), sold (`gap + 60 < C.BAND_MIN[band]`), late (band 0 and gap at most 1800 s) or not counted. Returns `{ early, late, new, sales = { { p, g } } }`.
+- `C.snapDiff(old, new, gap, mine, was)`: one base item's pair. Listings match by price, bands high to low (a band only falls); `was` is the old scan's unread rows' prices (ledger 226): at a price where the item has no more new listings than `was` has rows, they are those rows read now (neither new nor a relist); where it has more, `new` loses one per row but every one of them is a relist for its group (which is new is unknown); a vanished one is yours or a row this scan could not read (its price in `mine`, consumed once), a relist (its group has a new listing), sold (`gap + 60 < C.BAND_MIN[band]`), late (band 0 and gap at most 1800 s) or not counted. Returns `{ early, late, new, sales = { { p, g } } }`.
 - `C.salesList(str, today)` / `C.salesPush(str, today, adds)`: `"day:price[:group]"` joined by `","`, oldest first, `:group` left out for group `0`; only days after `today - 14`, at most the 10 newest. `C.soldToSales(sold, sales, today)`: one house's old `db.sold` into its sales map, dated today.
 - `C.sfxSamples(tok, med, nameOf)`: one item's ratios of each suffix name's median over the item's median of every listing; groups sharing a name are pooled; under 2 names give none. `C.sfxFactor(samples)`: their median, clamped 0.25-4, 2 decimals; nil under 10 samples.
 
@@ -78,9 +78,17 @@ Functions:
 - `C.prune`, `C.pushSold`, `C.soldList`, `C.fingerprint` and `C.scanDiff` were retired in v2 phase 2a: `C.trimHistory`, the sales codec and `C.snapDiff` replace them.
 
 ### Fair value (v2 phase 1, docs/V2_PHASE1_SPEC.md 5)
-`C.itemEncode` / `C.itemDecode` (the `db.items` string), `C.simGroup`, `C.near`, `C.usual`, `C.ownLayer`, `C.fair`, `C.band`, `C.profit`, `C.goodBuy`, `C.verdict`, `C.rowOrder`, `C.insertSorted`, `C.ARMOR_SLOTS`, `C.armorFilters`, `C.fits` and `C.nextAction`, as V2_PHASE1_SPEC.md 5.10 defines them, with phase 2a's changes (V2_PHASE2A_SPEC.md 6.2-6.5):
+`C.itemEncode` / `C.itemDecode` (the `db.items` string), `C.simGroup`, `C.near`, `C.ownLayer`, `C.fair`, `C.band`, `C.profit`, `C.goodBuy`, `C.verdict`, `C.rowOrder`, `C.insertSorted`, `C.ARMOR_SLOTS`, `C.armorFilters`, `C.fits` and `C.nextAction`, as V2_PHASE1_SPEC.md 5.10 defines them, with phase 2a's changes (V2_PHASE2A_SPEC.md 6.2-6.5):
 - `C.ownLayer(hist, today, asks, price, listed)`: with `listed` (the snapshot's sorted prices) the weight is its listings less one per open ask and one at the judged price, matched by price (`>= 3`, max 10), and `list` holds them; `listed` nil keeps phase 1's rule.
 - `C.fair(L)`: T holds each price of `own.list` (else `own.med`); `p25` and `p75` of T when it has 3 or more; `L.factor` scales the weighted value only (evidence, T and the snipe test stay unscaled); returns `factor`.
+- `C.usual` is retired (ledger 222): gear takes `C.fairSfx`; `C.fair` with `C.ownLayer` and no similar items prices every other good (pets, recipes, misc).
+
+### Suffix-first fair value (ledger 222-224, docs/V2_SELL_FOCUS_SPEC.md 23)
+Every price is a logarithm. A key is an item + suffix name (`"0"`: none). `C.SFX = { H = 172800, K = 1, RHO = 0.9, NCAP = 5 }`; `d(age) = 0.5 ^ (age / H)`; `shrink(m, n, prior) = (n m + K prior) / (n + K)`, a missing m passing the prior and a missing prior passing m; medians here are unfloored.
+- `C.liveView(prices, t, judged)`: one market look at a key, `prices` the others' unit prices it showed (a scan or an item search: every listing; a browse row: its cheapest only). With `judged`, one listing at that price leaves first (a listing never prices itself). Returns `{ m = median, w = min(#prices, NCAP), t }`, or nil when none is left.
+- `C.fairSfx(o)`: `o = { t, sfx, items = { [1] = the judged item, [2..] = its similar items }, factor = { [name] = factor } }`, an item `{ [name] = { view, outs = { { ask, out, t } } } }` (`out` "sold", "seen" (another seller's sale your scans detected, ledger 226: weighed as "sold"), "expired" or "cancel"). A key's KV: the weighted mean of log(view.m) (weight view.w x d) and log of each sale's ask (weight d); each expiry or cancel at log(RHO x ask), weight d, joins only where it is under the rest. `B(i)` = the weighted mean of KV - log F over an item's suffixes with a factor (the judged item's own suffix left out); `P0` = median of B over the items + log F(yours) (F("0") = 1, and F("?") = 1 for a suffix that is not known, the base value; no factor for yours: no P0); `P1` = shrink(median of the similar items' KV for your suffix, n1 = sum of min(weight, 1), P0); the judged key's expiries join only under `shrink(its rest, P1)`; `v = shrink(its KV, its weight n2, P1)`; `f.v = floorSilver(floor(exp v))`. Shares: `s2 = n2 / (n2 + K)` (1 with no P1, 0 with no evidence of the key), `s1 = (1 - s2) n1 / (n1 + K)` (1 - s2 with no P0, 0 with no similar item of your suffix), `s0` the rest; `layer` = the largest ("item", "similar", "other"; ties to the first). Evidence: round(n2) >= 3 Solid, round(n2) >= 1 or round(n1) >= 3 Some, else Thin, one step lower when T (the similar items' values for your suffix and this key's view) has 3 or more and p75 > 3 x p25 (interpolated quantiles); below Thin `why = "vary"`; no level at all `why = "none"`. Also returns `n2, n1, nsim, own (m, w, nl, ns, ne), p0, p1, factor, mid` (exp of the similar items' median), `simAt` (their indices), `lo, hi, p25, p75` of T.
+- `C.liveEncode(t, n, prices)`: `"<t>:<n>:<p1>,<p2>,..."`, the 10 cheapest, sorted (the input is not changed); `C.liveDecode(s)` returns `{ t, n, prices }`, nil for anything else.
+- `C.sellPrice` (Sell spec 22.1, 23.5): rule 214 follows the cheapest exact listing whatever its ratio to fair, except a lone one (`r.exactN` would be 1) only up to 1.25 x fair (decision D1: `xn == 1 and x * 4 > fair * 5` sets `r.over = x` and the price is as without it; `r.exact`, `r.exactN` unset); 2 or more listed are followed at any ratio; with no fair value it always follows. Quick is never above Suggested: `r.quick = min(r.quick, target)` before flooring, `r.quickCap = true` when that lowered it.
 
 ### Deal maths
 - `C.maxBuy(R, o)`: returns `math.floor(net / (1+R))` (Ideas.lua's REPEAT WINNER). `o = {market, cut, deposit, str, copperOK}`:
@@ -96,6 +104,7 @@ Functions:
   - It returns `nextMap, flagged`. `flagged` is an array of `{key=, why=}` in the order of `rows`.
   - `why` is `"new"` if the key is not in `prev`, `"cheaper"` if `min` dropped, or `"more"` if `qty` rose (in that priority).
   - Unchanged rows aren't flagged. An unchanged second pass flags nothing.
+- `C.crowd(d)` (ledger 225, docs/V2_SELL_FOCUS_SPEC.md 24): for a row entry with a star (★ or ☆) that is not left out, the count of its item + suffix's listings by other sellers (`d.seen.n`, the row's item search answer, else `d.row.qty`) when it is 2 or more; else nil. A warning only: `C.rowOrder` never reads it.
 - `C.nextAction(st, ahOpen, ready, n, now)` (v2 phase 1; replaces `C.pressNext`): the first that applies of `"closed"`, `"none"`, `"busy"` (nothing is queued and `st` is unchanged), `"wait"` (a page asked for under 5 s ago), `"more"` (Snipe owns an incomplete browse), `"again"` (its browse was replaced), else `st.i = st.i % n + 1` and `"query", st.i`.
 
 ### Market view (phase 4, docs/PHASE4_SPEC.md)
@@ -130,7 +139,7 @@ Each event has the shape `{t=, e=, name=, amt=, dep=, cost=}`.
 **`L.replay(events)`** (events sorted by `t` ascending). For each `name` it keeps a FIFO list of lots, each `{name, buyT, cost, sunk=0, posts=0, posted=false, farmed=false}`.
 - **buy:** append a new lot.
 - **post:** take the oldest lot with `posted=false`. If there is none, append a farmed lot `{cost=0, farmed=true, buyT=t}` and use it. Then `sunk += dep or 0`, `posts += 1`, `posted = true`.
-- **expired / cancel:** take the oldest lot with `posted=true`, if there is one. Then `sunk += cost or 0` and `posted = false`.
+- **expired / cancel:** take the oldest lot with `posted=true`, if there is one. Then `sunk += cost or 0` and `posted = false`. A lot with an ask adds `{ key, ask, t }` (the mail's time) to `r.cancels` or `r.expires` (ledger 223): the fair value's outcomes.
 - **fee:** take the oldest lot with `posted=true`, else the oldest lot, else ignore it. Then `sunk += cost or 0`; `posted` does not change.
 - **sold:** take the oldest `posted` lot, else the oldest lot, else a new farmed lot. Remove it and append a flip:
   - `{name, buyT, sellT=t, cost, sunk, net=amt, posts, farmed}`
@@ -201,7 +210,7 @@ Every function above has at least one test, and these cases are required:
 - `maxBuy`;
 - an unchanged second `browseDiff` pass flagging nothing;
 - the `nextAction` rules: closed, busy (no state change), wait, more, again and wrap-around;
-- `snapDiff`: every band window at its 60 s margin, late, band-aware matching, the relist guard per group, your own asks consumed once; the sales caps; `sfxFactor` at 9 and 10 samples and its clamp; `upkeep` idempotent;
+- `snapDiff`: every band window at its 60 s margin, late, band-aware matching, the relist guard per group, your own asks consumed once; `was` once per price, across groups, not a relist when unambiguous, a relist when more are new than rows were unread (a relist in one group, the row read in another at its price); the sales caps; `sfxFactor` at 9 and 10 samples and its clamp; `upkeep` idempotent;
 - `replay`: buy then post then sold, post with no buy (farmed), post then expired then post then sold (both deposits counted), cancel cost, and two lots of the same name matched FIFO;
 - the `csv` quoting;
 - `tests/ideas_test.lua`: each Ideas rule at its threshold and just below it, and silent on thin data; ids; the dismissal expiry and title change; the sort; REPEAT WINNER's maxPct, FOCUS's per-day and GOBLIN AH's cut and deposit maths.

@@ -174,7 +174,7 @@ local function scanRows()
   return rows
 end
 
--- frames until no OnUpdate is left (Data.lua's login job, the usual phase after a scan); returns the frames run
+-- frames until no OnUpdate is left (Data.lua's login job, the keys phase after a scan); returns the frames run
 local function drain(w)
   for i = 1, 100000 do if w.tick() == 0 then return i - 1 end end
   error("an OnUpdate never ended")
@@ -515,7 +515,7 @@ T("scan is time-sliced, retries missing rows, commits base items and writes the 
   eq(S.QF.db.h.F["2589"], nil, "quality 1 dropped"); eq(S.QF.db.h.F["118"], nil, "consumable dropped")
   -- the snapshot (ledger 156): each listing once as unit * 4 + band, in its suffix group of its base item
   local snap, b36 = S.QF.db.snap.F, S.Core.b36
-  eq(snap.t, S.QF.db.lastScan, "the scan's start"); eq(snap.n, 37); eq(snap.u, "12998", "the item with an unread row")
+  eq(snap.t, S.QF.db.lastScan, "the scan's start"); eq(snap.n, 37); eq(snap.u, "12998:45000.46000", "the item with unread rows, at their unit prices")
   eq(snap.i["7414"], "b12718=" .. b36(9000 * 4 + 3) .. ";b12721=" .. b36(12000 * 4 + 2), "suffix listings in their groups only")
   eq(snap.i["3842"], "0=" .. b36(3798 * 4 + 2) .. "," .. b36(4000 * 4 + 1) .. "," .. b36(4000 * 4 + 1),
     "identical listings both kept; time left 2 is band 1, 3 is band 2")
@@ -644,7 +644,7 @@ T("rows without item data, or an empty list, never look sold or new", function()
   U.QF.startScan(); runScan(U)
   eq(U.QF.db.sales.F["7414"], nil, "unread listings are not sales")
   eq(U.QF.db.sales.F["3842"], nil, "unread listings are not sales")
-  eq(U.QF.db.snap.F.u, "12998,3842,7414", "the unread items, for the next pair")
+  eq(U.QF.db.snap.F.u, "12998:45000.46000,3842:3798.4000.4000,7414:9000.12000", "the unread rows' prices, for the next pair")
   local p = point(U, "2000"); eq(p.early + p.late + p.new, 0, "items read in both scans still pair (unchanged)")
   U.advance(901)
   U.rows = scanRows() -- readable again: they must not count as new either
@@ -1272,61 +1272,73 @@ T("level check: counted per scan over cached items with a required level; lvlMod
   for i = 1, 62 do ITEMS[40000 + i] = nil end
 end)
 
--- plate legs (group 4.4.7.2): required levels in the 5th field, item level 5 more
+-- plate legs (group 4.4.7.2): required levels in the 5th field, item level 5 more; x.p: its one listing at the last
+-- scan (now), without a suffix (group 0), as the gear model reads it; extra: more history strings
 local function plateWorld(meds, extra)
   local today = math.floor(1795549090 / 86400)
-  local items, h = {}, {}
-  for id, x in pairs(meds) do
-    items[id] = "4:4:" .. (x.inv or 7) .. ":2:" .. x.req .. ":" .. (x.req + 5) .. "::"
-    if x.med then h[tostring(id)] = today .. ":" .. x.med .. ":" .. x.med .. ":1:0:0:0:0" end
-  end
+  local items, h, snap = {}, { ["1"] = today .. ":1:1:1:0:0:0:0" }, {}
+  for id, x in pairs(meds) do items[id] = "4:4:" .. (x.inv or 7) .. ":2:" .. x.req .. ":" .. (x.req + 5) .. "::" end
   for k, v in pairs(extra or {}) do h[k] = v end
-  return fixWorld({ items = items, h = { F = h, G = {} } })
+  local P = fixWorld({ items = items, h = { F = h, G = {} } })
+  for id, x in pairs(meds) do if x.p then snap[tostring(id)] = "0=" .. P.Core.b36(x.p * 4) end end
+  P.QF.db.snap.F = { t = 1795549090, n = 1, u = "", i = snap }
+  P.QF.fairChanged()
+  P.colorblind = true -- money in letters
+  return P
 end
 
-T("fair value glue: similar items from db.items within 3 levels, the judged itemID left out, each once; memos wiped by scans and asks", function()
-  local P = plateWorld({ [50000] = { req = 50, med = 200000 }, -- the judged item: never one of its own similar items
-    [50001] = { req = 47, med = 70000 }, [50002] = { req = 52, med = 80000 }, [50003] = { req = 53, med = 50000 },
-    [50004] = { req = 49, med = 100000 }, [50005] = { req = 54, med = 1 }, -- 4 levels away
-    [50006] = { req = 50 }, -- no history: no usual price
-    [50007] = { req = 50, med = 1, inv = 6 } }) -- another slot
+T("gear's fair value glue: similar items from db.items within 3 levels with your suffix, the judged item left out, each once; the keys memo wiped by scans, logs and a new day", function()
+  local P = plateWorld({ [50000] = { req = 50 }, -- the judged item: never one of its own similar items
+    [50001] = { req = 47, p = 70000 }, [50002] = { req = 52, p = 80000 }, [50003] = { req = 53, p = 50000 },
+    [50004] = { req = 49, p = 100000 }, [50005] = { req = 54, p = 1 }, -- 4 levels away
+    [50006] = { req = 50 }, -- nothing listed
+    [50007] = { req = 50, p = 1, inv = 6 } }) -- another slot
   local QF = P.QF
   local f = QF.fair("50000", 50000, nil, nil)
-  eq(f.nm, 4, "47, 49, 52 and 53"); eq(f.wm, 4); eq(f.range, "req. 47-53"); eq(f.gear, true)
-  eq(f.v, 75000, "their median"); eq(f.ev, "Thin", "4 similar items alone")
-  eq(QF.fairSources(f, true), "4 similar items (req. 47-53)")
-  P.QF.db.h.F["50001"] = math.floor(1795549090 / 86400) .. ":170000:170000:1:0:0:0:0"
-  eq(QF.fair("50000", 50000).v, 75000, "memoized until something changes")
+  eq(f.gear, true); eq(f.name, "0", "no suffix"); eq(f.nsim, 4, "47, 49, 52 and 53"); eq(f.simRange, "req. 47-53")
+  eq(f.range, "req. 47-53"); eq(f.layer, "similar")
+  eq(f.v, 74800, "their middle: sqrt(70000 x 80000) = 74,833"); eq(f.ev, "Some", "4 similar items with your suffix")
+  eq(f.w, 4, "listings' worth: 4 similar, none of this key")
+  eq(QF.fairSources(f), "4 similar items without a suffix (req. 47-53)")
+  eq(QF.fairSources(f, true), "Mostly similar items without a suffix (80%): 4 items, req. 47-53, middle 7g 48s 33c · "
+    .. "other suffixes 20%")
+  local snap = QF.db.snap.F.i
+  snap["50001"] = "0=" .. P.Core.b36(170000 * 4)
+  eq(QF.fair("50000", 50000).v, 74800, "memoized until something changes")
   QF.fire(QF.onScanDone)
-  eq(QF.fair("50000", 50000).v, 90000, "a scan wipes the memos")
-  local c = QF.ctx()
-  c.asks = { [50002] = { 80000 } } -- your own open post: its day's median is not a usual price
-  QF.fairChanged()
-  eq(QF.fair("50000", 50000, c).nm, 3, "an item whose newest median is your own ask is left out")
-  P.QF.db.h.F["50003"] = math.floor(1795549090 / 86400) .. ":40000:40000:1:0:0:0:0"
-  eq(QF.fair("50000", 50000, c).nm, 3, "memoized")
+  eq(QF.fair("50000", 50000).v, 89400, "a scan wipes the memos: 80000 and 100000")
+  snap["50003"] = "0=" .. P.Core.b36(40000 * 4)
+  eq(QF.fair("50000", 50000).v, 89400, "memoized")
   QF.logEvent({ e = "post", name = "Plate Legs", key = "50000", amt = 1 })
-  eq(QF.fair("50000", 50000).v, 90000, "a post wipes the memos too: 170000, 80000, 40000, 100000")
+  eq(QF.fair("50000", 50000).v, 89400, "a post wipes the memos (170000, 80000, 40000, 100000: the middle two)")
+  snap["50004"] = "0=" .. P.Core.b36(10 * 4)
   QF.logEvent({ e = "buy", name = "Plate Legs", key = "50000", amt = 1 })
-  P.QF.db.h.F["50004"] = math.floor(1795549090 / 86400) .. ":10:10:1:0:0:0:0"
-  eq(QF.fair("50000", 50000).v, 90000, "a buy changes no ask: still memoized")
-  P.QF.db.h.F["50004"] = math.floor(1795549090 / 86400) .. ":90000:90000:1:0:0:0:0"
+  eq(QF.fair("50000", 50000).v, 89400, "a buy changes no outcome: still memoized")
+  snap["50004"] = "0=" .. P.Core.b36(90000 * 4)
   P.time = P.time + 86400
-  eq(QF.fair("50000", 50000).v, 85000, "a new UTC day wipes the memos: 170000, 80000, 40000, 90000")
+  eq(QF.fair("50000", 50000).v, 84800, "a new UTC day wipes the memos: 80000 and 90000")
   P.time = P.time - 86400
-  local fi =QF.fair("50000", 50000, nil, nil, QF.factsFor(50000, { itemID = 50000, itemLevel = 99 }))
+  local fi = QF.fair("50000", 50000, nil, nil, QF.factsFor(50000, { itemID = 50000, itemLevel = 99 }))
   eq(fi.range, "req. 47-53", "a known required level is never replaced by item level")
+  -- one listing of this item: the item drives it; judged at that price (a Snipe row), the listing leaves its own view
+  snap["50000"] = "0=" .. P.Core.b36(60000 * 4)
+  QF.fairChanged()
+  f = QF.fair("50000", 50000)
+  eq(f.layer, "item"); eq(f.key.n, 1); eq(f.key.scan, true); eq(f.v, 71300, "shrunk half way: sqrt(60000 x 84853)")
+  eq(QF.fairSources(f), "this item without a suffix: 1 listed from 6g 00s")
+  eq(QF.fair("50000", 50000, nil, 60000).v, 84800, "judged at 60000: the similar items alone")
+  eq(QF.fair("50000", 50000, nil, 59900).v, 71300, "another price leaves nothing out")
 end)
 
-T("similar items: the level window is QF.ctx's simX (a search's own), else opt.sim; memos per window", function()
-  local P = plateWorld({ [50000] = { req = 50, med = 200000 }, [50001] = { req = 47, med = 70000 }, [50002] = { req = 52, med = 80000 },
-    [50003] = { req = 53, med = 50000 }, [50004] = { req = 49, med = 100000 }, [50005] = { req = 54, med = 90000 } }) -- 4 levels away
+T("similar items: the level window is QF.ctx's simX (a search's own), else opt.sim; one keys memo for every window", function()
+  local P = plateWorld({ [50000] = { req = 50 }, [50001] = { req = 47, p = 70000 }, [50002] = { req = 52, p = 80000 },
+    [50003] = { req = 53, p = 50000 }, [50004] = { req = 49, p = 100000 }, [50005] = { req = 54, p = 90000 } }) -- 4 away
   local QF = P.QF
   eq(QF.ctx().simX, 3, "opt.sim"); eq(QF.ctx(5).simX, 5, "a search's own")
   local f3, f5 = QF.fair("50000", 50000, QF.ctx(3)), QF.fair("50000", 50000, QF.ctx(5))
-  eq(f3.nm, 4, "within 3: 47, 49, 52 and 53"); eq(f3.range, "req. 47-53")
-  eq(f5.nm, 5, "within 5: 54 counts too"); eq(f5.range, "req. 45-55")
-  eq(QF.fair("50000", 50000, QF.ctx(3)).nm, 4, "each window memoized on its own")
+  eq(f3.nsim, 4, "within 3: 47, 49, 52 and 53"); eq(f3.range, "req. 47-53"); eq(f3.simRange, "req. 47-53")
+  eq(f5.nsim, 5, "within 5: 54 counts too"); eq(f5.range, "req. 45-55"); eq(f5.simRange, "req. 47-54")
+  eq(f3.v, 74800); eq(f5.v, 79900, "the middle of 5: 80000 through a logarithm is 79,999.99..., to the silver")
   QF.db.opt.sim = 5
   eq(QF.fair("50000", 50000).range, "req. 45-55", "the default window follows opt.sim")
   QF.db.opt.sim = 3
@@ -1362,27 +1374,65 @@ T("noScan, and the no-price and sources texts", function()
   f = QF.fair("3842", 3842)
   eq(f.why, "none"); eq(QF.fairWhy(f), "No price: no history", "not gear: no similar items part")
   eq(QF.fairWhy({ why = "vary" }), "No price: prices vary a lot")
-  eq(QF.fairWhy({ gear = true, nm = 2, has = false, no = 0 }), "No price: 2 similar items, no history")
-  eq(QF.fairWhy({ gear = true, nm = 0, has = true, no = 0 }), "No price: no similar items, no listings")
-  eq(QF.fairWhy({ gear = true, nm = 1, has = true, no = 1 }), "No price: 1 similar item, 1 listing")
-  eq(QF.fairWhy({ gear = true, nm = 2, has = true, no = 3 }), "No price: 2 similar items, 3 listings")
+  eq(QF.fairWhy({ has = true, no = 0 }), "No price: no listings"); eq(QF.fairWhy({ has = true, no = 3 }), "No price: 3 listings")
+  -- gear (Sell spec 23.4): by your suffix
+  eq(QF.fairWhy({ gear = true, name = "of the Knight", why = "none" }), "No price: nothing of the Knight in 3 days")
+  eq(QF.fairWhy({ gear = true, name = "of the Knight", why = "vary" }), "No price: prices of the Knight vary a lot")
+  eq(QF.fairWhy({ gear = true, name = "0", why = "none" }), "No price: nothing without a suffix in 3 days")
+  eq(QF.fairWhy({ gear = true, name = "of the Knight", why = "noscan" }), "No price · no scan yet")
   local lofty = { wm = 4, nm = 4, wo = 3, no = 3, ws = 0, ns = 0, range = "req. 47-53" }
   eq(QF.fairSources(lofty), "4 similar items, 3 listings")
   eq(QF.fairSources(lofty, true), "4 similar items (req. 47-53), 3 listings at your last scan")
   eq(QF.fairSources({ wm = 0, wo = 10, no = 12, ws = 0 }), "12 listings", "the listings counted, not their capped weight")
   eq(QF.fairSources({ wm = 15, nm = 20, wo = 0, ws = 0 }), "20 similar items", "the similar items counted, not their capped weight")
   eq(QF.fairSources({ wm = 0, wo = 0, ws = 3, ns = 1, vary = true }), "1 sale, prices vary a lot")
+  -- gear: the layer that drove it, every number from f (the screenshot's case, its browse row 2 min ago)
+  P.colorblind = true
+  local now = QF.now()
+  local item = { gear = true, name = "of the Knight", v = 83400, layer = "item", s2 = 0.5, s1 = 0.37, s0 = 0.13, nsim = 3,
+    simRange = "req. 52-58", mid = 101900, own = { ne = 0 },
+    key = { prices = { 68300 }, n = 3, t = now - 120, outs = { { out = "expired", ask = 125700 }, { out = "expired", ask = 125700 } } } }
+  eq(QF.fairSources(item), "this item of the Knight: 3 listed from 6g 83s", "expiries the value did not use are not named")
+  eq(QF.fairSources(item, true), "Mostly this item of the Knight (50%): 3 listed from 6g 83s, checked 2 min ago · similar items "
+    .. "of the Knight 37% (3, req. 52-58) · other suffixes 13%")
+  item.key = { prices = { 94900, 94900 }, n = 2, t = now - 17 * 3600, scan = true, outs = { { out = "sold", ask = 46600 },
+    { out = "sold", ask = 52000 }, { out = "expired", ask = 125700 }, { out = "cancel", ask = 125800 } } }
+  item.own.ne = 2
+  eq(QF.fairSources(item), "this item of the Knight: 2 listed from 9g 49s; you sold 2; 2 of your posts expired or were cancelled from 12g 57s")
+  eq(QF.fairSources(item, true), "Mostly this item of the Knight (50%): 2 listed from 9g 49s at your last scan, 17 h ago · "
+    .. "similar items of the Knight 37% (3, req. 52-58) · other suffixes 13%. You sold 2 here (from 4g 66s). 2 of your posts "
+    .. "expired or were cancelled from 12g 57s, so it stays under that")
+  item.own.ne = 1
+  eq(QF.fairSources(item), "this item of the Knight: 2 listed from 9g 49s; you sold 2; 1 of your posts expired at 12g 57s",
+    "the cheapest one used: the expiry, not the cancel")
+  item.key.outs[3].ask = 125900
+  eq(QF.fairSources(item), "this item of the Knight: 2 listed from 9g 49s; you sold 2; 1 of your posts was cancelled at 12g 58s")
+  item.key, item.own.ne = { outs = { { out = "expired", ask = 30000 } } }, 1
+  eq(QF.fairSources(item), "this item of the Knight: 1 of your posts expired at 3g 00s", "no listings: the outcomes alone")
+  eq(QF.fairSources(item, true):match("^(.-) · "), "Mostly this item of the Knight (50%): your posts")
+  item.key, item.own.ne = { outs = { { out = "seen", ask = 30000 } } }, 0
+  eq(QF.fairSources(item, true):match("^(.-) · "), "Mostly this item of the Knight (50%): sales seen",
+    "no listing, only sales your scans saw: those, not your posts")
+  local sim = { gear = true, name = "of the Knight", v = 101900, layer = "similar", s2 = 0.2, s1 = 0.72, s0 = 0.08, nsim = 1,
+    mid = 101900, simRange = "req. 52", key = { prices = { 99000 }, n = 1, t = now - 60, scan = true } }
+  eq(QF.fairSources(sim), "1 similar item of the Knight (req. 52)")
+  eq(QF.fairSources(sim, true), "Mostly similar items of the Knight (72%): 1 item, req. 52, middle 10g 19s · this item 20% "
+    .. "(1 listed from 9g 90s at your last scan, 1 min ago) · other suffixes 8%")
+  local other = { gear = true, name = "0", v = 50000, layer = "other", s2 = 0, s1 = 0, s0 = 1, nsim = 0, factor = 1 }
+  eq(QF.fairSources(other), "other suffixes, scaled to no suffix")
+  eq(QF.fairSources(other, true), "Mostly other suffixes of this and similar items, scaled to no suffix", "no factor words for none")
+  eq(QF.fairSources({ gear = true, name = "of the Knight", why = "none" }), "No price: nothing of the Knight in 3 days")
 end)
 
 T("the scan wipes the fair-value memos at its commit end, so its deals judge similar items at today's prices", function()
-  local y = math.floor(1795549090 / 86400) - 1
-  local meds, extra = { [60000] = { req = 50 } }, {}
-  for i = 1, 6 do meds[60000 + i] = { req = 50 }; extra[tostring(60000 + i)] = y .. ":100000:100000:1:0:0:0:0" end
-  local P = plateWorld(meds, extra)
+  local meds = { [60000] = { req = 50 } }
+  for i = 1, 6 do meds[60000 + i] = { req = 50, p = 100000 } end
+  local P = plateWorld(meds)
   local QF = P.QF
+  QF.db.snap.F.t = P.time - 86400 -- yesterday's scan
   for i = 0, 6 do ITEMS[60000 + i], INV[60000 + i] = 4, 7 end
   P.env.C_Item.GetItemInfoInstant = function(id) if ITEMS[id] then return id, "", "", "", 0, ITEMS[id], id >= 60000 and 4 or 0 end end
-  eq(QF.fair("60000", 60000).v, 100000, "yesterday's medians, memoized now")
+  eq(QF.fair("60000", 60000).v, 100000, "yesterday's listings of its similar items, memoized now")
   P.fire("AUCTION_HOUSE_SHOW")
   local rows = { item(60000, 20000) }
   for i = 1, 6 do rows[#rows + 1] = item(60000 + i, 50000) end
@@ -1390,7 +1440,7 @@ T("the scan wipes the fair-value memos at its commit end, so its deals judge sim
   QF.startScan(); runScan(P)
   local d = QF.db.scanDeals.list
   eq(#d, 1); eq(d[1].key, "60000")
-  eq(d[1].market, 50000, "today's medians of its 6 similar items, not the memo's 100000")
+  eq(d[1].market, 49900, "today's listings of its 6 similar items (its own is the judged one), not the memo's 100000")
   for i = 0, 6 do ITEMS[60000 + i], INV[60000 + i] = nil, nil end
 end)
 
@@ -1531,6 +1581,84 @@ T("phase 3 (185): your own cancel is not a sale; without the cancel it is; a can
   X.QF.ledger = nil
 end)
 
+-- Ledger 226: a row a scan could not read protects its price, not its whole item, so items pair (two-scan fixture)
+local function unreadRow(id, price, left) return { id = id, q = 2, count = 1, buyout = price, left = left or 4, missing = true } end
+local GIL = "Green Iron Leggings"
+
+T("226 two scans pair next to unread rows: a sale, a relist, a late one; your post and the unread rows are never sold or new", function()
+  local W = login(newWorld(nil))
+  W.fire("AUCTION_HOUSE_SHOW")
+  W.QF.ledger = function() return { asks = { [3842] = { 8000 } }, sales = {}, cancels = {} } end
+  W.rows = plus(fillers(), { row(3842, GIL, nil, 5000), row(3842, GIL, nil, 6000), unreadRow(3842, 7000),
+    row(3842, GIL, nil, 8000), row(3842, GIL, nil, 8500), row(9774, "Late Loader", nil, 4000),
+    row(5500, "Misc Stack", nil, 3000, 1), row(5500, "Misc Stack", nil, 3500) })
+  W.QF.startScan(); runScan(W)
+  local db = W.QF.db
+  eq(db.snap.F.u, "3842:7000", "the unread row's unit price")
+  local p0 = point(W, "3842")
+  -- 1,000 s later: 5000 sold; 6000 still up but unread now; 7000 read now; your 8000 gone; 8500 up, its link gives no key
+  -- (unread at its price, read in the main pass: before the retry's 6000); 9774 reposted at 4500
+  -- (a cancel and repost); 5500's Short listing gone (it may have expired)
+  W.advance(1000)
+  W.rows = plus(fillers(), { unreadRow(3842, 6000), row(3842, GIL, nil, 7000),
+    { id = 3842, q = 2, count = 1, buyout = 8500, left = 4 }, row(9774, "Late Loader", nil, 4500),
+    row(5500, "Misc Stack", nil, 3500) })
+  W.QF.startScan(); runScan(W)
+  local today = W.QF.today()
+  eq(db.sales.F["3842"], today .. ":5000", "the one sale, next to an unread row")
+  eq(W.QF.scanPair.sales, 1, "the pair ran: neither the unread 6000 and 8500 nor your 8000 is a sale")
+  local p = point(W, "3842")
+  eq((p.early - p0.early) .. (p.new - p0.new) .. (p.late - p0.late), "100", "early 1; the 7000 read now is not new")
+  eq(db.sales.F["9774"], nil, "a vanish whose group has a new listing is a relist")
+  eq(point(W, "9774").new, 1, "the repost is new")
+  eq(db.sales.F["5500"], nil); eq(point(W, "5500").late, 1, "a Short listing gone within 30 min: late, never sold")
+  eq(db.snap.F.u, "3842:6000.8500", "both unread rows, a row with no key too, prices ascending")
+  -- 1,000 s on, everything read again: the 6000 is not new and nothing is sold
+  p0 = point(W, "3842")
+  W.advance(1000)
+  W.rows = plus(fillers(), { row(3842, GIL, nil, 6000), row(3842, GIL, nil, 7000), row(9774, "Late Loader", nil, 4500),
+    row(5500, "Misc Stack", nil, 3500) })
+  W.QF.startScan(); runScan(W)
+  eq(point(W, "3842").new, p0.new, "the unread row read again is not new"); eq(W.QF.scanPair.sales, 0)
+  eq(db.snap.F.u, "", "no unread row")
+  W.QF.ledger = nil
+end)
+
+T("226 an unread row with no price, or a snapshot saved before prices were kept, pairs nothing for that item", function()
+  local W = login(newWorld(nil))
+  W.fire("AUCTION_HOUSE_SHOW")
+  W.rows = plus(fillers(), { row(3842, GIL, nil, 5000), unreadRow(3842, nil), row(9774, "Late Loader", nil, 4000) })
+  W.QF.startScan(); runScan(W)
+  local db = W.QF.db
+  eq(db.snap.F.u, "3842:?", "a price unknown")
+  W.advance(1000)
+  W.rows = fillers()
+  W.QF.startScan(); runScan(W)
+  eq(db.sales.F["3842"], nil, "the item is not paired after a scan with an unknown price")
+  eq(db.sales.F["9774"], W.QF.today() .. ":4000", "the others are")
+  -- a saved u from before (ids only) reads as unknown: that item waits one scan
+  W.advance(1000)
+  W.rows = plus(fillers(), { row(3842, GIL, nil, 5000), row(9774, "Late Loader", nil, 4000) })
+  W.QF.startScan(); runScan(W)
+  db.snap.F.u = "3842"
+  W.advance(1000)
+  W.rows = fillers()
+  W.QF.startScan(); runScan(W)
+  eq(db.sales.F["3842"], nil, "a legacy entry pairs nothing")
+  eq(#W.Core.salesList(db.sales.F["9774"], W.QF.today()), 2, "the item not on the list pairs")
+  eq(db.snap.F.u, "", "rewritten in the new form")
+  -- this scan's unread row with no price: the last scan's 5000 is gone, but the item is not paired
+  W.advance(1000)
+  W.rows = plus(fillers(), { row(3842, GIL, nil, 5000), row(9774, "Late Loader", nil, 4000) })
+  W.QF.startScan(); runScan(W)
+  W.advance(1000)
+  W.rows = plus(fillers(), { unreadRow(3842, nil) })
+  W.QF.startScan(); runScan(W)
+  eq(db.sales.F["3842"], nil, "an unknown price this scan: not paired either")
+  eq(#W.Core.salesList(db.sales.F["9774"], W.QF.today()), 3, "the others pair")
+  eq(db.snap.F.u, "3842:?")
+end)
+
 T("2a layers 1 and 2 from scan data: the snapshot's listings less asks and the judged one; snipes stored, not valued", function()
   local W = login(newWorld(nil))
   W.fire("AUCTION_HOUSE_SHOW")
@@ -1649,21 +1777,39 @@ T("2a suffix factors: 10+ samples per type and name; the Snipe row (by sfxId), t
   QF.fair = fair
   local sfx = QF.db.sfx.F["4.4"]
   eq(sfx and sfx["of the Knight"], "1.50:10"); eq(sfx["of the Bear"], "1.00:10")
-  eq(judged, (QF.market("41001:b12755")), "the scan judge applies the factor")
-  ok(judged ~= QF.fair("41001", 41001, nil, 15000, QF.factsFor(41001, nil, nil, true)).v, "without the suffix: another value")
+  -- the scan judge prices the key by its suffix: its one listing is the judged one, so the 9 similar Knights decide
+  eq(judged, (QF.market("41001:b12755")), "the scan judge: the same value as QF.market (its listing left out or not)")
+  eq(judged, 15000)
+  eq(QF.fair("41001", 41001, nil, 15000, QF.factsFor(41001, nil, nil, true)).v, 10000,
+    "without the suffix: the other suffixes, each over its factor (no suffix is 1)")
   local fx = QF.factsFor(41001)
   fx.sfx = QF.db.sfxId[14334] -- what Snipe's judge does with a row's itemSuffix id
   local f = QF.fair("41001", 41001, nil, 9000, fx)
-  eq(f.factor, 1.5); eq(f.sfx, "of the Knight"); eq(f.v, 15000, "the 10000 fair value x 1.5")
+  eq(f.factor, 1.5); eq(f.sfx, "of the Knight"); eq(f.v, 15000, "this key and the similar Knights at 15000")
+  eq(f.layer, "item"); eq(f.nsim, 9)
   eq((QF.market("41001:b12755")), 15000, "QF.market by the link key's suffix"); eq((QF.market("41001")), 10000)
   eq(QF.db.sfx.F["4.1"] and QF.db.sfx.F["4.1"]["of the Knight"], "1.00:10", "factors kept per armor or weapon type")
-  eq((QF.market("42001:b12755")), 10000, "a cloth Knight takes cloth's factor, not plate's 1.50")
+  eq((QF.market("42001:b12755")), 10000, "a cloth Knight is priced by cloth Knights")
   local s = tooltipLines(W, link(41001, "Plate 41001 of the Knight", 12755))
   ok(s:find("Fair value=1g 50s · Some evidence", 1, true), s)
-  ok(s:find("Typical=1g 00s - 1g 00s", 1, true), "the middle half of T: " .. s)
-  ok(s:find("At last scan=3 listed (all suffixes)", 1, true), "a fresh snapshot: its listings")
-  ok(s:find("Suffix=of the Knight plate usually lists at 150% of the price of other suffixes", 1, true), s)
+  ok(s:find("Typical=1g 50s - 1g 50s", 1, true), "the middle half of the same-suffix values: " .. s)
+  ok(s:find("Listed=1 of the Knight at your last scan (3 all suffixes)", 1, true), "a fresh snapshot: its listings: " .. s)
+  ok(s:find("Yours=none yet", 1, true), s); ok(s:find("Mostly=this item of the Knight: 1 listed from 1g 50s", 1, true), s)
+  eq(s:find("Suffix=", 1, true), nil, "this item drove it: no factor line")
   eq(tooltipLines(W, link(41001, "Plate 41001 of the Bear", 12722)):find("Suffix", 1, true), nil, "a factor of 1.00: no line")
+  -- no Knight listed anywhere: other suffixes scaled to the Knight drive it, and the tooltip names the factor
+  for _, id in ipairs(ids) do
+    QF.db.snap.F.i[tostring(id)] = QF.db.snap.F.i[tostring(id)]:gsub("b12755=[^;]*;?", ""):gsub(";$", "")
+  end
+  QF.fairChanged()
+  local o = select(5, QF.market("41001:b12755"))
+  eq(o.layer, "other"); eq(o.v, 15000, "10000 x 1.50"); eq(o.ev, "Thin")
+  eq(QF.fairSources(o), "other suffixes, scaled to the Knight")
+  eq(QF.fairSources(o, true), 'Mostly other suffixes of this and similar items, scaled to the Knight ("of the Knight" plate lists at '
+    .. "150% of other suffixes)")
+  s = tooltipLines(W, link(41001, "Plate 41001 of the Knight", 12755))
+  ok(s:find("Listed=none of the Knight at your last scan (2 all suffixes)", 1, true), s)
+  ok(s:find("Suffix=of the Knight plate usually lists at 150% of the price of other suffixes", 1, true), s)
   W.printed = {}
   W.env.SlashCmdList.QUICKFLIPS("stats")
   ok(W.said("suffix factors: 6 suffix and type pairs with 10+ samples"), "stats")
@@ -1888,32 +2034,41 @@ local function charged(w, names)
     end
   end
 end
-local UNITS = { "snapDiff", "snapEncode", "commitDay", "sfxFactor", "trimHistory", "itemDecode", "usual" }
-
-T("2a index: verdicts before any job tick, mid-way and after are the same; the usual phase runs again after a scan", function()
-  local ids, items, h = {}, {}, {}
+local UNITS = { "snapDiff", "snapEncode", "commitDay", "sfxFactor", "trimHistory", "itemDecode", "snapDecode" }
+local B36 = "0123456789abcdefghijklmnopqrstuvwxyz"
+local function b36(n) local s = "" repeat local d = n % 36; s = B36:sub(d + 1, d + 1) .. s; n = (n - d) / 36 until n == 0 return s end
+-- 20 plate legs at levels 48-52, each with 4 listings without a suffix at the scan (now): the gear model's views
+local function indexWorld(base)
+  local ids, items, snap = {}, {}, {}
   local today = math.floor(1795549090 / 86400)
   for i = 1, 20 do
-    ids[i] = 42000 + i
+    ids[i] = base + i
     items[ids[i]] = "4:4:7:2:" .. (48 + i % 5) .. ":" .. (53 + i % 5) .. "::"
-    h[tostring(ids[i])] = today .. ":" .. (20000 + i * 1000) .. ":" .. (20000 + i * 1000) .. ":4"
+    local t = b36((20000 + i * 1000) * 4)
+    snap[tostring(ids[i])] = "0=" .. t .. "," .. t .. "," .. t .. "," .. t
   end
-  local W = newWorld({ items = items, h = { F = h, G = {} }, v = 2, pruned = today })
+  local W = newWorld({ items = items, h = { F = { ["1"] = today .. ":1:1:1" }, G = {} }, v = 2, pruned = today,
+    snap = { F = { t = 1795549090, n = 80, u = "", i = snap } } })
   charged(W, UNITS)
   plateItems(W, ids)
+  return W, ids
+end
+
+T("2a index: verdicts before any job tick, mid-way and after are the same; the keys phase runs again after a scan", function()
+  local W, ids = indexWorld(42000)
   W.fire("ADDON_LOADED", "QuickFlips")
   local function verdicts()
     local out, c = {}, W.QF.ctx()
     for _, id in ipairs(ids) do
       local f = W.QF.fair(tostring(id), id, c, 15000)
       local v = W.QF.verdict(15000, f, W.QF.defaultRule(), c)
-      out[#out + 1] = id .. ":" .. tostring(f.v) .. ":" .. tostring(f.ev) .. ":" .. f.w .. ":" .. tostring(v.star)
+      out[#out + 1] = id .. ":" .. tostring(f.v) .. ":" .. tostring(f.ev) .. ":" .. f.w .. ":" .. (v.star or "-")
     end
     return table.concat(out, " ")
   end
   local a = verdicts() -- QF.needFacts finishes the decode at once
   W.QF.fairChanged()
-  W.tick(); W.tick() -- 10 units of the usual phase
+  W.tick(); W.tick() -- 10 units of the keys phase
   local b = verdicts()
   drain(W)
   eq(verdicts(), a, "after the job"); eq(b, a, "mid-way")
@@ -1923,42 +2078,35 @@ T("2a index: verdicts before any job tick, mid-way and after are the same; the u
   W.QF.startScan(); runScan(W, true)
   local n = 0
   for _, f in ipairs(W.frames) do if f.scripts.OnUpdate then n = n + 1 end end
-  eq(n, 1, "the job's usual phase restarted by the scan")
+  eq(n, 1, "the job's keys phase restarted by the scan")
   ok(drain(W) >= 1, "it runs")
   clearItems(ids)
 end)
 
-T("2a index: a memo wipe mid-way through the usual phase makes it read the asks again", function()
-  local ids, items, h, asks = {}, {}, {}, {}
-  local today = math.floor(1795549090 / 86400)
-  for i = 1, 20 do
-    ids[i] = 42100 + i
-    items[ids[i]] = "4:4:7:2:50:55::"
-    h[tostring(ids[i])] = today .. ":" .. (20000 + i * 1000) .. ":" .. (20000 + i * 1000) .. ":4"
-    asks[ids[i]] = { 20000 + i * 1000 } -- an open post at each item's newest median: no usual price
-  end
-  local W = newWorld({ items = items, h = { F = h, G = {} }, v = 2, pruned = today })
-  charged(W, UNITS)
-  plateItems(W, ids)
-  local usual, calls = W.Core.usual, 0
-  W.Core.usual = function(...) calls = calls + 1; return usual(...) end
+T("2a index: a memo wipe mid-way through the keys phase makes it read the ledger again", function()
+  local W, ids = indexWorld(42100)
+  local decode, calls = W.Core.snapDecode, 0
+  W.Core.snapDecode = function(...) calls = calls + 1; return decode(...) end
   W.fire("ADDON_LOADED", "QuickFlips")
   for _ = 1, 100 do if calls > 0 then break end W.tick() end
-  ok(calls > 0 and calls < 20, "mid-way through the usual phase: " .. calls)
-  W.QF.ledger = function() return { asks = asks, sales = {} } end -- posts logged now (onLog wipes the memos)
+  ok(calls > 0 and calls < 20, "mid-way through the keys phase: " .. calls)
+  local outs = {} -- a sale of each at 30000 logged now (onLog wipes the memos)
+  for _, id in ipairs(ids) do outs[id] = { { key = tostring(id), ask = 30000, out = "sold", t = W.time } } end
+  W.QF.ledger = function() return { asks = {}, sales = {}, outs = outs } end
   W.QF.fairChanged()
   drain(W)
   local function verdicts()
     local out, c = {}, W.QF.ctx()
     for _, id in ipairs(ids) do
       local f = W.QF.fair(tostring(id), id, c, 15000)
-      out[#out + 1] = id .. ":" .. tostring(f.v) .. ":" .. f.wm
+      out[#out + 1] = id .. ":" .. tostring(f.v) .. ":" .. f.own.ns
     end
     return table.concat(out, " ")
   end
   local a = verdicts()
   W.QF.fairChanged()
   eq(a, verdicts(), "the memos the job filled are the ones computed now")
+  eq(select(2, a:gsub(":1", "")), 20, "each with its sale: " .. a)
   W.QF.ledger = nil
   clearItems(ids)
 end)
@@ -1993,7 +2141,8 @@ T("2a 5 ms slices: scan rows, commit (the snapshot write), factors, upkeep and i
   end
   W.fire("ADDON_LOADED", "QuickFlips")
   local worst, n = frames(function() return not busy() end)
-  ok(worst <= 5, "login job: a frame spent " .. worst .. " ms"); ok(n >= 30, "login job in " .. n .. " frames")
+  ok(worst <= 5, "login job: a frame spent " .. worst .. " ms")
+  ok(n >= 24, "login job in " .. n .. " frames (40 items' facts, 80 history keys; no snapshot for the keys phase yet)")
   eq(db.v, 2)
   W.fire("AUCTION_HOUSE_SHOW")
   W.rows = knightRows(ids)
@@ -2006,8 +2155,8 @@ T("2a 5 ms slices: scan rows, commit (the snapshot write), factors, upkeep and i
   local rows = knightRows(ids)
   for i = #rows, 1, -3 do table.remove(rows, i) end -- every Wolf listing sold: a pair with sales
   W.rows = rows
-  local usual, calls = W.Core.usual, 0
-  W.Core.usual = function(...) calls = calls + 1; return usual(...) end
+  local liveView, calls = W.Core.liveView, 0 -- the keys phase's per-key work (a scan's judge reads none while rows come)
+  W.Core.liveView = function(...) calls = calls + 1; return liveView(...) end
   local commitDay, commits = W.Core.commitDay, 0
   W.Core.commitDay = function(...) commits = commits + 1; return commitDay(...) end
   reads = 0
@@ -2035,9 +2184,317 @@ T("2a 5 ms slices: scan rows, commit (the snapshot write), factors, upkeep and i
   ok(walked > #ids, "the prevkeys walk visited the old snapshot: " .. walked)
   ok(mid >= 2, "frames that ended mid-commit: " .. mid)
   ok(worst <= 5, "paired scan: a frame spent " .. worst .. " ms"); eq(W.QF.scanPair.sales, 40)
-  eq(during, 0, "the job's pending usual phase ran nothing while the scan read rows")
+  eq(during, 0, "the job's pending keys phase ran nothing while the scan read rows")
   ok(drain(W) > 0, "it runs after the scan"); ok(calls > 0)
   clearItems(ids)
+end)
+
+-- The suffix-first fair value through Data.lua (docs/V2_SELL_FOCUS_SPEC.md 23) -------------------------------------
+-- The screenshot case (tests/fixtures/sell_case.lua): the saved data's keys of Emerald Breastplate's group, a part
+-- "x<n>" named for each suffix, your outcomes through QF.ledger's outs. Returns the world and the judged link key.
+local CASE = dofile(root .. "/tests/fixtures/sell_case.lua")
+local function caseWorld()
+  local items, snapI, parts, outs = {}, {}, {}, {}
+  local function partOf(name)
+    if name == "0" then return "0" end
+    if not parts[name] then
+      local n = 0
+      for _ in pairs(parts) do n = n + 1 end
+      parts[name] = "x" .. (n + 1)
+    end
+    return parts[name]
+  end
+  local W = newWorld({ h = { F = { ["1"] = math.floor(CASE.t / 86400) .. ":1:1:1" }, G = {} },
+    lvlCheck = { n = 100, req = CASE.mode == "req" and 100 or 0, ilvl = CASE.mode == "ilvl" and 100 or 0 } })
+  login(W)
+  local QF, C = W.QF, W.Core
+  W.time = CASE.t
+  for _, it in ipairs(CASE.items) do
+    items[it.id] = it.facts
+    local groups = {}
+    for name, k in pairs(it.keys) do
+      local part = partOf(name)
+      if part ~= "0" then QF.learnSuffix("Item " .. name, "Item", nil, it.id .. ":" .. part) end
+      groups[part] = {}
+      for _, p in ipairs(k.prices) do table.insert(groups[part], p * 4) end
+      for _, o in ipairs(k.outs) do
+        outs[it.id] = outs[it.id] or {}
+        table.insert(outs[it.id], { key = it.id .. ":" .. part, ask = o.ask, out = o.out, t = o.t })
+      end
+    end
+    snapI[tostring(it.id)] = C.snapEncode(groups)
+  end
+  QF.db.items, QF.db.snap.F = items, { t = CASE.scan, n = 1, u = "", i = snapI }
+  QF.db.sfx.F = { [CASE.ty] = CASE.factor }
+  QF.loadItems()
+  QF.ledger = function() return { asks = {}, sales = {}, cancels = {}, outs = outs, byName = {} } end
+  QF.fairChanged()
+  W.colorblind = true
+  return W, CASE.id .. ":" .. partOf(CASE.sfx)
+end
+
+T("23 the screenshot case: 9g 76s from the saved data; the browse row's 3 from 6g 83s gives 8g 34s, Suggested and Quick 6g 82s; an item search's 3 give 7g 55s", function()
+  local W, key = caseWorld()
+  local QF, C = W.QF, W.Core
+  local sent = W.count("C_AuctionHouse.SendBrowseQuery") + W.count("C_AuctionHouse.SendSearchQuery")
+  local v, ev, w, _, f = QF.market(key)
+  eq(v, 97600, "the saved data only (today's model: 12g 83s)"); eq(ev, "Some"); eq(f.layer, "item")
+  eq(f.key.n, 2); eq(f.key.scan, true); eq(f.own.ne, 0, "the two 12g 57s expiries sit above it: unused"); eq(f.nsim, 3)
+  eq(QF.fairSources(f, true), "Mostly this item of the Knight (61%): 2 listed from 9g 49s at your last scan, 17 h ago · similar "
+    .. "items of the Knight 29% (3, req. 52-58) · other suffixes 10%")
+  -- Check nearby now's answer: this key's row (3 from 6g 83s) is recorded and is its newest view
+  QF.recordLive(CASE.id, "of the Knight", { 68300 }, 3)
+  eq(QF.db.live.F[tostring(CASE.id)]["of the Knight"], CASE.t .. ":3:68300", "one price: a browse row shows its cheapest")
+  v, ev, w, _, f = QF.market(key)
+  eq(v, 83400, "8g 34s"); eq(ev, "Some"); eq(f.layer, "item"); eq(f.key.n, 3); eq(f.key.scan, nil)
+  eq(QF.fairSources(f), "this item of the Knight: 3 listed from 6g 83s")
+  local long = QF.fairSources(f, true)
+  eq(long, "Mostly this item of the Knight (50%): 3 listed from 6g 83s, checked 0 min ago · similar items of the Knight 37% "
+    .. "(3, req. 52-58) · other suffixes 13%")
+  eq(long:find("12g 57s", 1, true), nil, "the expiries above it are not named")
+  -- Sell's pricing on it (rule 214): the browse row, yours out; another item with the suffix at 11g 37s 99c
+  local r = C.sellPrice({ fair = v, L = { { p = 68300, n = 3, same = true, base = true }, { p = 113799, same = true } },
+    markup = 0.97, basis = 41839, vendor = 16204, cut = 0.05, copperOK = true })
+  local pts = {}
+  for _, x in ipairs(C.sellChoices(r)) do pts[x[1]] = x[2] end
+  eq(pts.suggested, 68200, "6g 82s"); eq(pts.quick, 68200)
+  -- the same value everywhere with no listing judged: Sell (QF.market), the tooltip, QF.fair as Snipe calls it
+  local fx = QF.factsFor(CASE.id)
+  fx.sfx = "of the Knight"
+  eq(QF.fair(tostring(CASE.id), CASE.id, QF.ctx(), nil, fx).v, v, "QF.fair")
+  -- a Snipe row at that listing's price: it leaves its own view (none left), so the similar items and the rest price it
+  local judged = QF.fair(tostring(CASE.id), CASE.id, QF.ctx(), 68300, fx)
+  eq(judged.key.view, nil); eq(judged.layer, "similar"); ok(judged.v > v, judged.v)
+  eq(QF.fair(tostring(CASE.id), CASE.id, QF.ctx(), 68301, fx).v, v, "another price takes nothing out")
+  -- a context with no ledger (Ideas' other house) reads the keys without your outcomes, then yours come back
+  local bare = { house = "F", today = QF.today(), simX = 3, copperOK = true, asks = {}, sales = {} }
+  local without = QF.fair(tostring(CASE.id), CASE.id, bare, nil, fx)
+  ok(without.v ~= v, "no outcomes: another value " .. tostring(without.v)); eq(without.key.outs, nil)
+  eq(QF.fair(tostring(CASE.id), CASE.id, QF.ctx(), nil, fx).v, v, "the keys memo follows the ledger it was built for")
+  -- an item search's answer instead: every price, weight 3
+  QF.recordLive(CASE.id, "of the Knight", { 68300, 68300, 68300 }, 3)
+  v, ev = QF.market(key)
+  eq(v, 75500, "7g 55s"); eq(ev, "Solid")
+  eq(W.count("C_AuctionHouse.SendBrowseQuery") + W.count("C_AuctionHouse.SendSearchQuery"), sent, "nothing sent")
+  QF.ledger = nil
+end)
+
+T("226 scan-detected sales join their key's outcomes as sold; one under half the key's view is a snipe and stays out", function()
+  local W, key = caseWorld()
+  local QF = W.QF
+  local part, today = key:match("^%d+:(.+)$"), QF.today()
+  local _, _, _, _, f0 = QF.market(key)
+  local ns0, view = f0.own.ns, f0.key.view.m
+  QF.db.sales.F[tostring(CASE.id)] = today .. ":" .. math.floor(view / 2) - 1 .. ":" .. part .. "," .. today .. ":90000:" .. part
+  QF.fairChanged()
+  local _, _, _, _, f = QF.market(key)
+  eq(f.own.ns, ns0 + 1, "the 9g sale joins; the one under half the view does not")
+  local seen = 0
+  for _, o in ipairs(f.key.outs) do if o.out == "seen" then seen = seen + 1; eq(o.ask, 90000); eq(o.t, today * 86400 + 43200) end end
+  eq(seen, 1)
+  ok(f.v ~= f0.v, "it moves the value: " .. tostring(f0.v) .. " -> " .. tostring(f.v))
+  ok(QF.fairSources(f, true):find(". 1 sold by others at your scans (from 9g 00s)", 1, true), QF.fairSources(f, true))
+  ok(QF.fairSources(f):find("; 1 seen sold", 1, true), QF.fairSources(f))
+  ok(not QF.fairSources(f, true):find("expired", 1, true), "a seen sale is never read as an expiry")
+  -- the tooltip on this key's link (its suffix by a bonus part) says so on its own line (spec 23.4)
+  QF.learnSuffix("Item of the Knight", "Item", nil, CASE.id .. ":b12755")
+  local lnk = link(CASE.id, "Item of the Knight", 12755)
+  local s = tooltipLines(W, lnk)
+  ok(s:find("Others sold=1 seen at your scans (14 days, this suffix)", 1, true), s)
+  ok(s:find("Yours=2 expired (14 days, this suffix)", 1, true), "a seen sale is not one of yours: " .. s)
+  -- exactly half is not a snipe
+  QF.db.sales.F[tostring(CASE.id)] = today .. ":" .. math.ceil(view / 2) .. ":" .. part
+  QF.fairChanged()
+  _, _, _, _, f = QF.market(key)
+  eq(f.own.ns, ns0 + 1, "a sale at half the view joins")
+  QF.db.sales.F[tostring(CASE.id)] = nil
+  QF.fairChanged()
+  eq(tooltipLines(W, lnk):find("Others sold", 1, true), nil, "no sale seen: no line")
+  QF.ledger = nil
+end)
+
+T("23 a recorded answer ages from its own time: its weight decays and the words say when it was checked", function()
+  local W, key = caseWorld()
+  local QF = W.QF
+  QF.recordLive(CASE.id, "of the Knight", { 68300 }, 3)
+  local v0 = QF.market(key)
+  W.time = W.time + 6 * 3600
+  QF.fairChanged()
+  local v, _, _, _, f = QF.market(key)
+  eq(f.key.t, CASE.t, "dated at its answer, not at the reading")
+  ok(QF.fairSources(f, true):find("3 listed from 6g 83s, checked 6 h ago", 1, true), QF.fairSources(f, true))
+  ok(v > v0, "6 h older, it weighs less: the saved data pulls the value back up from " .. v0 .. " (" .. v .. ")")
+  W.time = W.time - 6 * 3600
+  QF.ledger = nil
+end)
+
+T("Snipe's unknown suffix ('?'): an item listed with suffixes is priced on them at factor 1, said plainly; one without any is no suffix", function()
+  local W = caseWorld()
+  local QF = W.QF
+  local fx = QF.factsFor(CASE.id)
+  fx.sfx = "?"
+  local f = QF.fair(tostring(CASE.id), CASE.id, QF.ctx(), 60000, fx)
+  eq(f.name, "?"); eq(f.layer, "other", "no key and no similar item has it: the other suffixes alone"); eq(f.factor, 1)
+  eq(f.key, nil); eq(f.nsim, 0); eq(f.ev, "Thin")
+  eq(f.v, math.floor(f.p0) - math.floor(f.p0) % 100, "the base value: P0 at factor 1")
+  eq(QF.fairSources(f), "other suffixes (its own suffix is unknown)")
+  eq(QF.fairSources(f, true), "Mostly other suffixes of this and similar items (its own suffix is unknown)")
+  f.v, f.why, f.layer = nil, "none", nil
+  eq(QF.fairWhy(f), "No price: its suffix is unknown, and no other suffix to go by")
+  QF.ledger = nil
+  -- an item the data shows only without a suffix: "?" is no suffix, the same value as for none
+  local meds = { [60000] = { req = 50 } }
+  for i = 1, 3 do meds[60000 + i] = { req = 50, p = 100000 } end
+  local P = plateWorld(meds)
+  for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = 4, 7 end
+  local q = P.QF.factsFor(60001)
+  q.sfx = "?"
+  local g = P.QF.fair("60001", 60001, nil, nil, q)
+  eq(g.name, "0"); eq(g.v, P.QF.fair("60001", 60001).v)
+  for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = nil, nil end
+end)
+
+T("23 db.live: a scan drops the answers older than it and keeps a newer one; the newest view wins until then", function()
+  local meds = { [60000] = { req = 50 } }
+  for i = 1, 3 do meds[60000 + i] = { req = 50, p = 100000 } end
+  local P = plateWorld(meds)
+  local QF = P.QF
+  for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = 4, 7 end
+  P.env.C_Item.GetItemInfoInstant = function(id) if ITEMS[id] then return id, "", "", "", 0, ITEMS[id], id >= 60000 and 4 or 0 end end
+  eq(QF.fair("60001", 60001).key.scan, true, "the scan's view")
+  QF.recordLive(60001, "0", { 90000 }, 2)
+  eq(QF.db.live.F["60001"]["0"], P.time .. ":2:90000")
+  local f = QF.fair("60001", 60001)
+  eq(f.key.n, 2, "a recorded answer replaces the scan's view of that key"); eq(f.key.scan, nil); eq(f.key.prices[1], 90000)
+  QF.recordLive(60001, "of the Bear", {}, 0)
+  eq(QF.db.live.F["60001"]["of the Bear"], nil, "no price: nothing written")
+  QF.recordLive(99999, "0", { 5 }, 1)
+  eq(QF.db.live.F["99999"], nil, "not gear: nothing written")
+  P.advance(60)
+  P.fire("AUCTION_HOUSE_SHOW")
+  local rows = { item(60000, 20000) }
+  for i = 1, 3 do rows[#rows + 1] = item(60000 + i, 50000) end
+  P.rows = rows
+  QF.db.live.G["60001"] = { ["0"] = (P.time - 86400) .. ":1:1000" } -- the other house's answer: not this scan's
+  QF.startScan()
+  QF.recordLive(60003, "0", { 71000 }, 1) -- an answer in the scan's start second: kept too
+  P.time = P.time + 1
+  local at = P.time
+  QF.recordLive(60002, "0", { 70000 }, 1) -- an answer while the scan reads: newer than its start
+  runScan(P)
+  eq(QF.db.live.F["60001"], nil, "older than the scan: dropped")
+  eq(QF.db.live.G["60001"]["0"], (at - 1 - 86400) .. ":1:1000", "a scan of F leaves G's answers")
+  QF.db.live.G = {}
+  eq(QF.db.live.F["60002"]["0"], at .. ":1:70000", "newer than the scan: kept"); eq(QF.db.snap.F.t, at - 1)
+  eq(QF.db.live.F["60003"]["0"], (at - 1) .. ":1:71000", "recorded in the scan's start second: kept")
+  eq(QF.fair("60001", 60001).key.scan, true, "the new scan's view"); eq(QF.fair("60001", 60001).key.prices[1], 50000)
+  eq(QF.fair("60002", 60002).key.n, 1, "the answer after the scan's start still wins")
+  for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = nil, nil end
+end)
+
+T("23 db.live at login: answers over 3 days old go in the upkeep, a bad string goes, the count is kept: at 3000 keys a new key is skipped, a key there still updates", function()
+  local today = math.floor(1795549090 / 86400)
+  local old, recent, items, live = 1795549090 - 3 * 86400 - 60, 1795549090 - 2 * 86400, {}, {}
+  for i = 1, 1000 do
+    items[80000 + i] = "4:4:7:2:50:55::"
+    live[tostring(80000 + i)] = { ["0"] = recent .. ":1:5000", ["of the Bear"] = recent .. ":2:6000,6100", ["of the Owl"] = recent .. ":1:7000" }
+  end
+  items[81001] = "4:4:7:2:50:55::"
+  live["80001"]["0"] = old .. ":1:5000" -- 3 days and a minute: the upkeep's
+  live["80002"]["0"] = "garbage"
+  local W = newWorld({ items = items, live = { F = live, G = {} }, h = { F = { ["1"] = today .. ":1:1:1" }, G = {} }, v = 2, pruned = today - 1 })
+  login(W)
+  local QF = W.QF
+  eq(QF.db.live.F["80001"]["0"], nil, "over 3 days: gone"); eq(QF.db.live.F["80002"]["0"], nil, "a string that does not decode: gone")
+  eq(QF.db.live.F["80003"]["0"], recent .. ":1:5000", "2 days: kept")
+  W.printed = {}
+  W.env.SlashCmdList.QUICKFLIPS("stats")
+  local line
+  for _, l in ipairs(W.printed) do if l:find("saved data", 1, true) then line = l end end
+  ok(line and line:find("live 2998 keys", 1, true), tostring(line))
+  QF.recordLive(80003, "of the Bear", { 6500 }, 1) -- keys already there, answered again: the count stays 2998
+  QF.recordLive(80004, "of the Bear", { 6500 }, 1)
+  QF.recordLive(81001, "0", { 1000 }, 1)
+  QF.recordLive(81001, "of the Bear", { 1000 }, 1)
+  QF.recordLive(81001, "of the Owl", { 1000 }, 1)
+  eq(QF.db.live.F["81001"]["of the Owl"], nil, "2998 + 2 = 3000: the third new key is skipped")
+  eq(QF.db.live.F["81001"]["0"], W.time .. ":1:1000"); eq(QF.db.live.F["81001"]["of the Bear"], W.time .. ":1:1000",
+    "the two under the cap are written")
+  QF.recordLive(80003, "0", { 4000 }, 3)
+  eq(QF.db.live.F["80003"]["0"], W.time .. ":3:4000", "a key already there still updates at the cap")
+  QF.recordLive(80001, "0", { 4000 }, 3) -- this key was pruned: new again, past the cap
+  eq(QF.db.live.F["80001"]["0"], nil)
+end)
+
+T("23 db.live at a same-day login (no upkeep): the count is still taken, so at 2999 keys one new key is written and the next skipped", function()
+  local today = math.floor(1795549090 / 86400)
+  local recent, items, live = 1795549090 - 3600, {}, {}
+  for i = 1, 1000 do
+    items[80000 + i] = "4:4:7:2:50:55::"
+    live[tostring(80000 + i)] = { ["0"] = recent .. ":1:5000", ["of the Bear"] = recent .. ":2:6000,6100", ["of the Owl"] = recent .. ":1:7000" }
+  end
+  live["80001"]["0"] = nil -- 2999 keys
+  items[81001] = "4:4:7:2:50:55::"
+  local W = newWorld({ items = items, live = { F = live, G = {} }, h = { F = { ["1"] = today .. ":1:1:1" }, G = {} }, v = 2, pruned = today })
+  login(W)
+  local QF = W.QF
+  QF.recordLive(81001, "0", { 1000 }, 1)
+  QF.recordLive(81001, "of the Bear", { 1000 }, 1)
+  eq(QF.db.live.F["81001"]["0"], W.time .. ":1:1000", "the 3000th key: written")
+  eq(QF.db.live.F["81001"]["of the Bear"], nil, "the 3001st: skipped")
+  local n = 0
+  for _, keys in pairs(QF.db.live.F) do for _ in pairs(keys) do n = n + 1 end end
+  eq(n, 3000)
+end)
+
+T("23 db.live's saved size stays under 145 KB a house: a write that would grow it past that is skipped, a smaller one is not", function()
+  local svSize = dofile(root .. "/tests/tools/sv_size.lua")
+  local items = {}
+  for i = 1, 2000 do items[82000 + i] = "4:4:7:2:50:55::" end
+  local W = login(newWorld({ items = items }))
+  local QF = W.QF
+  local ten = { 123456, 123457, 123458, 123459, 123460, 123461, 123462, 123463, 123464, 123465 }
+  local n = 0
+  for i = 1, 2000 do
+    QF.recordLive(82000 + i, "of the Bear", ten, 12)
+    if not QF.db.live.F[tostring(82000 + i)] then break end
+    n = n + 1
+  end
+  local bytes = svSize({ live = { F = QF.db.live.F } }) - svSize({ live = { F = {} } })
+  ok(n > 1000 and n < 2000, "written until the cap: " .. n); ok(bytes <= 145000 and bytes > 144000, "saved bytes " .. bytes)
+  QF.recordLive(82001, "of the Bear", { 5000 }, 1)
+  eq(QF.db.live.F["82001"]["of the Bear"], W.time .. ":1:5000", "a smaller answer for a key there: written")
+  QF.recordLive(82001, "of the Owl", ten, 12)
+  eq(QF.db.live.F["82001"]["of the Owl"], nil, "a new key that would pass the cap: skipped")
+  print(("db.live at its byte cap: %d keys of 10 prices, %d bytes saved"):format(n, bytes))
+  -- over the cap at login (more than 145 KB saved): a key may still shrink, never grow
+  local over = {}
+  for i = 1, 1400 do over[tostring(82000 + i)] = { ["of the Bear"] = W.time .. ":12:" .. table.concat(ten, ",") } end
+  local X = login(newWorld({ items = items, live = { F = over, G = {} } }))
+  X.QF.recordLive(82001, "of the Bear", { 5000 }, 1)
+  eq(X.QF.db.live.F["82001"]["of the Bear"], X.time .. ":1:5000", "over the cap: a smaller answer is written")
+  X.QF.recordLive(82002, "of the Bear", { 1000001, 1000002, 1000003, 1000004, 1000005, 1000006, 1000007, 1000008, 1000009,
+    1000010 }, 120) -- 7-digit prices: a longer string than the 6-digit one there
+  eq(X.QF.db.live.F["82002"]["of the Bear"], W.time .. ":12:" .. table.concat(ten, ","), "a bigger one is not")
+  -- under the cap at login, then more answers: the login's count holds every saved byte, so the cap still holds
+  local some = {}
+  for i = 1, 600 do some[tostring(82000 + i)] = { ["of the Bear"] = W.time .. ":12:" .. table.concat(ten, ",") } end
+  local Y = login(newWorld({ items = items, live = { F = some, G = {} } }))
+  for i = 601, 2000 do Y.QF.recordLive(82000 + i, "of the Bear", ten, 12) end
+  bytes = svSize({ live = { F = Y.QF.db.live.F } }) - svSize({ live = { F = {} } })
+  ok(bytes <= 145000 and bytes > 144000, "saved bytes after a login with 600 keys saved, then more answers: " .. bytes)
+end)
+
+T("23 non-gear (no similar-items group): QF.fair is Core.fair over its own listings and sales, as before", function()
+  local P = fixWorld(nil)
+  local QF, C = P.QF, P.Core
+  local today = QF.today()
+  QF.db.h.F["3842"] = today .. ":40000:41000:7"
+  QF.db.items[1] = "4:0:::::"
+  local f = QF.fair("3842", 3842)
+  local want = C.fair({ own = C.ownLayer(QF.db.h.F["3842"], today, nil, nil, nil), scan = {} })
+  eq(f.gear, false); eq(f.v, want.v); eq(f.ev, want.ev); eq(f.w, want.w); eq(f.v, 41000); eq(f.layer, nil)
+  eq(QF.fairSources(f, true), "7 listings at your last scan", "the layered words")
 end)
 
 T("2a /qf stats: snapshot, pair, sales, factors, time left and the saved data's size", function()
@@ -2063,7 +2520,7 @@ T("2a /qf stats: snapshot, pair, sales, factors, time left and the saved data's 
   ok(W.said("sales seen: 1 over 1 items in the last 14 days"), "sales line")
   ok(W.said("suffix factors: 0 suffix and type pairs with 10+ samples"), "factors line")
   ok(W.said("time left (last scan): 1: 7, 2: 8, 3: 8, 4: 6, other: 1"), "time-left line: a value outside 1-4 is other")
-  ok(W.said("saved data: about 0.00 MB (history 0.00, snapshot 0.00, items 0.00, sales 0.00, log 0.00)"), "size line")
+  ok(W.said("saved data: about 0.00 MB (history 0.00, snapshot 0.00, items 0.00, sales 0.00, log 0.00, live 0 keys 0.00)"), "size line")
   ok(W.said("faction AH 2 items"), "base items only")
   -- phase 3: the last Sell post (open check 12), in its three forms
   ok(W.said("last Sell post: none this session"), "no Sell post yet")
@@ -2083,7 +2540,77 @@ T("2a /qf stats: snapshot, pair, sales, factors, time left and the saved data's 
   X.QF.db.log = { { e = ("x"):rep(29989) } }
   X.env.SlashCmdList.QUICKFLIPS("stats")
   ok(X.said("snapshot: 0 listings in 1 groups over 1 items, about 0.05 MB, 0 min ago"), "snapshot size")
-  ok(X.said("saved data: about 0.08 MB (history 0.00, snapshot 0.05, items 0.00, sales 0.00, log 0.03)"), "saved size, log included")
+  ok(X.said("saved data: about 0.08 MB (history 0.00, snapshot 0.05, items 0.00, sales 0.00, log 0.03, live 0 keys 0.00)"), "saved size, log included")
+end)
+
+T("two scans with a post made between them: the second scan's deals leave it out, as Sell, Snipe and the tooltip do", function()
+  local meds = { [60000] = { req = 50 } }
+  for i = 1, 3 do meds[60000 + i] = { req = 50, p = 100000 } end
+  local P = plateWorld(meds)
+  local QF = P.QF
+  for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = 4, 7 end
+  P.env.C_Item.GetItemInfoInstant = function(id) if ITEMS[id] then return id, "", "", "", 0, ITEMS[id], id >= 60000 and 4 or 0 end end
+  local led = { asks = {}, sales = {}, cancels = {}, outs = {}, byName = {}, events = {} }
+  QF.ledger = function() return led end
+  QF.fairChanged()
+  P.advance(3600)
+  P.fire("AUCTION_HOUSE_SHOW")
+  local others = { item(60001, 30000), item(60001, 31000), item(60000, 90000), item(60002, 100000), item(60003, 100000) }
+  P.rows = others
+  QF.startScan(); runScan(P) -- scan 1: no post of yours
+  P.advance(60) -- your post, between the scans
+  led.events = { { e = "post", name = "Item 60001", key = "60001", t = P.time, dur = 3, amt = 150000, qty = 1 } }
+  led.asks = { [60001] = { 150000 } }
+  QF.fairChanged()
+  P.advance(900)
+  P.rows = plus({ item(60001, 150000) }, others)
+  QF.startScan(); runScan(P) -- scan 2: yours is up
+  local fresh = QF.fair("60001", 60001, QF.ctx(), 30000)
+  eq(table.concat(fresh.key.prices, ","), "30000,31000", "yours is not market evidence")
+  local deal
+  for _, d in ipairs(QF.db.scanDeals.list) do if d.key == "60001" then deal = d end end
+  ok(deal, "the 30000 is a deal")
+  eq(deal.market, fresh.v, "the scan's judge gives the same value as a fresh look")
+  QF.ledger = nil
+  for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = nil, nil end
+end)
+
+T("a Snipe batch judging between a scan's apply and its judge (its ctx read before the scan) leaves the scan's deals as they are", function()
+  local meds = { [60000] = { req = 50 } }
+  for i = 1, 3 do meds[60000 + i] = { req = 50, p = 100000 } end
+  local P = plateWorld(meds)
+  local QF = P.QF
+  for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = 4, 7 end
+  P.env.C_Item.GetItemInfoInstant = function(id) if ITEMS[id] then return id, "", "", "", 0, ITEMS[id], id >= 60000 and 4 or 0 end end
+  local led = { asks = {}, sales = {}, cancels = {}, outs = {}, byName = {}, events = {} }
+  QF.ledger = function() return led end
+  QF.fairChanged()
+  P.advance(3600)
+  P.fire("AUCTION_HOUSE_SHOW")
+  local others = { item(60001, 30000), item(60001, 31000), item(60000, 90000), item(60002, 100000), item(60003, 100000) }
+  P.rows = others
+  QF.startScan(); runScan(P) -- scan 1: no post of yours
+  P.advance(60)
+  led.events = { { e = "post", name = "Item 60001", key = "60001", t = P.time, dur = 3, amt = 150000, qty = 1 } }
+  led.asks = { [60001] = { 150000 } }
+  QF.fairChanged()
+  P.advance(900)
+  local batch = QF.ctx() -- Snipe's ctx for a batch, read before scan 2: yours as at scan 1
+  local mineAt = QF.mineAt
+  QF.mineAt = function(c) -- the scan's apply wrote the new snapshot and wiped the memos: the batch judges now
+    QF.fair("60001", 60001, batch, 30000)
+    return mineAt(c)
+  end
+  P.rows = plus({ item(60001, 150000) }, others)
+  QF.startScan(); runScan(P) -- scan 2: yours is up
+  QF.mineAt = mineAt
+  local fresh = QF.fair("60001", 60001, QF.ctx(), 30000)
+  local deal
+  for _, d in ipairs(QF.db.scanDeals.list) do if d.key == "60001" then deal = d end end
+  ok(deal, "the 30000 is a deal")
+  eq(deal.market, fresh.v, "the scan's judge reads yours at its own snapshot, not the batch's")
+  QF.ledger = nil
+  for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = nil, nil end
 end)
 
 print(("%d passed, %d failed"):format(passed, failed))

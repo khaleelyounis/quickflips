@@ -462,17 +462,6 @@ T("near: required level within x when both are known, else item level, else not 
   eq(C.near({ req = 50 }, { ilvl = 50 }, 3), nil, "nothing comparable"); eq(C.near({}, {}, 3), nil)
 end)
 
-T("usual: newest day within 3 days, a day whose median is one of its asks skipped", function()
-  local hs = C.encode({ pt(97, 100, 1000, 5, 0), pt(98, 100, 2000, 5, 0) })
-  eq(C.usual(hs, 99, {}), 2000)
-  eq(C.usual(hs, 99, { 2000 }), 1000, "own-ask median day skipped")
-  eq(C.usual(hs, 99, { 2000, 1000 }), nil)
-  eq(C.usual(C.encode({ pt(97, 1, 1000, 5, 0) }), 99, {}), 1000, "today - 2 is inside")
-  eq(C.usual(C.encode({ pt(97, 1, 1000, 5, 0) }), 100, {}), nil, "today - 3 is not")
-  eq(C.usual(C.encode({ pt(96, 1, 900, 1, 0), pt(98, 1, 2000, 1, 0) }), 100, { 2000 }), nil, "no fallback past 3 days")
-  eq(C.usual(nil, 100, nil), nil)
-end)
-
 T("ownLayer: Lofty, the judged listing, own asks, windows, n >= 3, cap 10", function()
   local o = C.ownLayer(LOFTY_H, 20783, {}, 26969)
   eq(o.v, 63300, "median of daily medians 62,100 and 64,500"); eq(o.n, 3); eq(o.w, 3); eq(o.med, 64500); eq(o.has, true)
@@ -719,40 +708,66 @@ T("nextAction: closed, none, busy, wait 5 s, more, again, then the next search",
   eq(C.nextAction({ i = 0, owned = true, full = false }, true, true, 1, 0), "query", "no current search")
 end)
 
-T("plate fixture: shape, and the pure rules reproduce the hand-computed Plate totals", function()
+-- The Plate replay's world (glue_integration_test): its scan lists every replay row but the injected Lofty, each item's
+-- exact suffix row then filler rows named by the non-Plate suffixes A-Z (the first at the day's minimum unless the
+-- exact row has it, the rest at the median); every suffix's factor 1.00. The suffix model by hand, per Plate row.
+T("plate fixture: shape, and the suffix model reproduces the Plate replay's totals by hand", function()
   local fx = dofile(root .. "/tests/fixtures/plate_items.lua")
   eq(fx.today, 20783); eq(#fx.items, 50); eq(#fx.seen, 44); eq(fx.inject.price, 26969); eq(fx.suffixIds[14333], "of the Defender")
-  local plate = {}
+  local plate, others = {}, {}
   for _, name in pairs(fx.suffixIds) do plate[name] = true end
-  for _, mode in ipairs({ "req", "ilvl" }) do -- ilvl: every required level unknown, the item-level fallback
-    local function lv(it) return { req = mode == "req" and it.req or nil, ilvl = it.ilvl } end
-    local stars, hollow, priced, rows, lofty = {}, 0, 0, 0, nil
-    for _, it in ipairs(fx.items) do
-      eq(it.class == 4 and it.sub == 4 and it.q == 2, true, it.name)
-      local pts = C.decode(it.h)
-      if it.req and it.req >= 45 and it.req <= 60 and pts[#pts] and pts[#pts].d == fx.today then
-        local list = {}
-        for _, x in ipairs(it.listed or { it.exact }) do list[#list + 1] = { x[1], x[2] } end
-        if it.id == fx.inject.id then list[#list + 1] = { fx.suffixIds[fx.inject.suffix], fx.inject.price } end
-        for _, r in ipairs(list) do
-          if plate[r[1]] then
-            local sim = {}
-            for _, m in ipairs(fx.items) do
-              if m.id ~= it.id and m.inv == it.inv and C.near(lv(it), lv(m), 3) then sim[#sim + 1] = C.usual(m.h, fx.today, {}) end
-            end
-            local f = C.fair({ own = C.ownLayer(it.h, fx.today, {}, r[2]), sim = sim })
-            local v = C.verdict(r[2], f, PLATE, { cut = 0.05, deposit = it.vendor and math.floor(it.vendor * 0.2) or 1 })
-            rows, priced = rows + 1, priced + (f.v and 1 or 0)
-            if v.star == "full" then stars[#stars + 1] = r[2] elseif v.star == "hollow" then hollow = hollow + 1 end
-            if r[2] == fx.inject.price then lofty = { f = f, v = v } end
-          end
+  for _, name in ipairs(fx.seen) do if not plate[name] then others[#others + 1] = name end end
+  local factor, t = {}, fx.today * 86400 + 43200
+  for _, name in ipairs(fx.seen) do factor[name] = 1 end
+  local rows, keys = {}, {} -- rows: { item, name, price }; keys[id][name] = its listing prices at the scan
+  for _, it in ipairs(fx.items) do
+    local pts = C.decode(it.h)
+    local p = pts[#pts]
+    if it.req and it.req >= 45 and it.req <= 60 and p and p.d == fx.today then
+      local k = {}
+      keys[it.id] = k
+      local function add(name, price, n, scanned)
+        if scanned then
+          k[name] = k[name] or {}
+          for _ = 1, n do table.insert(k[name], price) end
         end
+        if plate[name] then rows[#rows + 1] = { it = it, name = name, price = price } end
+      end
+      if it.listed then
+        for _, x in ipairs(it.listed) do add(x[1], x[2], x[3], true) end
+        add(fx.suffixIds[fx.inject.suffix], fx.inject.price, 1, false) -- listed after the scan
+      else
+        local e = it.exact
+        if e then add(e[1], e[2], e[3], true) end
+        for j = 1, p.n - (e and e[3] or 0) do add(others[j], (j == 1 and not (e and e[2] == p.min)) and p.min or p.med, 1, true) end
       end
     end
-    table.sort(stars)
-    eq(rows, 24, mode .. " rows"); eq(priced, 23, mode .. " priced"); eq(hollow, 3, mode .. " hollow")
-    eq(table.concat(stars, ","), "9212,9288,12200,12500,20000,21500,26969,28500,29900", mode .. " stars")
-    eq(lofty.f.v, 69900); eq(lofty.f.wm, 4); eq(lofty.f.wo, 3); eq(lofty.v.profit, 36902); eq(lofty.v.pct, 39)
+  end
+  for _, mode in ipairs({ "req", "ilvl" }) do -- ilvl: every required level unknown, the item-level fallback
+    local function lv(it) return { req = mode == "req" and it.req or nil, ilvl = it.ilvl } end
+    local function item(id, judged, price)
+      local out = {}
+      for name, ps in pairs(keys[id] or {}) do out[name] = { view = C.liveView(ps, t, name == judged and price or nil) } end
+      return out
+    end
+    local stars, hollow, priced, lofty = {}, {}, 0, nil
+    for _, r in ipairs(rows) do
+      local it = r.it
+      local items = { item(it.id, r.name, r.price) }
+      for _, m in ipairs(fx.items) do
+        if m.id ~= it.id and m.inv == it.inv and C.near(lv(it), lv(m), 3) then items[#items + 1] = item(m.id) end
+      end
+      local f = C.fairSfx({ t = t, sfx = r.name, items = items, factor = factor })
+      local v = C.verdict(r.price, f, PLATE, { cut = 0.05, deposit = it.vendor and math.floor(it.vendor * 0.2) or 1 })
+      priced = priced + (f.v and 1 or 0)
+      if v.star == "full" then stars[#stars + 1] = r.price elseif v.star == "hollow" then hollow[#hollow + 1] = r.price end
+      if r.price == fx.inject.price then lofty = { f = f, v = v } end
+    end
+    table.sort(stars); table.sort(hollow)
+    eq(#rows, 24, mode .. " rows"); eq(priced, 24, mode .. " priced")
+    eq(table.concat(stars, ","), "", mode .. " no full star: no key with 3 listings' worth of its suffix, or 3 similar items with it")
+    eq(table.concat(hollow, ","), "9288,12200,12500,18000,21500,24000,26969,29800,35000,56000", mode .. " the 10 hollow stars")
+    eq(lofty.f.v, 56100); eq(lofty.f.layer, "other"); eq(lofty.f.ev, "Thin"); eq(lofty.v.profit, 23792); eq(lofty.v.pct, 48)
   end
 end)
 
@@ -882,6 +897,29 @@ T("2a snapDiff: your own listings matched by price, each ask consumed once", fun
   eq(C.snapDiff({ ["0"] = { tk(26969, 3) } }, {}, 3600, { 26970 }).early, 1, "another price is a sale")
   eq(C.snapDiff({ ["0"] = { tk(26969, 3), tk(26969, 3) } }, {}, 3600, { 26969 }).early, 1, "two vanished, one yours")
   eq(C.snapDiff({ ["0"] = { tk(26969, 3) } }, {}, 3600, nil).early, 1, "mine nil")
+end)
+
+T("226 snapDiff: was (the old scan's unread prices) makes a listing read now not new, once per price, across groups; a relist where which is new is unknown", function()
+  local was = { 7000, 7000 }
+  local d = C.snapDiff({ ["0"] = { tk(5000, 3) } }, { ["0"] = { tk(7000, 3) }, b1 = { tk(7000, 2), tk(7000, 1) } }, 600, {}, was)
+  eq(d.new, 1, "two of the three at 7000 were the unread rows"); eq(#was, 2, "read only: the caller's list is kept")
+  eq(d.early, 0, "three new at 7000 for two unread rows: which one is new is unknown, so group 0's 5000 is a relist")
+  local q = C.snapDiff({ A = { tk(500, 3) } }, { A = { tk(600, 3) }, B = { tk(600, 3) } }, 3600, {}, { 600 })
+  eq(#q.sales .. q.new, "01", "A relisted at 600 and B's unread row read at 600: no sale, one new, in either group order")
+  local o = C.snapDiff({ A = { tk(500, 3) } }, { B = { tk(600, 3) } }, 3600, {}, { 600 })
+  eq(#o.sales .. o.new, "10", "the unread row read in another group, alone at its price: A's 500 sold, nothing new")
+  eq(C.snapDiff({}, { ["0"] = { tk(7000, 3) } }, 600, {}, { 7000, 7000 }).new, 0, "more unread rows than new listings: never under 0")
+  local s = C.snapDiff({ ["0"] = { tk(5000, 3) } }, { ["0"] = { tk(7000, 3) } }, 600, {}, { 7000 })
+  eq(s.early, 1, "a row read again does not count as a relist: the vanished 5000 is a sale"); eq(s.new, 0)
+  local r = C.snapDiff({ ["0"] = { tk(5000, 3) } }, { ["0"] = { tk(7000, 3) } }, 600, {}, { 6999 })
+  eq(r.early, 0, "another price: a new listing, so a relist"); eq(r.new, 1)
+  local m = C.snapDiff({ ["0"] = { tk(7000, 1) } }, { ["0"] = { tk(7000, 3) } }, 600, {}, { 7000 })
+  eq(m.new, 0, "a band that rose at an unread price is that row"); eq(m.early, 1, "and the read one at 7000 vanished: sold")
+  local x = C.snapDiff({ ["0"] = { tk(7000, 3) } }, { ["0"] = { tk(7000, 3), tk(7000, 3), tk(7000, 3) } }, 600, {}, { 7000 })
+  eq(x.new, 1, "of two more at an old price, one was the unread row")
+  local a = C.snapDiff({ ["0"] = { tk(5000, 3), tk(6000, 2) } }, { ["0"] = { tk(6000, 2), tk(8000, 3) } }, 600, {})
+  local b = C.snapDiff({ ["0"] = { tk(5000, 3), tk(6000, 2) } }, { ["0"] = { tk(6000, 2), tk(8000, 3) } }, 600, {}, {})
+  eq(a.early .. a.late .. a.new .. #a.sales, b.early .. b.late .. b.new .. #b.sales, "was empty or nil: unchanged")
 end)
 
 T("2a sales: the 10 newest, 14 days, group 0 without its part, oldest first", function()
@@ -1246,7 +1284,8 @@ T("sell: sellPrice on the Sell mockup's rows (6.4)", function()
   local EL = listings({ { { 60000 }, true, true }, { { 60000, 129900 }, false, true },
     { { 26600, 30000, 64200, 64200, 70000, 75000 } }, { { 40000, 40000, 45000 } } })
   r = sell(63400, 32500, EL)
-  eq(r.usual, 79200); eq(r.cheap, 2); eq(r.cap, 70000); eq(r.rival, 60000); eq(r.target, 59900); eq(r.price, 59900, "Emerald 5g 99s")
+  eq(r.usual, 79200); eq(r.cheap, 2); eq(r.cap, 70000); eq(r.rival, nil, "this exact item: 214, not the rival")
+  eq(r.exact, 60000); eq(r.exactN, 1); eq(r.target, 59900); eq(r.price, 59900, "Emerald 5g 99s"); eq(r.quick, 59900)
   k, n, from = C.sellRank(EL, r.price)
   eq(k, 6); eq(n, 13); eq(from, 26600)
 
@@ -1331,6 +1370,193 @@ T("sell: sellChoices floors every point; Quick and Fair need fair value, Your us
   eq(names(C.sellChoices(sell(nil, 31000, HL, { last = 50050, copperOK = false }))), "suggested=44900 usual=50100")
 end)
 
+-- The price fix (ledger 214; docs/V2_SELL_FOCUS_SPEC.md 22): fair 12g 83s, this exact item listed 3 from 6g 83s (a
+-- browse row), another item with the suffix at 11g 37s 99c, cost 4g 18s 39c.
+local CASE_L = { { p = 68300, n = 3, same = true, base = true }, { p = 113799, n = 1, same = true, base = false } }
+local function case(L, more)
+  local o = { fair = 128300, L = L, markup = 1.25, basis = 41839, vendor = 16204, cut = 0.05, copperOK = true }
+  for k, v in pairs(more or {}) do o[k] = v end
+  return C.sellPrice(o)
+end
+local function names(c) local t = {} for i, x in ipairs(c) do t[i] = x[1] .. "=" .. x[2] end return table.concat(t, " ") end
+
+T("sell 214: this exact item listed sets Suggested and Quick 1s under its cheapest, up to 1.25 x fair (D1); floored", function()
+  local r = case(CASE_L)
+  eq(r.exact, 68300); eq(r.exactN, 3, "a browse row counts its n")
+  eq(r.target, 68200); eq(r.price, 68200, "6g 82s, at 53% of fair"); eq(r.quick, 68200, "Quick never above Suggested")
+  eq(r.rival, nil); eq(r.step, nil); eq(r.floor, 44042); eq(r.held, false); eq(r.over, nil)
+  eq(names(C.sellChoices(r)), "quick=68200 fair=128300 suggested=68200 usual=160300")
+  -- the regression guard: without this exact item, another item with the suffix is the rival as before
+  r = case({ CASE_L[2] })
+  eq(r.exact, nil); eq(r.rival, 113799); eq(r.target, 113699); eq(r.price, 113699, "11g 36s 99c"); eq(r.quick, 113699)
+  r = case({ { p = 68300, n = 3, same = false, base = true }, CASE_L[2] })
+  eq(r.exact, nil, "another suffix of the item is not this exact item"); eq(r.price, 113699)
+  r = case({ { p = 70000, same = true, base = true }, { p = 68300, n = 3, same = true, base = true }, CASE_L[2] })
+  eq(r.exact, 68300, "the cheapest, in any order"); eq(r.exactN, 4, "no n counts 1")
+  -- below the floor: held at break-even, Quick too
+  r = case({ { p = 40000, n = 2, same = true, base = true }, CASE_L[2] })
+  eq(r.target, 39900); eq(r.held, true); eq(r.price, 44042, "break-even 4g 40s 42c")
+  eq(names(C.sellChoices(r)), "quick=44042 fair=128300 suggested=44042 usual=160300")
+  -- above fair, up to 1.25 x fair (160375 here): still 1s under it; Quick stays the lower (fair)
+  r = case({ { p = 160375, n = 1, same = true, base = true } })
+  eq(r.exact, 160375, "exactly 1.25 x fair is followed"); eq(r.target, 160275); eq(r.quick, 128300); eq(r.over, nil)
+  -- D1: over 1.25 x fair it is not followed: the price is as without it (your usual here), r.over says why
+  r = case({ { p = 160376, n = 1, same = true, base = true } })
+  eq(r.exact, nil); eq(r.exactN, nil); eq(r.over, 160376); eq(r.target, 160300, "your usual 1.25 x fair"); eq(r.quick, 128300)
+  -- D1 is for a lone listing: 2 or more listed over 1.25 x fair are still followed
+  r = case({ { p = 160376, n = 2, same = true, base = true } })
+  eq(r.exact, 160376); eq(r.exactN, 2); eq(r.over, nil); eq(r.target, 160276, "1s under them"); eq(r.quick, 128300)
+  r = case({ { p = 170000, same = true, base = true }, { p = 160376, same = true, base = true } })
+  eq(r.exact, 160376, "two rows of one each are not lone"); eq(r.over, nil)
+  r = sell(33400, nil, { { p = 102576, same = true, base = true } }, { markup = 0.97, vendor = 0 })
+  eq(r.over, 102576); eq(r.price, 32300, "Heavy Lamellar: its lone listing at 3.07 x fair is not followed")
+  eq(r.quick, 32300, "and Quick (33,400) is never above Suggested")
+  -- Quick is the lower of the two: a similar item at 80% of fair or more under this exact item
+  r = sell(10000, nil, { { p = 9500, same = true, base = true }, { p = 8500 } })
+  eq(r.price, 9400); eq(r.quick, 8400); eq(r.quickCap, nil)
+  -- no fair value: it wins over the fallbacks, at any price; no Quick
+  r = sell(nil, nil, { { p = 45000, same = true, base = true }, { p = 30000, base = true } })
+  eq(r.step, nil, "not step 2"); eq(r.target, 44900); eq(r.quick, nil)
+  r = sell(nil, nil, { { p = 45000, same = true, base = true }, { p = 40000 }, { p = 50000 } })
+  eq(r.step, nil, "not step 1"); eq(r.price, 44900)
+  eq(sell(nil, nil, { { p = 45050, same = true, base = true } }, { copperOK = false }).price, 45000, "44,950 up to 45,000")
+end)
+
+T("sell: Quick is never above Suggested (a last sale under fair sets Suggested): quickCap", function()
+  local r = sell(33400, nil, { { p = 30000, same = true }, { p = 31000, same = true } }, { last = 29000, markup = 0.97, vendor = 0 })
+  eq(r.target, 29000); eq(r.quick, 29000, "29,900 capped"); eq(r.quickCap, true)
+  eq(names(C.sellChoices(r)), "quick=29000 fair=33400 suggested=29000 usual=29000")
+  r = sell(100000, nil, {}, { last = 60000 })
+  eq(r.quick, 60000, "fair 100,000 capped at the 60,000 last sale"); eq(r.quickCap, true)
+  r = sell(100000, nil, {}, { last = 100000 })
+  eq(r.quick, 100000); eq(r.quickCap, nil, "equal: not capped")
+end)
+
+-- The Sell cases S1-S4 (Sell spec 23.7) on the new fair value (8g 34s): markup 0.97, cut 5%, copper on.
+T("sell S1-S4: rule 214 on the suffix model's Fair, the floor, D1 and Quick <= Suggested", function()
+  local function pts(o)
+    local r = C.sellPrice(o)
+    local p = {}
+    for _, x in ipairs(C.sellChoices(r)) do p[x[1]] = x[2] end
+    return p.suggested, p.quick, r
+  end
+  local L = { { p = 68300, same = true, base = true }, { p = 113799, same = true, base = false } }
+  local o = { fair = 83400, L = L, markup = 0.97, basis = 41839, vendor = 0, cut = 0.05, copperOK = true }
+  local s, q, r = pts(o)
+  eq(s, 68200, "S1"); eq(q, 68200); eq(r.floor, 44042)
+  o.basis = 80000
+  s, q, r = pts(o)
+  eq(r.floor, 84211, "S2"); eq(s, 84211, "held"); eq(q, 84211)
+  s, q = pts({ fair = 33400, L = { { p = 102576, same = true, base = true } }, markup = 0.97, vendor = 0, cut = 0.05, copperOK = true })
+  eq(s, 32300, "S3 with D1"); eq(q, 32300)
+  s, q = pts({ fair = 33400, L = { { p = 30000, same = true }, { p = 31000, same = true } }, last = 29000, markup = 0.97, vendor = 0,
+    cut = 0.05, copperOK = true })
+  eq(s, 29000, "S4"); eq(q, 29000, "capped")
+end)
+
+-- The suffix-first fair value (docs/V2_SELL_FOCUS_SPEC.md 23): now 1000000, the scan 62400 s before
+-- (d = 0.7786), your suffix "of the Knight", factors Knight 1.64 and Champion 1.10. Items: 1 the judged one, 2-4 similar.
+local SFX_T, SFX_AGO, KN, CH = 1000000, 62400, "of the Knight", "of the Champion"
+local function sview(m, w, age) return { m = m, w = w, t = SFX_T - (age or SFX_AGO) } end
+local function sfxCase(judged, outs, factor)
+  return { t = SFX_T, sfx = KN, factor = factor or { [KN] = 1.64, [CH] = 1.10 }, items = {
+    { [KN] = { view = judged, outs = outs }, [CH] = { view = sview(50000, 5) } },
+    { [KN] = { view = sview(100000, 1) }, [CH] = { view = sview(60000, 3) } },
+    { [KN] = { view = sview(90000, 2) } },
+    { [KN] = { view = sview(110000, 1) }, [CH] = { view = sview(65000, 2) } },
+  } }
+end
+local EXP2 = { { ask = 125700, out = "expired", t = SFX_T - 120 }, { ask = 125700, out = "expired", t = SFX_T - 120 } }
+local function near(a, b) return math.abs(a - b) < 0.05 end
+local function ok(c, msg) eq(c and true or false, true, tostring(msg)) end
+
+T("fairSfx: the cases A1-A6 (this key's view, expiries, a sale, age)", function()
+  local f = C.fairSfx(sfxCase(sview(94900, 2), EXP2))
+  eq(f.v, 95800, "A1"); eq(f.ev, "Some"); eq(f.layer, "item"); eq(f.own.ne, 0, "expiries above the value are not used")
+  ok(near(f.n2, 1.5571) and near(f.n1, 2.5571), f.n2 .. " " .. f.n1); ok(near(f.p1, 97379.2), f.p1); ok(near(f.p0, 90985.5), f.p0)
+  ok(math.abs(f.s2 + f.s1 + f.s0 - 1) < 1e-12, "the shares sum to 1"); eq(f.nsim, 3); eq(table.concat(f.simAt, ","), "2,3,4")
+  local a2 = C.fairSfx(sfxCase(C.liveView({ 68300 }, SFX_T), EXP2))
+  eq(a2.v, 81500, "A2: a browse row (1 price) replaces the view"); eq(a2.ev, "Some"); eq(a2.layer, "item"); ok(near(a2.n2, 1))
+  local a3 = C.fairSfx(sfxCase(C.liveView({ 68300, 68300, 68300 }, SFX_T), EXP2))
+  eq(a3.v, 74600, "A3: an item search's 3"); eq(a3.ev, "Solid"); eq(a3.layer, "item")
+  local a4 = C.fairSfx(sfxCase(sview(94900, 2), { { ask = 80000, out = "expired", t = SFX_T - 120 }, { ask = 80000, out = "cancel", t = SFX_T - 120 } }))
+  eq(a4.v, 84500, "A4: expiries (and a cancel) at 0.9 x 80000 under the rest lower it"); eq(a4.ev, "Solid"); eq(a4.own.ne, 2)
+  local a5 = C.fairSfx(sfxCase(sview(94900, 2), { { ask = 120000, out = "sold", t = SFX_T - 3600 } }))
+  eq(a5.v, 102000, "A5: a sale raises"); eq(a5.ev, "Solid"); eq(a5.layer, "item")
+  local a6 = C.fairSfx(sfxCase(sview(94900, 2, SFX_AGO + 172800), EXP2))
+  eq(a6.v, 96200, "A6: 2 days older, half the weight"); eq(a6.ev, "Some"); ok(near(a6.n2, 0.7786), a6.n2)
+  ok(a4.v < f.v and a5.v > f.v and a2.v < f.v and a3.v < a2.v, "the directions")
+  -- ledger 226: a sale your scans saw ("seen") weighs as one of yours, never as an expiry
+  local a7 = C.fairSfx(sfxCase(sview(94900, 2), { { ask = 120000, out = "seen", t = SFX_T - 3600 } }))
+  eq(a7.v, a5.v, "A7: a seen sale is a sale"); eq(a7.own.ns, 1); eq(a7.own.ne, 0)
+end)
+
+T("fairSfx: an expiry just over the value is not used (it only ever lowers); an outcome dated after t counts as now", function()
+  local v0 = C.fairSfx(sfxCase(sview(94900, 2))).v
+  eq(v0, 95800)
+  local ask = math.ceil(v0 * 1.03 / 0.9) -- 0.9 x ask 3% over the value
+  local f = C.fairSfx(sfxCase(sview(94900, 2), { { ask = ask, out = "expired", t = SFX_T - 120 }, { ask = ask, out = "expired", t = SFX_T - 120 } }))
+  eq(f.v, v0, "two expiries 3% over: unchanged"); eq(f.own.ne, 0)
+  local now = C.fairSfx(sfxCase(sview(94900, 2), { { ask = 120000, out = "sold", t = SFX_T } }))
+  local later = C.fairSfx(sfxCase(sview(94900, 2), { { ask = 120000, out = "sold", t = SFX_T + 86400 } }))
+  eq(later.v, now.v, "a sale a day after t weighs as one at t, never more"); ok(near(later.n2, now.n2), later.n2 .. " " .. now.n2)
+end)
+
+T("fairSfx: B1, B2, C1, C2, D1, E1, V1 (no key, only other suffixes, a lone misprice, judged, nothing, no factor, spread)", function()
+  local b1 = C.fairSfx(sfxCase(nil, nil))
+  eq(b1.v, 97300, "B1"); eq(b1.ev, "Some"); eq(b1.layer, "similar"); eq(b1.s2, 0)
+  ok(near(b1.mid, 100000), "the similar items' middle")
+  local o = sfxCase(nil, nil)
+  for i = 2, 4 do o.items[i][KN] = nil end
+  local b2 = C.fairSfx(o)
+  eq(b2.v, 89400, "B2"); eq(b2.ev, "Thin"); eq(b2.layer, "other"); eq(b2.s0, 1); eq(b2.mid, nil)
+  local c1 = C.fairSfx(sfxCase(sview(10000, 1, 0), nil))
+  eq(c1.v, 31200, "C1: the lone misprice"); eq(c1.ev, "Some"); eq(c1.layer, "item")
+  local c2 = C.fairSfx(sfxCase(C.liveView({ 10000 }, SFX_T, 10000), nil))
+  eq(c2.v, b1.v, "C2: a judged listing never prices itself"); eq(c2.layer, "similar")
+  local d1 = C.fairSfx({ t = SFX_T, sfx = KN, factor = {}, items = { {} } })
+  eq(d1.v, nil, "D1"); eq(d1.why, "none"); eq(d1.layer, nil)
+  local e1 = C.fairSfx(sfxCase(sview(94900, 2), EXP2, { [CH] = 1.10 }))
+  eq(e1.v, 96800, "E1: no factor for your suffix, no other level"); eq(e1.ev, "Some"); eq(e1.layer, "item")
+  ok(near(e1.p1, 100000)); eq(e1.p0, nil); eq(e1.s0, 0)
+  o = sfxCase(sview(94900, 2), nil)
+  o.items[2][KN].view.m, o.items[4][KN].view.m = 400000, 400000
+  local v1 = C.fairSfx(o)
+  eq(v1.v, 144200, "V1: the same-suffix values spread"); eq(v1.ev, "Thin"); eq(v1.vary, true)
+  o.items[3][KN], o.items[4][KN] = nil, nil -- two values (94900 and 400000), over 3x apart: the rule needs 3
+  local two = C.fairSfx(o)
+  eq(two.vary, nil); eq(two.ev, "Some"); eq(two.p25, nil)
+  -- a spread between 2x and 3x is no spread: p25 57500, p75 142500 of 50000, 60000 (this key), 140000, 150000
+  o = sfxCase(sview(60000, 2), nil)
+  o.items[2][KN].view.m, o.items[3][KN].view.m, o.items[4][KN].view.m = 50000, 140000, 150000
+  local wide = C.fairSfx(o)
+  ok(near(wide.p25, 57500) and near(wide.p75, 142500), wide.p25 .. " " .. wide.p75); eq(wide.vary, nil); eq(wide.ev, "Some")
+  -- nothing under this key's own evidence (no similar item with your suffix, no factor): it is the whole value
+  local solo = C.fairSfx({ t = SFX_T, sfx = KN, factor = {}, items = { { [KN] = { view = sview(50000, 1, 3 * 86400) } } } })
+  eq(solo.s2, 1); eq(solo.s0, 0); eq(solo.layer, "item"); ok(solo.v and solo.v >= 49900 and solo.v <= 50000, solo.v)
+  eq(solo.ev, "Thin", "0.35 listings' worth")
+  -- no suffix ("0"): factor 1, so the other suffixes, each over its own factor, are its level
+  local z = C.fairSfx({ t = SFX_T, sfx = "0", factor = { [CH] = 1.10 }, items = { { [CH] = { view = sview(55000, 3, 0) } } } })
+  eq(z.v, 49900, "55,000 / 1.10 = 49,999.99.. in logarithms, to the silver"); eq(z.layer, "other"); eq(z.ev, "Thin")
+end)
+
+T("liveView, liveEncode / liveDecode", function()
+  local v = C.liveView({ 300, 100, 200, 400 }, 7)
+  eq(v.m, 250, "the median, unfloored"); eq(v.w, 4); eq(v.t, 7)
+  eq(C.liveView({ 1, 2, 3, 4, 5, 6, 7 }, 7).w, 5, "at most NCAP")
+  eq(C.liveView({}, 7), nil, "nothing"); eq(C.liveView({ 500 }, 7, 500), nil, "only the judged one")
+  eq(C.liveView({ 500, 500 }, 7, 500).w, 1, "one listing at the judged price leaves, not both")
+  eq(C.liveView({ 500, 500, 500 }, 7, 500).w, 2, "one of three identical leaves, the other two stay")
+  eq(C.liveView({ 500, 600 }, 7, 999).w, 2, "a judged price not listed takes nothing")
+  local ps = { 9, 8, 7, 6, 5, 4, 3, 2, 1, 10, 11, 12 }
+  local s = C.liveEncode(1796058780, 12, ps)
+  eq(s, "1796058780:12:1,2,3,4,5,6,7,8,9,10", "the 10 cheapest, sorted"); eq(#ps, 12, "its input untouched")
+  local x = C.liveDecode(s)
+  eq(x.t, 1796058780); eq(x.n, 12); eq(table.concat(x.prices, ","), "1,2,3,4,5,6,7,8,9,10")
+  eq(C.liveDecode(C.liveEncode(5, 3, { 68300 })).prices[1], 68300)
+  eq(C.liveDecode("x:1:2"), nil); eq(C.liveDecode("5:1:"), nil); eq(C.liveDecode(nil), nil)
+end)
+
 -- Sell focus: which listings are yours and the nearby groups (docs/V2_SELL_FOCUS_SPEC.md 7, 15.2) ----------------
 T("ownLayer with mine: the posts up at the scan leave listed in place of asks; the median skip keeps asks", function()
   local listed = { 30000, 43000, 52000, 69999, 79999 }
@@ -1400,8 +1626,9 @@ local function nbItem(b, mine)
   end
   for _, list in ipairs({ own, sim }) do
     for _, e in ipairs(list) do
-      if not e.mine and math.abs(e.lvl - fx.req) <= 3 then
-        L[#L + 1] = { p = e.p, same = e.part == part or e.sfx == b.sfx, base = e.id == b.id, id = e.id }
+      local same = e.part == part or e.sfx == b.sfx
+      if not e.mine and same and math.abs(e.lvl - fx.req) <= 3 then -- your suffix only (Sell spec 23.5)
+        L[#L + 1] = { p = e.p, same = same, base = e.id == b.id, id = e.id }
       end
     end
   end
@@ -1439,25 +1666,28 @@ end
 T("sellNearby on the real sample: Suggested, L, You make; group 1, your-suffix group 3, the marker and the +-3 divider (15.2)", function()
   eq(C.sellMarkup(LG.replay(LG.sortEvents(NB.log)).flips), NB.markup, "under 10 sales with a fair value: the default")
   local want = {
-    { 66700, 41, 26, 69999, nil, nil, 67, 37417, "1 listed · only yours", "no other seller to undercut", true,
+    -- the price counts your suffix only (Sell spec 23.5): counted, cheap, cap and L are those listings
+    { 66700, 4, 0, 69999, nil, nil, 4, 37417, "1 listed · only yours", "no other seller to undercut", true,
       "Your price · cheapest here | 69999:2 Yours", 5, 9, 4, 3, "5 items · 4 cheaper", 5,
       "10133 +1 2 69999 69999, 10208 -1 2 69999 69999, |, 9970 -6 3 7275 60606, 14900 -6 1 26199 26199, "
       .. "14945 -6 1 31999 31999" },
-    { 39900, 42, 28, 60000, 40000, nil, 70, 19312, "4 listed", "cheapest not yours 4g 00s 00c", false,
+    { 39900, 4, 0, 40000, nil, nil, 4, 19312, "4 listed", "cheapest not yours 4g 00s 00c", false,
       "39899:2 Yours | Your price · 1 cheaper above, yours | 40000x2:1 | 40000:2", 4, 5, 4, 2, "4 items · 4 cheaper", 4,
-      "10386 +2 1 30000 30000, |, 10165 -5 1 32500 32500, 14926 -7 1 44999 44999, 14959 -8 2 30199 30199" },
-    { 63600, 37, 10, 65000, 63700, nil, 47, 24457, "2 listed", "cheapest not yours 4g 57s 99c", false,
-      "45799:2 | Your price · 1 cheaper above | 69999:2 Yours", 5, 5, 3, 2, "5 items · 3 cheaper", 5,
+      "10386 +2 1 30000 30000, |, 10165 -5 1 32500 32500, 14926 -7 1 44999 44999, 14959 -8 2 30199 30199", 40000, 3 },
+    -- 214: its own "of the Defender" at 45799 (72% of fair) is this exact item: 1s under it, not the 63700 rival
+    { 45699, 2, 0, nil, nil, nil, 2, 7451, "2 listed", "cheapest not yours 4g 57s 99c", false,
+      "Your price · cheapest here | 45799:2 | 69999:2 Yours", 5, 5, 2, 2, "5 items · 2 cheaper", 5,
       "10203 -2 1 63700 63700, |, 10164 +4 1 120000 120000, 10086 -5 1 27599 27599, 14939 -8 1 50000 50000, "
-      .. "9966 -9 1 44399 44399" },
-    { 75799, 39, 55, 80399, 75899, nil, 94, 50103, "1 listed · only yours", "no other seller to undercut", true,
+      .. "9966 -9 1 44399 44399", 45799, 1 },
+    { 75799, 3, 0, 97300, 75899, nil, 3, 50103, "1 listed · only yours", "no other seller to undercut", true,
       "69999:2 Yours | Your price · 1 cheaper above, yours", 6, 9, 1, 3, "6 items · 1 cheaper", 6,
       "14925 +1 1 75899 75899, 10279 +2 2 90000 93650, |, 14935 +4 1 89999 89999, 10379 +5 3 104499 104499, "
       .. "10207 -7 1 89900 89900, 14907 -8 1 45995 45995" },
-    { 294600, 22, 47, 174800, nil, nil, 69, 228109, "1 listed · only yours", "no other seller to undercut", true,
+    -- one listing of Holy Wrath near, under half of fair: nothing counted, so your usual (1.25 x fair) stands
+    { 368200, 0, 1, nil, nil, nil, 1, 298029, "1 listed · only yours", "no other seller to undercut", true,
       "259999:2 Yours | Your price · 1 cheaper above, yours", 1, 1, 1, 2, "1 item · 1 cheaper", 1,
       "10280 -3 1 139999 139999, |" },
-    { 99899, 23, 0, nil, nil, 1, 23, 32069, "none listed", "", true,
+    { 99899, 3, 0, nil, nil, 1, 3, 32069, "none listed", "", true,
       'None listed with "of the Knight": yours would be the only one.', 4, 7, 4, 2, "4 items · 4 cheaper", 4,
       "10383 -2 3 99999 99999, |, 14971 -6 2 83499 87999, 14963 -10 1 42500 42500, 10245 -10 1 47199 47199" },
   }
@@ -1466,6 +1696,7 @@ T("sellNearby on the real sample: Suggested, L, You make; group 1, your-suffix g
     local r, L, nb, make, sim = nbItem(b, NB_MINE)
     eq(r.price, w[1], name .. " Suggested"); eq(r.counted, w[2], name .. " counted"); eq(r.cheap, w[3], name .. " cheap")
     eq(r.cap, w[4], name .. " cap"); eq(r.rival, w[5], name .. " rival"); eq(r.step, w[6], name .. " step")
+    eq(r.exact, w[20], name .. " exact (214)"); eq(r.exactN, w[21], name .. " exact count")
     eq(#L, w[7], name .. " L"); eq(make, w[8], name .. " You make")
     eq(nb.g1.count, w[9], name .. " g1 count"); eq(nb.g1.summary, w[10], name .. " g1 summary")
     eq(nb.g1.gold, w[11], name .. " g1 gold"); eq(lineTexts(nb.g1.lines), w[12], name .. " g1 lines")
@@ -1503,7 +1734,7 @@ T("sellNearby on the real sample: Suggested, L, You make; group 1, your-suffix g
     for k = 1, nb.g3.div - 1 do eq(nb.g3.lines[k].counted, true, name .. " above the line") end
     for k = nb.g3.div + 1, #nb.g3.lines do eq(nb.g3.lines[k].counted, false, name .. " below the line") end
     eq(nb.g3.lines[nb.g3.div].text, "Above the line: req. " .. (C.itemDecode(NB.items[b.id][2]).req - 3) .. "-"
-      .. (C.itemDecode(NB.items[b.id][2]).req + 3) .. ", counted in fair value and the suggestion (every suffix). Below: shown only.")
+      .. (C.itemDecode(NB.items[b.id][2]).req + 3) .. ", counted in fair value and the suggestion. Below: shown only.")
     eq(nb.g3.none, nil)
     -- the first view (284 px): g1 header and lines, the g3 header, then similar rows (7.5)
     local y, rows = 26 * (2 + #nb.g1.lines), 0
@@ -1537,13 +1768,14 @@ T("sellNearby on the real sample: Suggested, L, You make; group 1, your-suffix g
 end)
 
 T("sellNearby on the real sample: what the Yours-at-scan-time rule changes", function()
-  -- without the rule (nothing yours) Jade's own expired post's listing counts: L 68, counted 42, a rival-free group 1
+  -- without the rule (nothing yours) Jade's own expired post's listing counts: L 5, counted 5, a rival-free group 1
   local r, L, nb = nbItem(NB.bag[1], {})
-  eq(#L, 68); eq(r.counted, 42); eq(r.price, 66700, "its price is unchanged")
+  eq(#L, 5); eq(r.counted, 5); eq(r.exact, nil, "its own post would be this exact item listed (214), at 1.31 x fair")
+  eq(r.over, 69999, "over 1.25 x fair (D1): not followed"); eq(r.price, 66700, "its price is unchanged")
   eq(nb.g1.count, "1 listed"); eq(nb.g1.summary, "cheapest 6g 99s 99c")
   -- Commander's Gauntlets: its own 39899 would be the rival (39799) if it were not yours
   r = nbItem(NB.bag[2], {})
-  eq(r.rival, 39899); eq(r.price, 39799)
+  eq(r.exact, 39899); eq(r.exactN, 4); eq(r.price, 39799)
   -- the other posts of yours with your suffix mark one listing each in the similar rows (Templar's group has three
   -- such posts; the "of Holy Wrath" one is another suffix, so not shown)
   local _, _, t = nbItem(NB.bag[4], NB_MINE)
@@ -1578,17 +1810,17 @@ T("sellNearby: group 1 merges equal neighbours only, caps at 2 + marker + more, 
   eq(lineTexts(nb.g1.lines), 'None listed with "of X": yours would be the only one.')
   local six = { E(30000, "b1", 2), E(35000, "b1", 2), E(40000, "b1", 2), E(50000, "b1", 2), E(60000, "b1", 2), E(79999, "b1", 2) }
   nb = nearby({ own = six, price = 38000 })
-  eq(lineTexts(nb.g1.lines), "30000:2 | 35000:2 | Your price · 2 cheaper above | +4 more, 4g 00s to 7g 99s · show all")
+  eq(lineTexts(nb.g1.lines), "30000:2 | 35000:2 | Your price · 2 cheaper above | +4 more, 4g 00s 00c to 7g 99s 99c · show all")
   eq(nb.g1.lines[4].m, 4); eq(nb.g1.lines[4].lo, 40000); eq(nb.g1.lines[4].hi, 79999); eq(nb.g1.n, 6)
   nb = nearby({ own = six, price = 31000 })
-  eq(lineTexts(nb.g1.lines), "30000:2 | Your price · 1 cheaper above | 35000:2 | +4 more, 4g 00s to 7g 99s · show all")
+  eq(lineTexts(nb.g1.lines), "30000:2 | Your price · 1 cheaper above | 35000:2 | +4 more, 4g 00s 00c to 7g 99s 99c · show all")
   nb = nearby({ own = six, price = 99999 })
   eq(nb.g1.lines[3].text, "Your price · 6 cheaper above", "k counts the hidden lines too")
   nb = nearby({ own = six, price = 38000, showAll = true })
   eq(#nb.g1.lines, 7, "show all: every line and the marker")
   nb = nearby({ own = { E(30000, "b1", 2), E(35000, "b1", 2), E(40000, "b1", 2), E(40000, "b1", 2), E(50000, "b1", 2), E(60000, "b1", 2) },
     price = 38000 })
-  eq(nb.g1.lines[4].text, "+4 more, 4g 00s to 6g 00s · show all", "more counts listings, not lines (40000 x2 is one line)")
+  eq(nb.g1.lines[4].text, "+4 more, 4g 00s 00c to 6g 00s 00c · show all", "more counts listings, not lines (40000 x2 is one line)")
   nb = nearby({ own = { E(30000, "b1", 2), E(35000, "b1", 2), E(40000, "b1", 2) }, price = 99999 })
   eq(lineTexts(nb.g1.lines), "30000:2 | 35000:2 | 40000:2 | Your price · 3 cheaper above", "3 lines: no cap; marker last")
   nb = nearby({ own = { E(40000, "b1", 2), E(40000, "b1", 3), E(40000, "b1", 2), E(40000, "b1", 3), E(45000, "b1", 1) } })
@@ -1602,10 +1834,12 @@ T("sellNearby: group 1 merges equal neighbours only, caps at 2 + marker + more, 
   nb = nearby({ own = { E(40000, "b2", 2) }, part = "0" })
   eq(lineTexts(nb.g1.lines), "None of this item is listed: yours would be the only one."); eq(nb.g1.gold, true)
   eq(nb.g1.count, "none listed"); eq(nb.g1.summary, ""); eq(nb.g1.onlyYours, false)
-  -- live rows (a browse: n is its count, band words): n summed, the marker counts each row once
-  nb = nearby({ own = { E(40000, "b1", "live", false, 1, nil, 3), E(60000, "b1", "live", false, 1, nil, 2) } })
-  eq(nb.g1.n, 5); eq(lineTexts(nb.g1.lines), "40000x3:live | Your price · 1 cheaper above | 60000x2:live")
-  eq(nb.total, 5)
+  -- browse rows (from: n is its count, its price the cheapest): n summed, the marker counts each row 1 to n (216)
+  local b1, b2 = E(40000, "b1", "live", false, 1, nil, 3), E(60000, "b1", "live", false, 1, nil, 2)
+  b1.from, b2.from = true, true
+  nb = nearby({ own = { b1, b2 } })
+  eq(nb.g1.n, 5); eq(lineTexts(nb.g1.lines), "40000x3:live | Your price · 1-3 cheaper above | 60000x2:live")
+  eq(nb.g1.lines[1].from, true, "the line keeps from"); eq(nb.g1.lines[2].kx, 2); eq(nb.total, 5)
 end)
 
 T("sellNearby: group 3 only items with your suffix, over those listings; by level distance then cheapest; the divider; live rows", function()
@@ -1640,7 +1874,7 @@ T("sellNearby: group 3 only items with your suffix, over those listings; by leve
   eq(nearby({ sim = sim, range = 2 }).g3.div, nil)
   local within = nearby({ sim = { E(1000, "b1", 2, false, 30, 52), E(2000, "b1", 2, false, 31, 47) } })
   eq(within.g3.div, 3, "every item within 3: the divider at the end"); eq(within.g3.lines[3].kind, "divider")
-  eq(within.g3.lines[3].text, "Above the line: req. 47-53, counted in fair value and the suggestion (every suffix). Below: shown only.")
+  eq(within.g3.lines[3].text, "Above the line: req. 47-53, counted in fair value and the suggestion. Below: shown only.")
   local il = nearby({ sim = { E(1000, "b1", 2, false, 30, 52) }, ilvl = true })
   eq(il.g3.lines[2].text:sub(1, 27), "Above the line: ilvl 47-53,")
   -- nothing with your suffix nearby: no rows, no divider, a plain note
@@ -1671,4 +1905,53 @@ T("sellNearby: group 3 only items with your suffix, over those listings; by leve
   eq(by[27].med, nil); eq(by[27].live, true); eq(by[27].n, 2); eq(by[21].live, nil, "no browse row: the scan's")
   eq(by[22], nil, "the browse has it, not with your suffix"); eq(by[29], nil, "live-only, another suffix")
   eq(lv.g3.items, 7)
+end)
+
+T("sellNearby 216: a browse row (from) is its cheapest of n: 'k-(k+kx) cheaper above'; group 3 'N-M cheaper'", function()
+  local row = E(68300, "b1", "live", false, 1, nil, 3)
+  row.from = true
+  local nb = nearby({ own = { row }, price = 113699 })
+  eq(nb.g1.lines[2].text, "Your price · 1-3 cheaper above"); eq(nb.g1.count, "3 listed"); eq(nb.g1.lines[1].from, true)
+  nb = nearby({ own = { row }, price = 68200 })
+  eq(nb.g1.lines[1].text, "Your price · cheapest here")
+  local two = E(68300, "b1", "live", false, 1, nil, 2) -- a browse row of 2: its cheapest, and 1 more maybe cheaper
+  two.from = true
+  eq(nearby({ own = { two }, price = 113699 }).g1.lines[2].text, "Your price · 1-2 cheaper above")
+  local mine = E(60000, "b1", "live", true, 1, nil, 3) -- a browse row of yours: its cheapest is 1 of them yours
+  mine.from = true
+  nb = nearby({ own = { row, mine }, price = 113699 })
+  eq(nb.g1.lines[3].text, "Your price · 2-6 cheaper above, 1 of them yours"); eq(nb.g1.lines[3].km, 1)
+  nb = nearby({ own = { E(68300, "b1", 2, false, 1, nil, 3) }, price = 113699 })
+  eq(nb.g1.lines[2].text, "Your price · 3 cheaper above", "a scan's listing of 3 at that price counts 3")
+  local function lv(p, id, n, from, mine)
+    local e = E(p, "b1", "live", mine, id, 52, n)
+    e.from = from
+    return e
+  end
+  -- a browse row under the price (1-3), yours (0), above it (0), a listing of 2 that is not a browse row (1)
+  nb = nearby({ live = { lv(30000, 20, 3, true), lv(25000, 21, 4, true, true), lv(60000, 22, 5, true), lv(20000, 23, 2) } })
+  eq(nb.g3.cheaper, 2); eq(nb.g3.kx, 2); eq(nb.g3.nc, "2-4"); eq(nb.g3.title, "4 items · 2-4 cheaper")
+  eq(nearby({ live = { lv(50000, 20, 3, true) } }).g3.title, "1 item · 0 cheaper", "a browse row at exactly the price: none under it")
+end)
+
+T("crowd: a starred row whose item + suffix others list 2 or more of; the item search's count wins; order untouched", function()
+  local function d(star, qty, x)
+    x = x or {}
+    return { v = { star = star, rank = star == "full" and 1 or star == "hollow" and 2 or 3, sort = 100 }, row = { min = 5000, qty = qty, key = "1:0:0:0" },
+      left = x.left, seen = x.seen }
+  end
+  eq(C.crowd(d("full", 4)), 4, "★ and 4 listed"); eq(C.crowd(d("hollow", 2)), 2, "☆ and 2: the least that warns")
+  eq(C.crowd(d("full", 1)), nil, "one copy: no warning"); eq(C.crowd(d(nil, 5)), nil, "no star: no warning")
+  eq(C.crowd(d("full", 5, { left = "own" })), nil, "left out: no warning")
+  eq(C.crowd({ v = { star = "full" }, row = { min = 5000 } }), nil, "no count: one")
+  eq(C.crowd(d("full", 1, { seen = { n = 3 } })), 3, "the item search found 3: it wins over the browse row's 1")
+  eq(C.crowd(d("full", 4, { seen = { n = 1 } })), nil, "and 1 (the others sold): no warning")
+  eq(C.crowd({ row = { qty = 4 } }), nil, "not judged: no warning")
+  local function g(name, sx) local x = d("full", 5); x.f, x.row.itemKey = { name = name }, { itemID = 1, itemSuffix = sx }; return x end
+  eq(C.crowd(g("?", 0)), nil, "a grouped row (suffix unknown, itemSuffix 0) mixes suffixes: no count")
+  eq(C.crowd(g("?", 12755)), 5, "one ItemKey whose suffix is not named yet: one suffix, counted")
+  eq(C.crowd(g("0", 0)), 5, "an item without a suffix: counted")
+  local a, b = d("full", 9), d("full", 1)
+  a.v.sort, b.v.sort = 200, 100
+  eq(C.rowOrder(a, b), true, "the saturated deal keeps its place by profit")
 end)

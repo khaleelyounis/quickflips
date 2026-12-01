@@ -3,9 +3,10 @@ local L = {}
 
 -- Replay events into closed flips and open lots. One global lot list in creation order
 -- (events are time-sorted), so "oldest first" and per-name FIFO both fall out of a scan.
--- r.cancels: { key, ask, t } for each cancel mail that unposted a lot with an ask (a cancel is not a sale, Scan.lua).
+-- r.cancels: { key, ask, t } for each cancel mail that unposted a lot with an ask (a cancel is not a sale, Scan.lua);
+-- r.expires: the same for each expired mail (the fair value's outcomes, docs/CORE_SPEC.md).
 function L.replay(events)
-  local lots, flips, cancels = {}, {}, {}
+  local lots, flips, cancels, expires = {}, {}, {}, {}
 
   -- posted: true = only posted lots, false = only unposted, nil = any
   local function oldest(name, posted)
@@ -35,7 +36,7 @@ function L.replay(events)
     elseif ev.e == "expired" or ev.e == "cancel" then
       local lot = oldest(name, true)
       if lot then
-        if ev.e == "cancel" and lot.ask then cancels[#cancels + 1] = { key = lot.key, ask = lot.ask, t = t } end
+        if lot.ask then table.insert(ev.e == "cancel" and cancels or expires, { key = lot.key, ask = lot.ask, t = t }) end
         lot.sunk = lot.sunk + (ev.cost or 0)
         lot.posted, lot.ask = false, nil
       end
@@ -60,7 +61,7 @@ function L.replay(events)
       }
     end
   end
-  return { flips = flips, open = lots, cancels = cancels }
+  return { flips = flips, open = lots, cancels = cancels, expires = expires }
 end
 
 local function median(list)

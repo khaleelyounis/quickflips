@@ -34,6 +34,7 @@ local BANDS = { ["Very low"] = { "76eecb", C.ink, "down" }, Low = { "43c09f", C.
   High = { "a14400", C.white, "up" }, ["Very high"] = { "6f0e0f", C.white, "up", "b4473f" } }
 local BADGES = { new = { "2a2200", "6b5600", "ffd100" }, uncollected = { "1e1030", "5a3a80", "d9a8ff" },
   risky = { "2a0806", "7a2018", "ff8a7a" }, vendor = { "0f2207", "2d5a1a", "8fe36f" }, stale = { "2a1a00", "6b4a00", "ffb84a" },
+  crowd = { "2a1a00", "6b4a00", "ffb84a" },
   yours = { "1e1b18", "4d4842", "e6e0d6" } }
 -- Glyphs WoW's fonts can't draw, as verified art (4.3). The sort arrow's two states are Blizzard's own tex coords;
 -- if the art points the other way in game, swap these two (open check 11).
@@ -364,7 +365,7 @@ local function ruler(parent, W)
   r.bracket = CreateFrame("Frame", nil, r)
   r.bracket:SetHeight(6)
   tip(r.bracket, function()
-    return "Typical: the middle half of similar items' usual prices and this item's listings at your last scan."
+    return "Typical: the middle half of your suffix's values: similar items' and this item's own listings."
   end)
   r.mark = text(r, 12, "white") -- +42
   r.lo, r.hi, r.typical = text(r, 12, "sec"), text(r, 12, "sec"), text(r, 12, "sec") -- +60
@@ -959,19 +960,28 @@ local function reason(d)
   if v.why == "profit" then return "Profit under your " .. Core.goldText(s.minProfit or 0) end
   if v.why == "above" then return "Above fair value" end
   if v.why == "evidence" then return f.ev .. " evidence: you ask " .. (s.minEv or "Some") end
-  if f.why == "noscan" then return "No price: no scan yet" end
-  if f.why == "vary" then return "No price: prices vary a lot" end
-  return "No price: too few prices"
+  return QF.fairWhy(f)
 end
 
--- The meta line: slot · Req. N · the reason (· ×3, · page 2); short drops the slot, shorter the Req. too (room for
--- You hold N).
+local function ago(s)
+  return s < 3600 and (math.floor(s / 60) .. " min ago") or s < 48 * 3600 and (math.floor(s / 3600) .. " h ago")
+    or (math.floor(s / 86400) .. " days ago")
+end
+
+-- The meta line: slot · Req. N · the reason (· ×3, · page 2); short 1 drops the slot, 2 the Req. too (room for You
+-- hold N). A saturated row (Core.crowd) says "may be saturated" in place of its reason and ×N (its star, pips, badges
+-- and detail strip say those), "saturated?" at 3; the count is the row's item search answer when there is one.
 local function metaText(d, short)
-  local st, p = QF.snipe, {}
-  if d.slot and not short then p[#p + 1] = d.slot end
-  if d.req and short ~= 2 then p[#p + 1] = "Req. " .. d.req end
-  p[#p + 1] = reason(d)
-  if (d.row.qty or 1) >= 3 then p[#p + 1] = "×" .. d.row.qty end
+  local st, p, s = QF.snipe, {}, short or 0
+  if d.slot and s < 1 then p[#p + 1] = d.slot end
+  if d.req and s < 2 then p[#p + 1] = "Req. " .. d.req end
+  local n = d.seen and d.seen.n or d.row.qty or 1
+  if Core.crowd(d) then
+    p[#p + 1] = s < 3 and "may be saturated" or "saturated?"
+  else
+    p[#p + 1] = reason(d)
+    if n >= 3 then p[#p + 1] = "×" .. n end
+  end
   if st.page > 1 and d.page == st.page then p[#p + 1] = "page " .. d.page end
   return table.concat(p, " · ")
 end
@@ -983,7 +993,7 @@ local function holdTip(lots)
     .. (#lots > 1 and (" (" .. #lots .. " in all)") or "") .. ". Buy another only if you can sell both."
 end
 
-local BADGE_ORDER = { "new", "uncollected", "risky", "vendor" }
+local BADGE_ORDER = { "new", "uncollected", "risky", "vendor", "crowd" }
 local function makeRow(r)
   r.icon:SetPoint("LEFT", r, "TOPLEFT", 5, -19)
   r.name:ClearAllPoints()
@@ -1005,6 +1015,29 @@ local function makeRow(r)
   tip(r.starTip, function(self) return self.tipText end)
   r.badges = {}
   for _, k in ipairs(BADGE_ORDER) do r.badges[k] = badgeOf(r, k) end
+  -- the saturation badge's tooltip (docs/V2_SELL_FOCUS_SPEC.md 24), read on hover: what is known of this item +
+  -- suffix's other listings, and nothing more
+  tip(r.badges.crowd, function(self)
+    local d = self.d
+    local n = d and Core.crowd(d)
+    if not n then return end
+    local f, seen, l = d.f or {}, d.seen, {}
+    if seen then
+      l[1] = "Its item search: " .. plural(seen.n, "listing") .. " by other sellers"
+        .. (seen.under and (", " .. seen.under .. " under fair value (" .. m(f.v) .. ")") or "") .. "."
+    else
+      l[1] = n .. " listed by other sellers, from " .. m(d.row.min, "price") .. ": a browse row shows only the cheapest price and how many."
+    end
+    local k = f.key
+    if k and k.n then
+      l[#l + 1] = (k.scan and "At your last scan, " or "At your last Sell check, ") .. ago(QF.now() - k.t) .. ": " .. k.n .. " listed."
+    elseif f.gear and Core.snapFresh(QF.db.snap and QF.db.snap[QF.house()], QF.today()) then
+      l[#l + 1] = "At your last scan: none listed."
+    end
+    if not seen then l[#l + 1] = "Click the row to search it: the answer says how many are under fair value." end
+    l[#l + 1] = "Many copies at once can mean more supply than buyers, so it may be slow to resell. A warning only: the row keeps its star and its place."
+    return n .. " listed: may be saturated", l
+  end)
   r.meta = line(r, FONTS[12][2])
   r.meta:SetTextColor(rgb(C.sec))
   r.yours = badgeOf(r, "yours", 18)
@@ -1041,10 +1074,12 @@ local function fillRow(r, d)
   r.name:SetWidth(math.min(296, r.name:GetStringWidth()))
   local mine = QF.ledger().byName[d.name] -- cached: no replay per row
   local risky, why = Core.isTrap(mine and mine.item, d.st)
-  local on = { new = d.isNew, uncollected = d.uncollected, risky = risky, vendor = v and v.flip }
+  local n = Core.crowd(d)
+  r.badges.crowd.d = d
+  local on = { new = d.isNew, uncollected = d.uncollected, risky = risky, vendor = v and v.flip, crowd = n ~= nil }
   local tips = { new = "First seen this session", uncollected = "An appearance you haven't collected", risky = "Risky: " .. tostring(why),
     vendor = "Priced under what a vendor pays" }
-  local words = { new = "NEW", uncollected = "Uncollected", risky = "Risky", vendor = "Vendor flip" }
+  local words = { new = "NEW", uncollected = "Uncollected", risky = "Risky", vendor = "Vendor flip", crowd = n and (n .. " listed") }
   local list, bw = {}, 0
   for _, b in ipairs(BADGE_ORDER) do
     local x = r.badges[b]
@@ -1070,6 +1105,7 @@ local function fillRow(r, d)
   r.meta:SetText(metaText(d))
   if r.meta:GetStringWidth() > room then r.meta:SetText(metaText(d, 1)) end
   if r.meta:GetStringWidth() > room then r.meta:SetText(metaText(d, 2)) end
+  if r.meta:GetStringWidth() > room then r.meta:SetText(metaText(d, 3)) end
   r.meta:SetPoint("TOPLEFT", mx, -21)
   r.meta:SetWidth(math.max(0, math.min(r.meta:GetStringWidth(), room)))
   r.yours:SetPoint("LEFT", r.meta, "RIGHT", 6, 0)
@@ -1218,10 +1254,7 @@ local function stateNote()
   end
   if close then t = t .. " Closest: " .. close.name .. " at " .. close.v.pct .. "% of fair value (" .. closest(close) .. ")." end
   if thin then
-    local f = thin.f
-    local one = f.ws > 0 and f.wo == 0 and f.wm == 0 and f.ns == 1 -- "only 1 sale backs"
-    t = t .. " " .. thin.name .. " is a " .. HOLLOW .. " thin deal at " .. thin.v.pct .. "%: only " .. QF.fairSources(f)
-      .. (one and " backs" or " back") .. " its fair value."
+    t = t .. " " .. thin.name .. " is a " .. HOLLOW .. " thin deal at " .. thin.v.pct .. "% (" .. QF.fairSources(thin.f) .. ")."
   end
   if press then t = t .. " This is page " .. st.page .. " of the cheapest: press " .. keyName() .. " for page " .. (st.page + 1) .. "." end
   return t, true, { thin = thin ~= nil }
@@ -1267,19 +1300,17 @@ local function fillCard()
 end
 
 -- Detail strip (7.9) ------------------------------------------------------------------------------------------
+-- Does s fit w px at 12 px (about 6.6 px a character; an icon counts 2)? The strip's estimate, as Sell's lines12.
+local function fits(s, w)
+  s = s:gsub("|A.-|a", "~~"):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+  local _, n = s:gsub("[^\128-\191]", "") -- characters: every byte but a UTF-8 continuation
+  return n * 6.6 <= w
+end
+
+-- What drove its fair value (Sell spec 23.4): the long words while they fit the strip's 4 lines, else the short ones.
 local function sources(d)
-  local f, p = d.f, {}
-  if f.nm > 0 then
-    local ty = d.class == ARMOR and d.sub and C_Item.GetItemSubClassInfo(ARMOR, d.sub)
-    local what = (ty and ty ~= "" and (ty:lower() .. " ") or "") .. (d.class == ARMOR and NOUNS[d.inv] or "items")
-    p[1] = f.nm .. " similar " .. what .. (f.range and (" (" .. f.range .. ")") or "")
-      .. (f.wm > 0 and f.vm and (", typical " .. m(f.vm)) or " (too few to count)")
-  end
-  if f.no > 0 then
-    p[#p + 1] = plural(f.no, "listing") .. " at your last scan" .. (f.wo > 0 and f.vo and (", typical " .. m(f.vo)) or " (too few to count)")
-  end
-  p[#p + 1] = f.ns > 0 and (plural(f.ns, "sale") .. " seen" .. (f.vs and (", typical " .. m(f.vs)) or "")) or "no sales seen yet"
-  return table.concat(p, " · ")
+  local long = QF.fairSources(d.f, true)
+  return fits(long, 272 * 3.5) and long or QF.fairSources(d.f)
 end
 
 local function verdictText(d)
@@ -1294,10 +1325,9 @@ local function verdictText(d)
     return STAR .. " Deal: " .. v.pct .. "% of fair value, about " .. sgn(v.profit) .. " profit after the " .. cut .. "% cut"
       .. ((v.lost or 0) > 0 and (" and a " .. m(v.lost, "exact") .. " deposit") or "") .. "."
   end
-  if v.star == "hollow" then
-    local one = f.ws > 0 and f.wo == 0 and f.wm == 0 and f.ns == 1
-    return HOLLOW .. " Thin deal at " .. v.pct .. "% of fair value: only " .. QF.fairSources(f) .. (one and " backs" or " back")
-      .. " it, so no sound or chat line."
+  if v.star == "hollow" then -- the short words when the line has room for them (the strip above has them too)
+    local s = HOLLOW .. " Thin deal at " .. v.pct .. "% of fair value: " .. QF.fairSources(f) .. ", so no sound or chat line."
+    return fits(s, 634) and s or (HOLLOW .. " Thin deal at " .. v.pct .. "% of fair value: Thin evidence, so no sound or chat line.")
   end
   if v.why == "profit" then
     return "Not starred: profit about " .. sgn(v.profit) .. ", under your " .. Core.goldText(s.minProfit or 0)
@@ -1331,7 +1361,7 @@ local function fillDetail()
     detail.src:SetText(sources(d))
   else
     detail.fair:SetText("No fair value yet")
-    detail.src:SetText((whyWords(f):gsub("^%l", string.upper))) -- "No similar items, no history"
+    detail.src:SetText((whyWords(f):gsub("^%l", string.upper))) -- "Nothing of the Knight in 3 days"
   end
   detail.verdict:SetText(verdictText(d))
 end
@@ -1390,10 +1420,6 @@ local function layoutNext()
 end
 
 -- Header strip (6.5): the house and its cut, the last scan, and Scan with its cooldown as its label.
-local function ago(s)
-  return s < 3600 and (math.floor(s / 60) .. " min ago") or s < 48 * 3600 and (math.floor(s / 3600) .. " h ago")
-    or (math.floor(s / 86400) .. " days ago")
-end
 local function scanLabel()
   local sc = QF.scanState()
   local left = sc.nextIn or 0

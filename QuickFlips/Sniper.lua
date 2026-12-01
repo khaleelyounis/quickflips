@@ -153,7 +153,7 @@ local function judge(d, c)
     end
   end
   local fx = QF.factsFor(id, k, info and info.quality)
-  fx.sfx = d.sfx -- the suffix factor of this row's suffix (none while it is loading)
+  fx.sfx = d.sfx or "?" -- the suffix factor of this row's suffix; "?": not known (grouped, or loading), the base value
   d.f, d.v, d.st = nil, nil, nil
   if row.min > 0 then
     d.f = QF.fair(d.key, id, c, row.min, fx)
@@ -446,20 +446,23 @@ local function onItem(itemKey)
   local st = QF.snipe
   if not st.itemKey or Core.itemKeyString(itemKey) ~= Core.itemKeyString(st.itemKey) then return end
   st.itemKey = nil
-  local r
+  -- r: the cheapest other seller's buyout; o.seen: how many other sellers' listings the answer holds and how many are
+  -- under the row's fair value (the saturation badge, docs/V2_SELL_FOCUS_SPEC.md 24). Reads only.
+  local r, o = nil, st.opened
+  local fv, n, under = o.f and o.f.v, 0, 0
   for i = 1, C_AuctionHouse.GetNumItemSearchResults(itemKey) do
     local x = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
     if x and (x.buyoutAmount or 0) > 0 and not x.containsOwnerItem and not x.containsAccountItem then
-      r = x
-      break
+      r, n = r or x, n + 1
+      if fv and x.buyoutAmount / math.max(x.quantity or 1, 1) < fv then under = under + 1 end
     end
   end
+  o.seen = { n = n, under = fv and under }
   st.target, st.status = nil, "nolisting"
   if r then
     local id, link = itemKey.itemID, r.itemLink
     local info = C_AuctionHouse.GetItemKeyInfo(itemKey)
     local unit = math.floor(r.buyoutAmount / math.max(r.quantity or 1, 1))
-    local o = st.opened
     -- the listed one may have sold meanwhile: arm Buy at its price or below, or while a starred row stays starred
     -- (Market's Ctrl-click entry is a scan deal: starred, with no fair value yet)
     local armed = unit <= o.row.min

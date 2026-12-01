@@ -832,23 +832,26 @@ T("an inbox pass of 30 sales: every fair value from one ledger build and warm me
   local W = newWorld({ items = items, h = { F = h, G = {} } })
   W.fire("ADDON_LOADED", "QuickFlips")
   local QF, Lg, Core = W.QF, W.ns.Ledger, W.ns.Core
+  local snap = {} -- the scan: each leg's 6 listings without a suffix (the gear model's view of its key)
+  for i = 1, 30 do snap[tostring(70000 + i)] = Core.snapEncode({ ["0"] = { (20000 + i * 100) * 4, (20500 + i * 100) * 4 } }) end
+  QF.db.snap.F = { t = START, n = 60, u = "", i = snap }
   for i = 1, 30 do QF.logEvent({ e = "post", name = "Plate " .. i, key = tostring(70000 + i), amt = 25000 + i }) end
   QF.logEvent({ e = "post", name = "Odd Thing", key = "79999", amt = 100 }) -- no facts, no history: no fair value
   local want = {}
   for i = 1, 30 do want[i] = { QF.market(tostring(70000 + i)) } end
   W.time = W.time + 60 -- the ledger cache a minute old and the memos wiped: the pass starts cold
   QF.fairChanged()
-  local replay, usual, replays, usuals = Lg.replay, Core.usual, 0, 0
+  local replay, decode, replays, decodes = Lg.replay, Core.snapDecode, 0, 0
   Lg.replay = function(...) replays = replays + 1; return replay(...) end
-  Core.usual = function(...) usuals = usuals + 1; return usual(...) end
+  Core.snapDecode = function(...) decodes = decodes + 1; return decode(...) end
   for i = 1, 30 do W.inbox[i] = mail("Auction successful: Plate " .. i, 24000 + i, START + 30 * 86400) end
   W.inbox[31] = mail("Auction successful: Odd Thing", 95, START + 30 * 86400)
   W.fire("MAIL_INBOX_UPDATE")
-  Lg.replay, Core.usual = replay, usual
+  Lg.replay, Core.snapDecode = replay, decode
   local log = QF.db.log
   eq(count(log, "sold"), 31)
   eq(replays, 1, "one ledger build for the pass, also for a sale with no fair value")
-  eq(usuals, 30, "each similar item's usual price once")
+  eq(decodes, 30, "each item's keys built once (the judged item and its 29 similar items)")
   for i = 1, 30 do
     local e = log[31 + i]
     eq(e.name, "Plate " .. i); ok(e.fair, "priced"); eq(e.fair, want[i][1], e.name); eq(e.fairEv, want[i][2], e.name)
@@ -864,35 +867,48 @@ T("an inbox pass of 30 sales: every fair value from one ledger build and warm me
 end)
 
 -- Fair value inputs from the real ledger --------------------------------------------------------------
-T("open posts reach fair value: QF.ledger asks by itemID, QF.ctx, and out of own and similar prices", function()
+T("your outcomes reach gear's fair value: QF.ledger outs by itemID (sold, expired, cancel; 14 days), QF.ctx, the keys", function()
   local today = math.floor(START / 86400)
-  local function day(ago, med, n) return (today - ago) .. ":" .. med .. ":" .. med .. ":" .. (n or 1) .. ":0:0:0:0" end
-  local items, h = {}, {}
-  for id, req in pairs({ [50000] = 50, [50001] = 47, [50002] = 52, [50003] = 53, [50004] = 49 }) do
+  local items = {}
+  for id, req in pairs({ [50000] = 50, [50001] = 47, [50002] = 52 }) do
     items[id] = "4:4:7:2:" .. req .. ":" .. (req + 5) .. "::100" -- plate legs, every fact stored: no item read
   end
-  h["50000"] = day(2, 100000) .. ";" .. day(1, 150000) .. ";" .. day(0, 120000, 4)
-  h["50001"], h["50002"], h["50003"], h["50004"] = day(0, 70000), day(0, 80000), day(0, 50000), day(0, 100000)
-  local W = newWorld({ items = items, h = { F = h, G = {} } })
+  local W = newWorld({ items = items, h = { F = { ["2589"] = today .. ":100:100:1" }, G = {} } }) -- a scan ran once
   W.fire("ADDON_LOADED", "QuickFlips")
   local QF = W.QF
-  QF.logEvent({ e = "buy", name = "Plate Legs", key = "50000:b12718", amt = 40000 })
-  QF.logEvent({ e = "post", name = "Plate Legs", key = "50000:b12718", amt = 300000, qty = 2 })
-  QF.logEvent({ e = "post", name = "Plate Greaves", key = "50002", amt = 80000 }) -- a similar item's own post
+  QF.learnSuffix("Plate Legs of the Bear", "Plate Legs", nil, "50000:b12718") -- its key part's name
+  QF.learnSuffix("Plate Greaves of the Bear", "Plate Greaves", nil, "50002:b12718")
+  QF.logEvent({ e = "buy", name = "Plate Legs of the Bear", key = "50000:b12718", amt = 40000 })
+  QF.logEvent({ e = "post", name = "Plate Legs of the Bear", key = "50000:b12718", amt = 300000, qty = 2 })
+  QF.logEvent({ e = "expired", name = "Plate Legs of the Bear" })
+  W.time = W.time + 3600
+  QF.logEvent({ e = "post", name = "Plate Legs of the Bear", key = "50000:b12718", amt = 120000 })
+  QF.logEvent({ e = "sold", name = "Plate Legs of the Bear", amt = 114000 })
+  QF.logEvent({ e = "post", name = "Plate Greaves of the Bear", key = "50002:b12718", amt = 80000 }) -- a similar item's
+  QF.logEvent({ e = "cancel", name = "Plate Greaves of the Bear" })
   local led = QF.ledger()
-  eq(#led.asks[50000], 1); eq(led.asks[50000][1], 150000, "the unit ask, by the key's itemID")
-  eq(#led.asks[50002], 1); eq(led.asks[50002][1], 80000)
-  eq(QF.ctx().asks[50000][1], 150000, "QF.ctx reads the ledger's asks")
-  local f = QF.fair("50000", 50000)
-  eq(f.no, 3, "4 listings less your open post"); eq(f.wo, 3)
-  eq(f.nm, 3, "a similar item whose newest median is its own open ask is left out")
-  eq(f.v, 90000, "own 110000 (the day at your 150000 ask skipped) and similar 70000, 3 each")
-  QF.logEvent({ e = "cancel", name = "Plate Legs" })
-  QF.logEvent({ e = "cancel", name = "Plate Greaves" })
-  eq(QF.ledger().asks[50000], nil, "a cancel ends the ask")
-  f = QF.fair("50000", 50000)
-  eq(f.no, 4, "no open post: every listing"); eq(f.nm, 4)
-  eq(f.v, 97500, "own 120000 and similar 75000, 4 each")
+  local function outs(id)
+    local t = {}
+    for _, o in ipairs(led.outs[id] or {}) do t[#t + 1] = o.out .. " " .. o.ask .. " " .. o.key .. " " .. (W.time - o.t) end
+    table.sort(t)
+    return table.concat(t, ", ")
+  end
+  eq(outs(50000), "expired 150000 50000:b12718 3600, sold 120000 50000:b12718 0", "the unit asks, by the key's itemID")
+  eq(outs(50002), "cancel 80000 50002:b12718 0")
+  eq(#led.expires, 1); eq(led.expires[1].ask, 150000); eq(led.expires[1].key, "50000:b12718")
+  eq(QF.ctx().outs, led.outs, "QF.ctx reads the ledger's outs")
+  -- no scan: this key's evidence is your sale (the expiry, 0.9 x 150000, is not under it: unused); Plate Greaves' cancel
+  -- at 0.9 x 80000 is the similar items' level: half each, sqrt(120000 x 72000) = 92,952
+  local v, ev, w, _, f = QF.market("50000:b12718")
+  eq(f.gear, true); eq(f.name, "of the Bear"); eq(f.layer, "item"); eq(f.own.ns, 1); eq(f.own.ne, 0); eq(f.nsim, 1)
+  eq(v, 92900); eq(ev, "Some"); eq(w, 2, "1 of this key + 1 similar")
+  eq(QF.fairSources(f), "this item of the Bear: you sold 1")
+  -- 15 days later the outcomes are out of the window: no price
+  W.time = W.time + 15 * 86400
+  QF.fairChanged()
+  eq(next(QF.ledger().outs), nil, "14 days only")
+  v, ev, w, _, f = QF.market("50000:b12718")
+  eq(v, nil); eq(f.why, "none"); eq(QF.fairWhy(f), "No price: nothing of the Bear in 3 days")
 end)
 
 T("sales reach fair value: QF.ledger sales by itemID, the last 14 days only, the 10 newest, newest last", function()

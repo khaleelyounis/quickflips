@@ -78,7 +78,9 @@ db.snap = {
   F = {
     t = 1795737167,          -- the scan's start time (db.lastScan when it was started)
     n = 77716,               -- listings read into this snapshot
-    u = "12998,15420,pet",   -- itemIDs with a row the scan could not read ("pet": any battle pet); "" when none
+    u = "12998:45000.46000,15420:?,pet:9000", -- per itemID ("pet": any battle pet) with a row the scan could not read,
+                             -- those rows' unit prices joined by "."; "?" when one price is unknown; "" when none
+                             -- (ledger 226; an entry saved before it, an id alone, reads as "?")
     i = {                    -- one string per base item
       ["14928"] = "b12728=6uwz;b12753=995z",
       ["3842"]  = "0=bq2,cch,cch",  -- 3,798 c with 2-12 h left, twice 4,000 c with 30 min-2 h left
@@ -169,14 +171,17 @@ Removed: the fingerprints (`s.cur`, `s.seen`, `Core.fingerprint`). `add`, `s.agg
 - **The gap** `G = s.t - old.t`: from the start of the snapshot's scan to the start of this one (both are the moment `ReplicateItems` was asked for; the data arrives up to about 15 s later in both scans, and the 60 s margin below covers that).
 - Pairing is on (`s.old = old`) when `old` exists and `s.listings >= old.n / 2`. Otherwise this is a **first scan** for the house: no pairing, no sales, no counters. The half rule refuses a partial read (a house can't lose half its listings in 12 h; a short replicate list would book every missing listing as sold).
 - **House changes**: snapshots are per house, so a scan at G pairs only with G's last scan, whatever F holds.
-- `s.oldUnread` = the set from `old.u`. `s.count = G <= 1800` (the counters window, §5.5). With `s.count`, `s.pairMin = floor(G / 60 + 0.5)` as today.
+- `s.oldUnread` = `old.u` read back: itemID → its unread rows' unit prices, `{ false }` for `?` or an entry without `:`. `s.count = G <= 1800` (the counters window, §5.5). With `s.count`, `s.pairMin = floor(G / 60 + 0.5)` as today.
 - `s.phase = s.old and "prevkeys" or "commit"`.
 
 **`prevkeys`**: walks `old.i` with `next()` (the old snapshot is not modified during the commit) and appends every history key without listings this scan (`not s.agg[hk]`) to `s.keys`, as today's walk over `s.prev`.
 
 **`commit`**, one key of `s.keys` per unit; a variant key (`Core.isVariantKey`) is skipped (it is still judged later). For a base key `hk` with `id = Core.itemIDFromKey(hk) or "pet"`:
-1. **Diff**, when `s.old` and neither `s.unread[id]` nor `s.oldUnread[id]` (a row that couldn't be read proves nothing):
-   `d = Core.snapDiff(Core.snapDecode(old.i[hk]), s.tok[hk] or {}, G, s.mine(id))`, where `mine(id)` is a fresh list of your open post asks of that itemID plus the asks of your sales of it in the last 14 days (`s.ctx.asks[id]`, `s.ctx.sales[id]`).
+1. **Diff**, when `s.old` and every price in `s.unread[id]` and `s.oldUnread[id]` is known (a row that couldn't be read proves nothing, so it is protected by its price, not by skipping its item; ledger 226):
+   `d = Core.snapDiff(Core.snapDecode(old.i[hk]), s.tok[hk] or {}, G, mine(id) .. s.unread[id], s.oldUnread[id])`, where `mine(id)` is a fresh list of your open post asks of that itemID, the asks of your sales of it in the last 14 days and your cancels since the old scan (`s.ctx.asks[id]`, `s.ctx.sales[id]`, `s.ctx.cancels[id]`), followed by this scan's unread prices of the item (a vanished listing at such a price is that row, still up: never a sale); the old scan's unread prices go in as `was` (a listing at such a price is that row read now: never new; 5.4). Both are copies: `mine` is consumed as it matches, `was` only read.
+   - An unread row's price: `floor(buyout / count)`, which the replicate row gives without item data; `false` when it does not. An item with a `false` in either scan is not paired (today's rule, for that case only).
+   - Unread rows are common, not rare: on the saved data every read item had one in every scan (3,824 of 3,824, 3,877 of 3,877, 3,768 of 3,768), so the whole-item skip this replaced never paired anything. The first scan after the change pairs nothing (every saved `u` entry is an id alone); the next pairs.
+   - Both protections can only undercount: an unread row covers one vanished listing at its price in any group of the item, and `was` one new listing, and only where that is unambiguous (5.4).
 2. **History** (when `s.agg[hk]`): `med = Core.median(a.list)`; stage `s.newH[hk] = Core.commitDay(s.h[hk], { min = a.min, med = med, n = a.n, s = 0, early, late, new }, s.today, s.keepDays)`, with `early`, `late`, `new` from `d` only when `s.count`, else 0.
 3. **Sales**: when `d` has sales, stage `s.newSales[hk] = Core.salesPush(s.sales[hk], s.today, d.sales)` (`s.sales = db.sales[house]`) and add their number to `s.nSales`.
 4. **Snapshot**: when `s.tok[hk]`, stage `s.newSnap[hk] = Core.snapEncode(s.tok[hk])`.
@@ -185,9 +190,9 @@ Removed: the fingerprints (`s.cur`, `s.seen`, `Core.fingerprint`). `add`, `s.agg
 
 Nothing in `commit` writes the saved file: `db.h`, `db.sales` and `db.snap` change only in `apply`, so a /reload during the commit leaves them exactly as before the scan (the cooldown stays spent, as today).
 
-### 5.4 `Core.snapDiff(old, new, gap, mine)`: the pairing algorithm
+### 5.4 `Core.snapDiff(old, new, gap, mine, was)`: the pairing algorithm
 
-`old` and `new` map a group to its token numbers (`Core.snapDecode` output; `new` may hold unsorted lists, the function sorts). `mine` is a list of prices, consumed as they match. Returns `{ early, late, new, sales = { { p = price, g = group }, ... } }`.
+`old` and `new` map a group to its token numbers (`Core.snapDecode` output; `new` may hold unsorted lists, the function sorts). `mine` is a list of prices, consumed as they match. `was` (optional, ledger 226) is the old scan's unread prices of the item, read only: after step 1 has found every group's new listings, at a price where the item has no more new listings than `was` has rows they are those rows, read now, neither counted new nor seen by the relist guard; where it has more, `new` loses one per row but the guard sees all of them (an unread row's group is unknown, so a relist in one group and the row read in another at the same price must not make a sale). Returns `{ early, late, new, sales = { { p = price, g = group }, ... } }`.
 
 For every group in either table:
 1. **Match by price, band-aware.** For each price, take the old bands and the new bands, both sorted high to low, and walk them: while both remain, if the old band ≥ the new band they are the same listing (bands only ever fall), advance both; otherwise the new one can't be any old listing at that price, count it **new** and advance it. New listings left over are **new**; old ones left over **vanished**. Of several equal-price old listings, the ones with the least time left are the ones that vanish, the safe choice.
@@ -242,11 +247,11 @@ db.sfx[s.house] = s.newSfx
 QF.fairChanged()                -- the old memos describe the old data
 s.phase, s.j = "judge", 0
 ```
-About 0.2 ms for 4,184 history strings in lua5.1 (§9.4). `unreadString` joins `s.unread`'s keys (itemIDs, `pet`) with `,`.
+About 0.2 ms for 4,184 history strings in lua5.1 (§9.4). `unreadString` joins one entry per key of `s.unread` (itemIDs, `pet`) with `,`: `id:p.p` with its unread rows' unit prices ascending, or `id:?` when one is unknown.
 
 ### 5.8 `judge` and `finish`
 
-- `judge` walks `s.keys` with `s.kmin[k]` (keys with their own listings this scan): `price = s.kmin[k]`; `fx = QF.factsFor(id, nil, nil, true)`; `fx.sfx = QF.sfxName(part of k)` for a variant key; `f = QF.fair(hk, id, s.ctx, price, fx)`; the rest as today. The flood check runs for every base item with listings this scan (one listed only with suffixes too; its entry takes the base name, else its first row's) and reads `s.h[k]`, so only base keys can flood.
+- `judge` walks `s.keys` with `s.kmin[k]` (keys with their own listings this scan): `price = s.kmin[k]`; `fx = QF.factsFor(id, nil, nil, true)`; `fx.sfx = QF.sfxName(part of k)` for a variant key; `f = QF.fair(hk, id, s.ctx, price, fx)` (after `apply`, `s.ctx.mine = QF.mineAt(s.ctx)`: your posts up at the new snapshot); the rest as today. The flood check runs for every base item with listings this scan (one listed only with suffixes too; its entry takes the base name, else its first row's) and reads `s.h[k]`, so only base keys can flood.
 - `finish`: `scanDeals`, `flooded`, `lvlCheck`, and `db.hours` when `s.pairMin`, as today. Session memory for `/qf stats`: `QF.scanTL = s.tl`, `QF.scanPair = { sales = s.nSales, gap = G }` (nil for a first scan). The `Scan done: …` line is unchanged. Remove `QF.prevScan` and its `C_Timer.After(DIFF_S, …)`.
 
 ### 5.9 `/qf stats` (Data.lua) new lines
@@ -495,7 +500,7 @@ Every suite from the repo root: `lua5.1 tests/run.lua` (core_test, ledger_test, 
 
 ### 10.2 glue_data_scan_test (Data.lua + Scan.lua in the mock world)
 
-- **Snapshot write**: a scan writes `db.snap.F` with `t = db.lastScan`, `n`, `u` and one string per base item; a suffix listing appears once, in its group, never also in `0`; pets in `p:<species>` / group `0`; tokens equal `unit * 4 + band`; a stack's unit price; unread items in `u`.
+- **Snapshot write**: a scan writes `db.snap.F` with `t = db.lastScan`, `n`, `u` and one string per base item; a suffix listing appears once, in its group, never also in `0`; pets in `p:<species>` / group `0`; tokens equal `unit * 4 + band`; a stack's unit price; unread rows in `u` as `id:p.p` (their unit prices) or `id:?`.
 - **The /reload acceptance** (ledger 163):
   1. Scan 1 at time t0 with Lofty (14928, class 4, sub 4, inv 7, q 2): `of the Defender` (bonus 12754) at 26,969 time-left 4; `of the Wolf` (12726) at 26,969 time-left 4; `of the Bear` (12722) at 70,000 time-left 3; plus fillers.
   2. `db.snap.F.i["14928"] == "b12722=601u;b12726=2b8n;b12754=2b8n"`.
@@ -505,7 +510,7 @@ Every suite from the repo root: `lua5.1 tests/run.lua` (core_test, ledger_test, 
   6. The same with scan 2 at t0 + 1,000: early 1, late 0, new 1 in 14928's point, and an hours row for that scan's hour.
 - **Gap rules end to end**: gap 3,600: a band-2 vanish is a sale, a band-1 vanish is not; gap 50,000: no sale; a first scan in G while F has a snapshot: no sale, a G snapshot written; a scan that reads under half of the last scan's listings: no sale, the snapshot replaced; exactly half pairs.
 - **Own listings**: a vanished listing at your open post's unit ask is no sale; of two vanished listings at one open post's ask, one is a sale; one at the ask of your sale of that item (flip in the last 14 days) is no sale.
-- **Unread**: an item with an unread row in either scan is not diffed.
+- **Unread** (ledger 226): a two-scan fixture pairs next to unread rows: a sale is booked beside an unread row of the same item, the unread row (in `mine`) is not, a row unread last scan and read now (in `was`) is not new and does not trip the relist guard; a repost is a relist, a Short listing gone within 30 min is late; your open post is never a sale; an unread row with no price (`id:?`) and a legacy `u` entry (an id alone) leave that item unpaired for one pair while the others pair.
 - **Layer 2 from the snapshot**: `QF.fair` weight = the snapshot's listings of the item less one per matching ask and one at the judged price; a snapshot older than 3 days → nil and the phase 1 rule.
 - **Sales into the value**: scan sales reach `QF.fair` (`f.ws`, "1 sale" in `QF.fairSources`); a sale under half the listing value is stored but not in the value; sales older than 14 days are not read.
 - **Suffix factors**: with 10+ plate items that have both of the Knight (bonus 12755, priced 1.5x) and 2+ other named groups, a scan stores `db.sfx.F["4.4"]["of the Knight"]`; a Snipe row named by `sfxId` and a tooltip over a link with bonus 12755 both apply it; the tooltip line reads `of the Knight plate usually lists at 150% of the price of other suffixes`; with 9 items, no factor and no line; a factor of 1.00 gives no line; an item with one named group gives no sample; a later scan with under 10 samples leaves no factor (recomputed each scan, never merged into the last one's); 10 cloth items with the same names, all at one price, keep their own `db.sfx.F["4.1"]` factors, so a cloth Knight is not valued with plate's 1.50. The tooltip over a Snipe row takes the row's suffix (glue_integration_test: the row tooltip has no link).
@@ -569,7 +574,7 @@ Drives the real Data.lua + Scan.lua (mock world as glue_data_scan_test) through 
 9. Suffix listings written to both their group and group `0`.
 10. The commit diffing against the new snapshot (apply before commit), or `prevkeys` skipped.
 11. Counters applied for gaps over 30 min; or `db.hours` fed from them.
-12. The partial-read guard removed; or the unread skip removed.
+12. The partial-read guard removed; or the unread protection removed (this scan's unread prices not in `mine`, `was` not passed or not consumed, an unknown price taken as known, or the whole-item skip back).
 13. Sales without the 10 cap, or without the 14-day prune.
 14. Layer 2 from the snapshot without removing own asks; without removing the judged price; with the threshold 2 instead of 3.
 15. Layer 2 using the phase 1 rule while a fresh snapshot exists; or using a snapshot older than 3 days.

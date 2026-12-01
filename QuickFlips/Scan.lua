@@ -33,10 +33,13 @@ local function add(s, key, unit)
   return a
 end
 
--- A kept row we could not read: its item is not paired with the last snapshot, in this scan or the next.
--- Pet keys carry no itemID, so all pets share one mark.
-local function unread(s, itemID, cls)
-  s.unread[cls == Enum.ItemClass.Battlepet and "pet" or itemID] = true
+-- A kept row we could not read: its unit price (false: unknown) joins its item's list. The pair takes a listing at
+-- one of those prices as that row, so it never looks sold now nor new at the next scan; an item with an unknown one is
+-- not paired, in this scan or the next. Pet keys carry no itemID, so all pets share one list.
+local function unread(s, itemID, cls, unit)
+  local k = cls == Enum.ItemClass.Battlepet and "pet" or itemID
+  local t = s.unread[k] or {}
+  s.unread[k], t[#t + 1] = t, unit or false
 end
 
 -- One replicate row into s.agg and the snapshot tokens s.tok[base key][suffix group]. Rows without item data go to
@@ -50,7 +53,7 @@ local function readRow(s, i, isRetry)
   if hasAllInfo == false or quality == -1 then
     if isRetry then
       s.skipped = s.skipped + 1
-      unread(s, itemID, cls)
+      unread(s, itemID, cls, buyout and count and count > 0 and math.floor(buyout / count))
       return
     end
     if not s.asked[itemID] then
@@ -79,8 +82,8 @@ local function readRow(s, i, isRetry)
   local link = C_AuctionHouse.GetReplicateItemLink(i)
   local key = QF.keyFromLink(link)
   if base and name ~= base then QF.learnSuffix(name, base, nil, key) end -- its suffix, and the bonus it carries here
-  if not key then return unread(s, itemID, cls) end
   local unit = math.floor(buyout / count)
+  if not key then return unread(s, itemID, cls, unit) end
   local a = add(s, key, unit)
   if not a.own then a.link, a.name, a.q, a.own = link, name, quality, true end -- for the lists: the key's own row
   local idKey, isItem = QF.idKey(itemID), Core.itemIDFromKey(key) ~= nil
@@ -112,7 +115,12 @@ local function beginCommit(s)
   local old = QF.db.snap[s.house]
   if old and s.listings >= (old.n or 0) / 2 then
     s.old, s.gap, s.oldUnread = old, s.t - old.t, {}
-    for x in (old.u or ""):gmatch("[^,]+") do s.oldUnread[tonumber(x) or x] = true end
+    for x in (old.u or ""):gmatch("[^,]+") do -- "id:p.p" or "id:?"; an entry without ":" (before prices were kept): unknown
+      local id, ps = x:match("^([^:]+):?(.*)$")
+      local t = {}
+      for p in ps:gmatch("[^.]+") do t[#t + 1] = tonumber(p) or false end
+      s.oldUnread[tonumber(id) or id] = #t > 0 and t or { false }
+    end
     if s.gap <= PAIR_S then s.count, s.pairMin = true, math.floor(s.gap / 60 + 0.5) end -- the counters' window
   end
   s.phase, s.j = s.old and "prevkeys" or "commit", 0
@@ -128,14 +136,26 @@ local function mine(c, id, since)
   return t
 end
 
+local function known(list) -- a copy of an item's unread prices; nil when one of them is unknown
+  local t = {}
+  for i, p in ipairs(list or NONE) do
+    if not p then return nil end
+    t[i] = p
+  end
+  return t
+end
+
 -- One base item: its pair with the last snapshot, today's history point, its sales, its new snapshot string and its
 -- suffix samples, all staged; the saved file changes only in apply.
 local function commitKey(s, k)
   if Core.isVariantKey(k) then return end -- judged later; history, sales and the snapshot are per base item
   local id, tok, a = Core.itemIDFromKey(k) or "pet", s.tok[k], s.agg[k]
-  local d -- no pair where either scan dropped a row of this item: a missing listing proves nothing
-  if s.old and not s.unread[id] and not s.oldUnread[id] then
-    d = Core.snapDiff(Core.snapDecode(s.old.i[k]), tok or NONE, s.gap, mine(s.ctx, id, s.old.t))
+  local d -- a row either scan could not read proves nothing: a listing at its price is that row (mine, was)
+  local now, was = known(s.unread[id]), s.old and known(s.oldUnread[id])
+  if s.old and now and was then
+    local m = mine(s.ctx, id, s.old.t)
+    for _, p in ipairs(now) do m[#m + 1] = p end -- still up, unread: a vanished listing at its price is no sale
+    d = Core.snapDiff(Core.snapDecode(s.old.i[k]), tok or NONE, s.gap, m, was)
   end
   local c = s.count and d -- early, late and new only from a pair at most 30 min apart
   local med = a and Core.median(a.list)
@@ -273,16 +293,23 @@ function WORK.factors(s)
   end
 end
 
--- The staged history, sales, snapshot and suffix factors into the saved file, in one unit.
+-- The staged history, sales, snapshot and suffix factors into the saved file, and Sell's answers from before the scan
+-- out of db.live (the scan is newer), in one unit.
 function WORK.apply(s)
   local db, u = QF.db, {}
   for k, v in pairs(s.newH) do s.h[k] = v end
   for k, v in pairs(s.newSales) do s.sales[k] = v end
-  for x in pairs(s.unread) do u[#u + 1] = tostring(x) end
+  for x, t in pairs(s.unread) do -- "id:p.p" (the unread rows' unit prices), "id:?" when one is unknown
+    local ps = known(t)
+    if ps then table.sort(ps) end
+    u[#u + 1] = x .. ":" .. (ps and table.concat(ps, ".") or "?")
+  end
   table.sort(u)
   db.snap[s.house] = { t = s.t, n = s.listings, u = table.concat(u, ","), i = s.newSnap }
   db.sfx[s.house] = s.newSfx
+  QF.pruneLive(function(t) return t >= s.t end, s.house) -- Sell's answers from before the scan: the scan is newer
   QF.fairChanged() -- the old memos describe the old data
+  s.ctx.mine = QF.mineAt(s.ctx) -- the deals judge against the new snapshot: yours are the posts up at it
   s.phase, s.j = "judge", 0
 end
 

@@ -281,9 +281,12 @@ end
 -- Pair two snapshots of one base item: old and new map a group to its tokens; gap = seconds between the two scans'
 -- starts; mine = your own asks of the item, consumed as they match. A vanished listing is yours, a relist (its group
 -- has a new listing), sold (gap + 60 s under its band's least time left), late (band 0 within 30 min) or not counted.
+-- was = the unit prices of the old scan's rows of the item it could not read: at a price where the item has no more
+-- new listings than was has rows, they are those rows read now (not new, no relist); where it has more, r.new loses
+-- one per row but which is new is unknown, so every one of them is a relist for its group (an undercount, never a sale).
 -- Limit: a group where one listing sold and another was relisted in the same gap records no sale (an undercount);
 -- pair each new listing with one vanished listing if busy groups matter
-function C.snapDiff(old, new, gap, mine)
+function C.snapDiff(old, new, gap, mine, was)
   local r, groups, seen = { early = 0, late = 0, new = 0, sales = {} }, {}, {}
   mine = mine or {}
   for _, t in ipairs({ old, new }) do
@@ -292,28 +295,38 @@ function C.snapDiff(old, new, gap, mine)
     end
   end
   table.sort(groups)
+  local fresh, gone, cnt, wc = {}, {}, {}, {} -- per group its new prices and vanished listings; per price the counts
   for _, g in ipairs(groups) do
-    local o, n, fresh, gone, prices = byPrice(old[g]), byPrice(new[g]), 0, {}, {}
+    local o, n, f, v, prices = byPrice(old[g]), byPrice(new[g]), {}, {}, {}
+    local function add(p) f[#f + 1], cnt[p] = p, (cnt[p] or 0) + 1 end
     for p, nb in pairs(n) do
-      if not o[p] then fresh = fresh + #nb end
+      if not o[p] then
+        for _ = 1, #nb do add(p) end
+      end
     end
     for p in pairs(o) do prices[#prices + 1] = p end
     table.sort(prices)
     for _, p in ipairs(prices) do -- bands high to low; a listing's band only falls
       local ob, nb, i, j = o[p], n[p] or {}, 1, 1
       while i <= #ob and j <= #nb do
-        if ob[i] >= nb[j] then i = i + 1 else fresh = fresh + 1 end
+        if ob[i] >= nb[j] then i = i + 1 else add(p) end
         j = j + 1
       end
-      fresh = fresh + #nb - j + 1
-      for k = i, #ob do gone[#gone + 1] = { p = p, b = ob[k] } end -- the least time left vanished
+      for _ = j, #nb do add(p) end
+      for k = i, #ob do v[#v + 1] = { p = p, b = ob[k] } end -- the least time left vanished
     end
-    r.new = r.new + fresh
-    for _, x in ipairs(gone) do
+    fresh[g], gone[g] = f, v
+  end
+  for _, p in ipairs(was or {}) do wc[p] = (wc[p] or 0) + 1 end
+  for p, c in pairs(cnt) do r.new = r.new + c - math.min(c, wc[p] or 0) end
+  for _, g in ipairs(groups) do
+    local relist = false
+    for _, p in ipairs(fresh[g]) do if cnt[p] > (wc[p] or 0) then relist = true end end
+    for _, x in ipairs(gone[g]) do
       local own = indexOf(mine, x.p)
       if own then
         table.remove(mine, own)
-      elseif fresh == 0 then
+      elseif not relist then
         if gap + 60 < C.BAND_MIN[x.b] then
           r.early, r.sales[#r.sales + 1] = r.early + 1, { p = x.p, g = g }
         elseif x.b == 0 and gap <= 1800 then
@@ -462,15 +475,6 @@ function C.near(a, b, x)
   if a.ilvl and b.ilvl and math.abs(a.ilvl - b.ilvl) <= x then return "ilvl" end
 end
 
--- A similar item's usual price: the median of its newest day within 3 days whose median isn't one of its open asks.
-function C.usual(hist, today, asks)
-  local pts = C.decode(hist)
-  for i = #pts, 1, -1 do
-    if pts[i].d < today - 2 then return nil end
-    if not contains(asks, pts[i].med) then return pts[i].med end
-  end
-end
-
 -- This item's own prices (all suffixes). Value: median of the daily medians over 7 days, ask-median days skipped.
 -- Weight: its listings in the last scan (listed: the snapshot's sorted prices) less one per open post's price and
 -- one at the judged price; >= 3, max 10. Without a fresh snapshot (listed nil): the newest day's count (within 3
@@ -508,7 +512,8 @@ local EV = { "Thin", "Some", "Solid" }
 local EV_RANK = { Thin = 1, Some = 2, Solid = 3 }
 
 -- L = { own = C.ownLayer(...), sim = { usual prices }, sales = { own sale prices }, scan = { scan sale prices },
--- factor = the suffix factor or nil }. Evidence, T and the snipe test use the unscaled (any-suffix) layers.
+-- factor = the suffix factor or nil }. Evidence, T and the snipe test use the unscaled (any-suffix) layers. Goods
+-- without a similar-items group only: gear takes C.fairSfx.
 function C.fair(L)
   local own, sim = L.own or { n = 0, w = 0 }, L.sim or {}
   local wo, vo, nm = own.w or 0, own.v or 0, #sim
@@ -554,6 +559,159 @@ function C.fair(L)
   end
   f.ev, f.v = EV[r], v
   return f
+end
+
+-- Suffix-first fair value for gear (docs/CORE_SPEC.md, docs/V2_SELL_FOCUS_SPEC.md 23). Every price is a logarithm. A
+-- key is an item + suffix name ("0": none). Its evidence KV: the recency-weighted mean of its newest market view
+-- (weight min(#prices, NCAP)) and your sales (weight 1), each weight x 0.5 ^ (age / H); your expiries and cancels at
+-- RHO x ask join only where under the rest. P0 = median over the item and its similar items of B (each suffix's KV over
+-- its own factor, weighted) x your factor; P1 = shrink(median of the similar items' KV for your suffix, n1 = sum of
+-- min(weight, 1), toward P0); v = shrink(this key's KV, its weight, toward P1); shrink(m, n, p) = (n m + K p) / (n + K).
+C.SFX = { H = 2 * 86400, K = 1, RHO = 0.9, NCAP = 5 }
+
+local function lmedian(list) -- unfloored (the values are logarithms)
+  local n = #list
+  if n == 0 then return nil end
+  local s = sortedCopy(list)
+  return n % 2 == 1 and s[(n + 1) / 2] or (s[n / 2] + s[n / 2 + 1]) / 2
+end
+
+local function shrink(m, n, prior, K)
+  if not m then return prior end
+  if not prior then return m end
+  return (n * m + K * prior) / (n + K)
+end
+
+-- A market view of one key from one answer: prices = the others' unit prices it showed (a scan or an item search: every
+-- listing; a browse row: its cheapest only). Value: their median; weight: min(#prices, NCAP). judged: one listing at
+-- that price leaves first (a listing never prices itself); none left: nil.
+function C.liveView(prices, t, judged, P)
+  P = P or C.SFX
+  local ps = {}
+  for i, p in ipairs(prices) do ps[i] = p end
+  if judged then
+    for i, p in ipairs(ps) do if p == judged then table.remove(ps, i) break end end
+  end
+  if #ps == 0 then return nil end
+  return { m = lmedian(ps), w = math.min(#ps, P.NCAP), t = t }
+end
+
+-- One key's evidence: m, w (with the expiries under its own rest), mr, wr (without them), ex, counts.
+local function kv(key, t, P)
+  local function d(at) return 0.5 ^ (math.max(t - at, 0) / P.H) end
+  local sw, sx, ex, nl, ns = 0, 0, {}, 0, 0
+  if key.view and key.view.m and key.view.m > 0 then
+    local w = key.view.w * d(key.view.t)
+    sw, sx, nl = sw + w, sx + w * math.log(key.view.m), 1
+  end
+  for _, o in ipairs(key.outs or {}) do
+    if o.out == "sold" or o.out == "seen" then -- seen: another seller's sale your scans detected
+      local w = d(o.t)
+      sw, sx, ns = sw + w, sx + w * math.log(o.ask), ns + 1
+    else
+      ex[#ex + 1] = { math.log(P.RHO * o.ask), d(o.t) }
+    end
+  end
+  local e = { mr = sw > 0 and sx / sw or nil, wr = sw, ex = ex, nl = nl, ns = ns, ne = 0 }
+  for _, x in ipairs(ex) do
+    if not e.mr or x[1] < e.mr then sw, sx, e.ne = sw + x[2], sx + x[2] * x[1], e.ne + 1 end
+  end
+  if sw <= 0 then return nil end
+  e.m, e.w = sx / sw, sw
+  return e
+end
+
+-- o = { t, sfx (a name, "0": none), items = { [1] = the judged item, [2..] = its similar items }, factor = { [name] =
+-- the type's factor } }; item = { [name] = { view = { m, w, t } or nil, outs = { { ask, out, t } } } }. Returns f: v
+-- (whole silver) and ev, or why ("none", "vary"); layer ("item", "similar", "other") and the shares s2, s1, s0; n2, n1,
+-- nsim, own, p0, p1, factor; mid (the similar items' middle) and simAt (their indices); lo, hi, p25, p75.
+function C.fairSfx(o, P)
+  P = P or C.SFX
+  local K, s, log, exp, min, floor = P.K, o.sfx, math.log, math.exp, math.min, math.floor
+  local function F(name)
+    if name == "0" or name == "?" then return 0 end -- "?": your suffix is not known; the base value (factor 1)
+    local f = o.factor and o.factor[name]
+    return f and log(f) or nil
+  end
+  local kvs = {}
+  for i, it in ipairs(o.items) do
+    kvs[i] = {}
+    for name, key in pairs(it) do kvs[i][name] = kv(key, o.t, P) end
+  end
+  local function B(i, skip)
+    local sw, sx = 0, 0
+    for name, e in pairs(kvs[i]) do
+      local f = name ~= skip and F(name)
+      if f then sw, sx = sw + e.w, sx + e.w * (e.m - f) end
+    end
+    if sw > 0 then return sx / sw end
+  end
+  local bs, sufVals, n1, simAt = {}, {}, 0, {}
+  bs[1] = B(1, s)
+  for i = 2, #o.items do
+    bs[#bs + 1] = B(i)
+    local e = kvs[i][s]
+    if e then sufVals[#sufVals + 1], n1, simAt[#simAt + 1] = e.m, n1 + min(e.w, 1), i end
+  end
+  local fS, b0 = F(s), lmedian(bs)
+  local p0 = b0 and fS and b0 + fS or nil
+  local p1 = shrink(lmedian(sufVals), n1, p0, K)
+  local own = kvs[1][s]
+  if own and #own.ex > 0 then -- your expiries on this key against the rest with its prior: they only ever lower it
+    local v0 = shrink(own.mr, own.wr, p1, K)
+    local sw, sx, ne = own.wr, (own.mr or 0) * own.wr, 0
+    for _, x in ipairs(own.ex) do
+      if not v0 or x[1] < v0 then sw, sx, ne = sw + x[2], sx + x[2] * x[1], ne + 1 end
+    end
+    own = sw > 0 and { m = sx / sw, w = sw, nl = own.nl, ns = own.ns, ne = ne } or nil
+  end
+  local n2 = own and own.w or 0
+  local v = shrink(own and own.m, n2, p1, K)
+  local f = { n2 = n2, n1 = n1, nsim = #sufVals, own = own, p0 = p0 and exp(p0), p1 = p1 and exp(p1),
+    factor = fS and exp(fS), mid = #sufVals > 0 and exp(lmedian(sufVals)) or nil, simAt = simAt }
+  if not v then f.why = "none"; return f end
+  f.s2 = own and (p1 and n2 / (n2 + K) or 1) or 0
+  f.s1 = (1 - f.s2) * (#sufVals > 0 and (p0 and n1 / (n1 + K) or 1) or 0)
+  f.s0 = 1 - f.s2 - f.s1
+  f.layer = f.s2 >= f.s1 and f.s2 >= f.s0 and "item" or f.s1 >= f.s0 and "similar" or "other"
+  -- evidence in listings' worth, rounded (a fresh 3-listing view is 2.99): Solid = 3 of this key; Some = 1 of this
+  -- key, or 3 similar items with your suffix; else Thin; one step lower when the same-suffix values spread (p75 > 3 x
+  -- p25), as C.fair's
+  local a, b = floor(n2 + 0.5), floor(n1 + 0.5)
+  local r = a >= 3 and 3 or (a >= 1 or b >= 3) and 2 or 1
+  local T = {}
+  for _, m in ipairs(sufVals) do T[#T + 1] = exp(m) end
+  if kvs[1][s] and kvs[1][s].nl > 0 then T[#T + 1] = o.items[1][s].view.m end
+  table.sort(T)
+  f.lo, f.hi = T[1], T[#T]
+  if #T >= 3 then
+    local function q(x) local h = (#T - 1) * x + 1; local lo = floor(h); return T[lo] + (h - lo) * (T[min(lo + 1, #T)] - T[lo]) end
+    f.p25, f.p75 = q(0.25), q(0.75)
+    if f.p75 > 3 * f.p25 then r, f.vary = r - 1, true end
+  end
+  f.ev = r >= 1 and EV[r] or nil
+  local c = floor(exp(v))
+  f.v = c - c % 100
+  f.raw = f.v
+  if not f.ev or f.v <= 0 then f.v, f.why = nil, f.vary and "vary" or "none" end
+  return f
+end
+
+-- db.live's string for one key: "<server time>:<count>:<p1>,<p2>,..." with its 10 cheapest unit prices.
+function C.liveEncode(t, n, prices)
+  local s = {}
+  for i, p in ipairs(prices) do s[i] = p end
+  table.sort(s)
+  for i = #s, 11, -1 do s[i] = nil end
+  return ("%d:%d:%s"):format(t, n, table.concat(s, ","))
+end
+
+function C.liveDecode(str)
+  local t, n, list = (str or ""):match("^(%d+):(%d+):([%d,]+)$")
+  if not t then return nil end
+  local prices = {}
+  for p in list:gmatch("%d+") do prices[#prices + 1] = tonumber(p) end
+  return { t = tonumber(t), n = tonumber(n), prices = prices }
 end
 
 local BANDS = { { 50, "Very low" }, { 80, "Low" }, { 110, "Fair" }, { 150, "High" } }
@@ -627,6 +785,16 @@ function C.rowOrder(a, b)
   end
   if a.row.min ~= b.row.min then return a.row.min < b.row.min end
   return a.row.key < b.row.key
+end
+
+-- Saturation (docs/V2_SELL_FOCUS_SPEC.md 24): a starred row entry (★ or ☆, not left out) whose item + suffix other
+-- sellers list 2 or more of: that count (d.seen.n, the row's item search answer, else row.qty, the browse row's total),
+-- else nil; a grouped row (itemSuffix 0 on an item with suffixes, d.f.name "?") counts several suffixes: nil. A
+-- warning only: C.rowOrder never reads it.
+function C.crowd(d)
+  local n, k = d.seen and d.seen.n or d.row.qty or 1, d.row.itemKey
+  local grouped = d.f and d.f.name == "?" and k and (k.itemSuffix or 0) == 0
+  return not d.left and d.v and d.v.star and not grouped and n >= 2 and n or nil
 end
 
 -- Binary search then insert after any equals; returns the position.
@@ -1052,7 +1220,7 @@ function C.readBack(s)
 end
 
 -- Sell pricing (docs/V2_PHASE3_SPEC.md 6) ---------------------------------------------------------------
--- Money in copper. L = the similar listings { p, same, base } (5): same suffix, the row's own base item.
+-- Money in copper. L = the similar listings { p, same, base, n } (5): same suffix, the row's own base item, how many.
 
 -- The markup over sold flips with an ask and a fair value: their median ask / fair (2 decimals) from 10 such flips;
 -- 1.25 and default = true below that.
@@ -1092,7 +1260,10 @@ local function floored(r, p)
   return r.copperOK and p or math.ceil(p / 100) * 100
 end
 
--- o = { fair, L, last, markup, basis, vendor, cut, copperOK }; 80% and 50% of fair compared in whole numbers.
+-- o = { fair, L, last, markup, basis, vendor, cut, copperOK }; 80%, 50% and 125% of fair compared in whole numbers. The
+-- 80% guard is for similar items only: r.exact / r.exactN (this exact item's cheapest and count) win over every branch;
+-- a lone one (count 1) only up to 1.25 x fair (decision D1: above that r.over is it and the price is as without it).
+-- Quick is never above Suggested.
 function C.sellPrice(o)
   local fair, L = o.fair, o.L or {}
   local r = { fair = fair, copperOK = o.copperOK, cheap = 0, counted = #L }
@@ -1127,6 +1298,21 @@ function C.sellPrice(o)
     end
     if r.cheapest then t, r.step = r.cheapest - 100, 2 else t, r.step = r.floor, 3 end
   end
+  -- ledger 214: this exact item + suffix listed (base and same, n each) sets Suggested 1s under its cheapest, whatever
+  -- its ratio to fair; a lone listing only up to 1.25 x fair (D1)
+  local x, xn
+  for _, e in ipairs(L) do
+    if e.base and e.same then
+      xn = (xn or 0) + (e.n or 1)
+      if not x or e.p < x then x = e.p end
+    end
+  end
+  if x and fair and xn == 1 and x * 4 > fair * 5 then
+    r.over = x
+  elseif x then
+    r.exact, r.exactN, t, r.step, r.rival = x, xn, x - 100, nil, nil
+  end
+  if r.quick and t < r.quick then r.quick, r.quickCap = t, true end
   r.target, r.held = t, t < r.floor
   r.price = floored(r, t)
   return r
@@ -1202,7 +1388,7 @@ local function listingLines(list)
       last.n = last.n + (e.n or 1)
     else
       last = { kind = "listing", p = e.p, n = e.n or 1, id = e.id, part = e.part, sfx = e.sfx, band = e.band,
-        mine = mine }
+        mine = mine, from = e.from }
       lines[#lines + 1] = last
     end
   end
@@ -1210,15 +1396,16 @@ local function listingLines(list)
 end
 
 -- A group's counts: n listings (n summed), others = not yours, cheapest of those, lo / hi of all, k cheaper than price
--- (a snapshot listing counts its n, a live row 1) and km of them yours, cheaper = not yours under price.
+-- (a listing counts its n; a browse row, from = true, only its cheapest: 1, and kx = its n - 1 maybe cheaper) and km
+-- of them yours, cheaper = not yours under price.
 local function tally(list, price)
-  local t, notMine = { n = 0, others = 0, k = 0, km = 0 }, {}
+  local t, notMine = { n = 0, others = 0, k = 0, km = 0, kx = 0 }, {}
   for _, e in ipairs(list) do
     local c = e.n or 1
     t.n, t.lo, t.hi = t.n + c, math.min(t.lo or e.p, e.p), math.max(t.hi or e.p, e.p)
     if e.p < price then
-      local w = type(e.band) == "number" and c or 1
-      t.k = t.k + w
+      local w = e.from and 1 or c
+      t.k, t.kx = t.k + w, t.kx + c - w
       if e.mine then t.km = t.km + w end
     end
     if not e.mine then
@@ -1244,8 +1431,9 @@ end
 -- o = { id, part ("0": none), sfx, lvl, ilvl (lvl is an item level), price, posted, simX, range, own, sim, live,
 -- showAll, money }: own = this base item's entries (every suffix), sim = the other items' snapshot entries within
 -- range, live = browse entries of other items or nil; an entry is { p, n, id, part, sfx, band (0-3, or words), lvl,
--- mine }. money(c, mode) formats the summaries (default C.moneyText). Only your suffix is shown (ledger 207): group 1
--- is this item's listings with it, group 3 the similar items that have one, each counted over those listings alone.
+-- mine, from (a browse row: p is its cheapest of n) }. money(c, mode) formats the summaries (default C.moneyText).
+-- Only your suffix is shown (ledger 207): group 1 is this item's listings with it, group 3 the similar items that have
+-- one, each counted over those listings alone.
 -- Out: g1, g3 (their counts, words and lines) and total. Pure reads: it sends nothing and sets no price (decision 1 A).
 function C.sellNearby(o)
   local price, part, money = o.price, o.part or "0", o.money or C.moneyText
@@ -1254,9 +1442,9 @@ function C.sellNearby(o)
     if e.part == part then own1[#own1 + 1] = e end
   end
   local function marker(t)
-    local s = t.k == 0 and "cheapest here" or (t.k .. " cheaper above" .. (t.km == 0 and ""
-      or (t.k == 1 and ", yours" or (", " .. t.km .. " of them yours"))))
-    return { kind = "marker", k = t.k, km = t.km, p = price,
+    local s = t.k == 0 and "cheapest here" or (t.k .. (t.kx > 0 and ("-" .. (t.k + t.kx)) or "") .. " cheaper above"
+      .. (t.km == 0 and "" or (t.k == 1 and ", yours" or (", " .. t.km .. " of them yours"))))
+    return { kind = "marker", k = t.k, km = t.km, kx = t.kx, p = price,
       text = (o.posted and "Posted at · " or "Your price · ") .. s }
   end
 
@@ -1277,8 +1465,8 @@ function C.sellNearby(o)
     if #lines > 3 and not o.showAll then
       local m, lo, hi = 0, lines[3].p, lines[#lines].p
       for i = 3, #lines do m = m + lines[i].n end
-      more = { kind = "more", m = m, lo = lo, hi = hi, text = "+" .. m .. " more, " .. money(lo, "table")
-        .. (hi > lo and (" to " .. money(hi, "table")) or "") .. " · show all" }
+      more = { kind = "more", m = m, lo = lo, hi = hi, text = "+" .. m .. " more, " .. money(lo, "exact")
+        .. (hi > lo and (" to " .. money(hi, "exact")) or "") .. " · show all" }
       lines = { lines[1], lines[2] }
     end
     g1.lines = withMarker(lines, marker(t1), price)
@@ -1306,12 +1494,13 @@ function C.sellNearby(o)
   local snap, rows = collect(o.sim), {}
   local live, inLive = collect(o.live)
   local function add(id, list, med)
-    local r, notMine = { kind = "similar", id = id, n = 0, med = med, ps = {}, live = list == live[id] or nil }, {}
+    local r, notMine = { kind = "similar", id = id, n = 0, kx = 0, med = med, ps = {}, live = list == live[id] or nil }, {}
     for _, e in ipairs(list) do
       local c = e.n or 1
       r.n, r.lo, r.lvl = r.n + c, math.min(r.lo or e.p, e.p), r.lvl or e.lvl
       r.ps[#r.ps + 1] = e.p
       if e.mine then r.mine, r.nm = true, (r.nm or 0) + 1 else notMine[#notMine + 1] = e end -- nm: how many yours
+      if not e.mine and e.from and e.p < price then r.kx = r.kx + c - 1 end -- a browse row's others: maybe cheaper
     end
     table.sort(r.ps)
     r.cheaper = C.sellRank(notMine, price) - 1
@@ -1333,10 +1522,10 @@ function C.sellNearby(o)
     if a.lo ~= b.lo then return a.lo < b.lo end
     return a.id < b.id
   end)
-  local g3 = { items = #rows, listings = 0, cheaper = 0, lines = {} }
-  for _, r in ipairs(rows) do g3.listings, g3.cheaper = g3.listings + r.n, g3.cheaper + r.cheaper end
-  g3.title = #rows == 0 and "none listed"
-    or ((#rows == 1 and "1 item" or (#rows .. " items")) .. " · " .. g3.cheaper .. " cheaper")
+  local g3 = { items = #rows, listings = 0, cheaper = 0, kx = 0, lines = {} }
+  for _, r in ipairs(rows) do g3.listings, g3.cheaper, g3.kx = g3.listings + r.n, g3.cheaper + r.cheaper, g3.kx + r.kx end
+  g3.nc = g3.cheaper .. (g3.kx > 0 and ("-" .. (g3.cheaper + g3.kx)) or "") -- "1-3": browse rows show their cheapest only
+  g3.title = #rows == 0 and "none listed" or ((#rows == 1 and "1 item" or (#rows .. " items")) .. " · " .. g3.nc .. " cheaper")
   local lv, x = o.ilvl and "ilvl " or "req. ", o.range or 0
   if #rows == 0 then
     g3.none = (part == "0" and "No similar item without a suffix" or ("Nothing with "
@@ -1345,7 +1534,7 @@ function C.sellNearby(o)
   -- the +-3 divider: before the first row not counted, else after the last; only when the range is wider
   local div = o.lvl and x > o.simX and #rows > 0 and { kind = "divider", text = "Above the line: "
     .. lv .. (o.lvl - o.simX) .. "-" .. (o.lvl + o.simX)
-    .. ", counted in fair value and the suggestion (every suffix). Below: shown only." }
+    .. ", counted in fair value and the suggestion. Below: shown only." }
   local function put(l) g3.lines[#g3.lines + 1] = l end
   for _, r in ipairs(rows) do
     if div and not g3.div and not r.counted then put(div); g3.div = #g3.lines end

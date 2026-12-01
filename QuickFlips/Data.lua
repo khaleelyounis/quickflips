@@ -25,6 +25,8 @@ local function defaults()
     snap = {}, -- house -> the last scan: { t, n, u, i = { [base item] = Core.snapEncode string } } (Scan.lua apply)
     sales = { F = {}, G = {} }, -- base item -> scan-detected sales, Core.salesPush string (Scan.lua apply)
     sfx = { F = {}, G = {} }, -- "class.sub" -> { [suffix name] = "factor:samples" } from the last scan
+    live = { F = {}, G = {} }, -- itemID -> { [suffix name, "0": none] = Core.liveEncode string }: Sell's answers since
+    -- the last scan (QF.recordLive), each key's newest look at its listings; emptied by every scan, 3 days at most
     keymap = {},
     log = {},
     searches = {},
@@ -202,15 +204,15 @@ end
 
 -- Fair value ------------------------------------------------------------------------------------------
 -- facts[itemID]: db.items decoded; groups[Core.simGroup key]: the itemIDs of that similar-items group.
--- Memos, wiped by QF.fairChanged: usualMemo[house][itemID] = a similar item's usual price, or false;
--- simMemo["house:id:req:ilvl:x"] = { prices, range }; listedMemo[house][hk] = its snapshot prices. memoDay: the
--- c.today they were filled on; gen counts the wipes. listMemo: QF.similarListings' results, by the same key.
-local facts, groups, usualMemo, simMemo, listedMemo, memoDay, gen = {}, {}, {}, {}, {}, nil, 0
+-- Memos, wiped by QF.fairChanged: keysMemo[house] = { outs, mine, [itemID] = keysOf's } (gear's keys);
+-- factorMemo["house:class.sub"] = its suffix factors; listedMemo[house][hk] = its snapshot prices. memoDay: the
+-- c.today they were filled on; gen counts the wipes. listMemo: QF.similarListings' results, by "house:id:req:ilvl:x".
+local facts, groups, keysMemo, factorMemo, listedMemo, memoDay, gen = {}, {}, {}, {}, {}, nil, 0
 local listMemo = {}
 
 function QF.fairChanged()
-  wipe(usualMemo)
-  wipe(simMemo)
+  wipe(keysMemo)
+  wipe(factorMemo)
   wipe(listedMemo)
   wipe(listMemo)
   gen = gen + 1
@@ -236,8 +238,8 @@ local function index(id, f)
 end
 
 -- The login job, one frame created at file load: facts (db.items decoded into facts and groups, one item per unit),
--- upkeep (the one-time migration, else the daily prune), usual (the similar-items memos pre-warmed, again after every
--- scan). 5 ms slices, never in a frame where a scan runs. J: the running job, nil when idle.
+-- upkeep (the one-time migration, else the daily prune), keys (gear's keys memo pre-warmed, again after every scan).
+-- 5 ms slices, never in a frame where a scan runs. J: the running job, nil when idle.
 local job, J, upkeepOn = CreateFrame("Frame"), nil, false
 local UNIT, HOUSES = {}, { "F", "G" }
 local WALKS = { { "h", "F" }, { "h", "G" }, { "sales", "F" }, { "sales", "G" } } -- upkeep steps 1 and 2
@@ -282,7 +284,8 @@ end
 
 -- Upkeep: every history string trimmed and pruned (variant keys dropped), every sales string pruned, one key per
 -- unit; each table is swapped only when its walk ends (readers see a whole table, and nothing else writes it: scans
--- wait for QF.upkeepRunning). Then db.sold converted and removed, stale snapshots removed and v = 2 last, in one unit.
+-- wait for QF.upkeepRunning). Then db.sold converted and removed, stale snapshots and db.live answers removed and v = 2
+-- last, in one unit.
 function UNIT.upkeep(j)
   local db = QF.db
   local w = WALKS[j.w or 1]
@@ -310,32 +313,10 @@ function UNIT.upkeep(j)
   for h, snap in pairs(db.snap) do
     if not Core.snapFresh(snap, j.today) then db.snap[h] = nil end -- too old to pair (12 h) or weigh layer 2 (3 days)
   end
+  QF.pruneLive(function(t) return Core.day(t) >= j.today - 2 end) -- Sell's answers: the snapshot's 3 days
   db.v, db.pruned, upkeepOn = 2, j.today, false
   QF.fairChanged()
   return true
-end
-
--- Each item with a similar-items group: its usual price and its snapshot prices, as similar() and QF.fair would
--- compute them on the spot. db.items only gains keys meanwhile, so the next() walk may at most skip one: a memo
--- that isn't filled is computed when read.
-function UNIT.usual(j)
-  if j.gen ~= gen then -- the memos were wiped: read the asks again
-    j.c = QF.ctx()
-    memoFor(j.c.today)
-    j.gen = gen
-  end
-  local items = QF.db.items
-  if j.items ~= items then j.items, j.k = items, nil end -- replaced (QF.loadItems): start over
-  local id = next(items, j.k)
-  if id == nil then return true end
-  j.k = id
-  local f, c = facts[id], j.c
-  if f and Core.simGroup(f.class, f.sub, f.inv, f.q) then
-    local um = usualMemo[c.house] or {}
-    usualMemo[c.house] = um
-    if um[id] == nil then um[id] = Core.usual(QF.db.h[c.house][tostring(id)], c.today, (c.asks or NONE)[id]) or false end
-    QF.snapListed(c.house, tostring(id), c.today)
-  end
 end
 
 function QF.upkeepRunning() return upkeepOn end
@@ -345,11 +326,11 @@ function QF.needFacts()
   while J and J.phases[J.p] == "facts" do stepJob() end
 end
 
--- After a scan the usual phase runs again (apply has wiped the memos).
+-- After a scan the keys phase runs again (apply has wiped the memos).
 QF.onScanDone(function()
   if not J then
-    startJob({ "usual" })
-  elseif J.phases[J.p] == "usual" then
+    startJob({ "keys" })
+  elseif J.phases[J.p] == "keys" then
     J.k, J.gen = nil, nil
   end
 end)
@@ -417,38 +398,125 @@ function QF.factsFor(id, itemKey, q, stored)
   return f
 end
 
--- Layer 3: the usual price of every other item in the judged item's group within c.simX levels, each item once.
-local function similar(id, fx, c)
-  local g = Core.simGroup(fx.class, fx.sub, fx.inv, fx.q)
-  if not g then return nil end
-  QF.needFacts()
-  memoFor(c.today)
-  local x, key = c.simX, c.house .. ":" .. id .. ":" .. tostring(fx.req) .. ":" .. tostring(fx.ilvl) .. ":" .. c.simX
-  local m = simMemo[key]
-  if m then return m end
-  local mode, h, asks = QF.lvlMode(), QF.db.h[c.house], c.asks or NONE
-  local um = usualMemo[c.house] or {}
-  usualMemo[c.house] = um
-  local prices, a = {}, {}
-  for _, mid in ipairs(groups[g] or NONE) do
-    if mid ~= id then -- the judged item's own base item is never one of its similar items
-      a.req, a.ilvl = levels(facts[mid], mode)
-      if Core.near(fx, a, x) then
-        local u = um[mid]
-        if u == nil then
-          u = Core.usual(h[tostring(mid)], c.today, asks[mid]) or false
-          um[mid] = u
-        end
-        if u then prices[#prices + 1] = u end
+-- A key's name: a snapshot group or link key part as its suffix name, "0" for none, "?<part>" while unnamed.
+local function keyName(part) return part == "0" and "0" or QF.sfxName(part) or ("?" .. part) end
+
+-- Gear's keys of one item for Core.fairSfx (docs/V2_SELL_FOCUS_SPEC.md 23.2), by suffix name: prices / t / n = its
+-- newest look at the others' listings (db.live's answer, else the fresh snapshot's listings that are not yours),
+-- view = Core.liveView of them, outs = your outcomes on that key (c.outs). Also all = the snapshot's others' listings
+-- of every suffix. Memo per house and item, for one ledger (c.outs, c.mine).
+local function keysOf(c, id)
+  local m = keysMemo[c.house]
+  if not (m and m.outs == c.outs and m.mine == c.mine) then
+    m = { outs = c.outs, mine = c.mine, items = {} }
+    keysMemo[c.house] = m
+  end
+  if m.items[id] then return m.items[id] end
+  local keys, all, snap = {}, 0, QF.db.snap[c.house]
+  if Core.snapFresh(snap, c.today) then
+    local list = {}
+    for part, toks in pairs(Core.snapDecode(snap.i[tostring(id)])) do
+      for _, tok in ipairs(toks) do list[#list + 1] = { p = math.floor(tok / 4), id = id, part = part } end
+    end
+    Core.markYours(list, c.mine or NONE) -- in token order per part, as QF.similarListings
+    for _, e in ipairs(list) do
+      if not e.mine then
+        local k = keys[keyName(e.part)] or { prices = {}, t = snap.t, scan = true }
+        keys[keyName(e.part)] = k
+        k.prices[#k.prices + 1] = e.p
+        all = all + 1
       end
     end
   end
-  local at = fx.req or fx.ilvl
-  m = { prices = prices, range = at and ((fx.req and "req. " or "ilvl ") .. (at - x) .. "-" .. (at + x)) }
-  simMemo[key] = m
-  return m
+  for name, str in pairs(QF.db.live[c.house][tostring(id)] or NONE) do -- newer than the scan: it replaces its view
+    local x = Core.liveDecode(str)
+    if x then keys[name] = { prices = x.prices, t = x.t, n = x.n } end
+  end
+  for _, o in ipairs((c.outs or NONE)[id] or NONE) do
+    local name = keyName(o.key and o.key:match("^%d+:(.+)$") or "0")
+    keys[name] = keys[name] or {}
+    keys[name].outs = keys[name].outs or {}
+    table.insert(keys[name].outs, o)
+  end
+  for _, k in pairs(keys) do
+    if k.prices then k.n, k.view = k.n or #k.prices, Core.liveView(k.prices, k.t) end
+  end
+  -- other sellers' sales your scans saw (db.sales, 14 days), dated at their day's noon, as "seen" outcomes of their key;
+  -- one under half the key's view is a snipe and stays out (rule 157)
+  for _, e in ipairs(Core.salesList(QF.db.sales[c.house][tostring(id)], c.today)) do
+    local name = keyName(e.g)
+    local k = keys[name]
+    if not (k and k.view and e.p < k.view.m / 2) then
+      k = k or {}
+      keys[name], k.outs = k, k.outs or {}
+      table.insert(k.outs, { ask = e.p, out = "seen", t = e.d * 86400 + 43200 })
+    end
+  end
+  m.items[id] = { keys = keys, all = all }
+  return m.items[id]
 end
 
+-- The suffix factors of one armor or weapon type ("class.sub") at this house's last scan: name -> number.
+local function factorsOf(house, ty)
+  local k = house .. ":" .. ty
+  if factorMemo[k] then return factorMemo[k] end
+  local out = {}
+  for name, v in pairs(QF.db.sfx[house][ty] or NONE) do out[name] = tonumber(v:match("^[^:]+")) end
+  factorMemo[k] = out
+  return out
+end
+
+-- The login job's keys phase: every gear item's keys memo, as QF.fair would fill it on the spot. db.items only gains
+-- keys meanwhile, so the next() walk may at most skip one: a memo that isn't filled is computed when read.
+function UNIT.keys(j)
+  if j.gen ~= gen then -- the memos were wiped: read the ledger again
+    j.c = QF.ctx()
+    memoFor(j.c.today)
+    j.gen = gen
+  end
+  local items = QF.db.items
+  if j.items ~= items then j.items, j.k = items, nil end -- replaced (QF.loadItems): start over
+  local id = next(items, j.k)
+  if id == nil then return true end
+  j.k = id
+  local f = facts[id]
+  if f and Core.simGroup(f.class, f.sub, f.inv, f.q) then keysOf(j.c, id) end
+end
+
+-- Sell's answers into db.live (docs/V2_SELL_FOCUS_SPEC.md 23.3): one key's newest look, prices = the others' unit
+-- prices it showed (a browse row: its cheapest), n = how many listings. Gear only. A house holds at most LIVE_KEYS keys
+-- and LIVE_BYTES of saved text (as the game writes it): a new key past either is skipped, and so is a write that grows
+-- the text past LIVE_BYTES (a key there is still replaced while it fits). Nothing is sent: only answers that arrived.
+local LIVE_KEYS, LIVE_BYTES, liveN, liveB = 3000, 145000, { F = 0, G = 0 }, { F = 0, G = 0 }
+local function keyBytes(name, str) return #name + #str + 12 end -- ["name"] = "str", and a line end
+local function itemBytes(id) return #id + 14 end -- ["12345"] = { and }, each with a line end
+function QF.recordLive(id, name, prices, n)
+  local f, house = QF.factsFor(id), QF.house()
+  if not (name and #prices > 0 and Core.simGroup(f.class, f.sub, f.inv, f.q)) then return end
+  local live, hk, str = QF.db.live[house], tostring(id), Core.liveEncode(QF.now(), n, prices)
+  local item = live[hk]
+  local old = item and item[name]
+  local b = liveB[house] + keyBytes(name, str) - (old and keyBytes(name, old) or 0) + (item and 0 or itemBytes(hk))
+  if (not old and liveN[house] >= LIVE_KEYS) or (b > LIVE_BYTES and b > liveB[house]) then return end
+  if not item then item = {}; live[hk] = item end
+  liveN[house], liveB[house], item[name] = liveN[house] + (old and 0 or 1), b, str
+  QF.fairChanged()
+end
+
+-- db.live keeps the answers keep(t) says yes to (a scan: newer than it; the upkeep: within 3 days), and is recounted.
+function QF.pruneLive(keep, house)
+  for h, items in pairs(QF.db.live) do
+    local n, b = 0, 0
+    for id, keys in pairs(items) do
+      for name, str in pairs(keys) do
+        local t = tonumber(str:match("^(%d+):%d+:[%d,]+$")) -- Core.liveDecode's format; one match per key
+        if (house and h ~= house) or (t and keep(t)) then n, b = n + 1, b + keyBytes(name, str) else keys[name] = nil end
+      end
+      if next(keys) == nil then items[id] = nil else b = b + itemBytes(id) end
+    end
+    liveN[h], liveB[h] = n, b
+  end
+end
 -- Your posts that were up at the house's last snapshot (docs/V2_SELL_FOCUS_SPEC.md 7.2), by itemID (Core.yoursAt):
 -- the listings of that scan that are yours. NONE without a fresh snapshot. Memoized on the ledger table and the
 -- snapshot's time, so a new log or a new scan builds it again.
@@ -465,13 +533,19 @@ end
 
 -- What fair value reads from the game and the ledger: a scan reads it once at its start, Snipe once per batch.
 -- simX: the similar-items level window (a search's own; nil: opt.sim). mine: your listings at the last scan (7.2).
+-- outs: your sales, expiries and cancels by itemID (gear's outcomes); now: the server time the model weighs ages from.
 function QF.ctx(simX)
   local db, house, today = QF.db, QF.house(), QF.today()
   local led = QF.ledger and QF.ledger()
-  return { house = house, today = today, copperOK = C_AuctionHouse.SupportsCopperValues(), simX = simX or db.opt.sim,
-    asks = led and led.asks or NONE, sales = led and led.sales or NONE, cancels = led and led.cancels or NONE,
-    mine = yoursAt(led, house, today), noScan = next(db.h[house]) == nil or next(db.items) == nil }
+  return { house = house, today = today, now = QF.now(), copperOK = C_AuctionHouse.SupportsCopperValues(),
+    simX = simX or db.opt.sim, asks = led and led.asks or NONE, sales = led and led.sales or NONE,
+    cancels = led and led.cancels or NONE, outs = led and led.outs or NONE, mine = yoursAt(led, house, today),
+    led = led, noScan = next(db.h[house]) == nil or next(db.items) == nil }
 end
+
+-- c's mine again, from the ledger it read, at the house's snapshot now: a scan's ctx after its apply wrote the new
+-- snapshot (a post made since the last scan is yours in it). No game call.
+function QF.mineAt(c) return yoursAt(c.led, c.house, c.today) end
 
 -- The Sell tab's similar listings (docs/V2_PHASE3_SPEC.md 5.1): every listing at the last scan of every item of id's
 -- similar-items group within x levels, id itself included (a buyer sees its other suffixes too), or of id alone for
@@ -538,23 +612,72 @@ function QF.sfxFactor(house, fx)
   return v and tonumber(v:match("^[^:]+"))
 end
 
+-- Gear's fair value (docs/V2_SELL_FOCUS_SPEC.md 23): Core.fairSfx over the item's keys (its own key's view without
+-- one listing at price) and those of every other item of its group g within c.simX levels. Adds key (the judged key),
+-- all (the snapshot's others' listings of every suffix), name (the suffix name, "0": none, "?": unknown), simRange (the
+-- similar items with your suffix: "req. 52-58"), w (listings' worth of your suffix) and range (the level window).
+-- fx.sfx "?" (a Snipe row whose suffix is not known: a grouped browse row, or one not named yet): an item the data shows
+-- with a suffix is priced on its other suffixes at factor 1 (the base value), one without as no suffix.
+local function gearFair(id, c, price, fx, g)
+  QF.needFacts()
+  memoFor(c.today)
+  local s, own = fx.sfx or "0", keysOf(c, id)
+  if s == "?" then
+    s = "0"
+    for name in pairs(own.keys) do if name ~= "0" then s = "?" end end
+  end
+  local keys, k = own.keys, own.keys[s]
+  if price and k and k.prices then -- a listing never prices itself
+    keys = {}
+    for n, v in pairs(own.keys) do keys[n] = v end
+    keys[s] = { prices = k.prices, t = k.t, n = k.n, scan = k.scan, outs = k.outs, view = Core.liveView(k.prices, k.t, price) }
+  end
+  local items, mids, mode, a, x = { keys }, {}, QF.lvlMode(), {}, c.simX
+  for _, mid in ipairs(groups[g] or NONE) do
+    a.req, a.ilvl = levels(facts[mid], mode)
+    if mid ~= id and Core.near(fx, a, x) then
+      items[#items + 1] = keysOf(c, mid).keys
+      mids[#items] = mid
+    end
+  end
+  local f = Core.fairSfx({ t = c.now or QF.now(), sfx = s, items = items, factor = factorsOf(c.house, fx.class .. "." .. fx.sub) })
+  local lo, hi
+  for _, i in ipairs(f.simAt) do
+    a.req, a.ilvl = levels(facts[mids[i]], mode)
+    local l -- the level kind the range names
+    if fx.req then l = a.req else l = a.ilvl end
+    if l then lo, hi = math.min(lo or l, l), math.max(hi or l, l) end
+  end
+  local at = fx.req or fx.ilvl
+  f.key, f.all, f.name, f.gear, f.w = keys[s], own.all, s, true, math.floor(f.n2 + f.n1 + 0.5)
+  f.simRange = lo and ((fx.req and "req. " or "ilvl ") .. lo .. (hi > lo and ("-" .. hi) or ""))
+  local ty = f.layer == "other" and C_Item.GetItemSubClassInfo(fx.class, fx.sub) -- "of the Knight plate lists at ..."
+  f.ty = ty and ty ~= "" and ty:lower() or nil
+  f.range = at and ((fx.req and "req. " or "ilvl ") .. (at - x) .. "-" .. (at + x))
+  return f
+end
+
 -- Fair value for one item, for a listing at price (nil: none judged). hk: its h key, tostring(itemID) or
 -- "p:<species>" (pets have no similar items); fx: its facts, QF.factsFor(id) by default, with fx.sfx its suffix name.
+-- One model for every caller (Sell, the tooltip, Snipe, scan deals, Ledger, Market, the logged fair): gear by its
+-- suffix (gearFair), everything else Core.fair over its own listings and sales, with no similar items.
 function QF.fair(hk, id, c, price, fx)
   c = c or QF.ctx()
   local db = QF.db
   local hist = db.h[c.house][hk]
-  local sim
-  if id then
-    fx = fx or QF.factsFor(id)
-    sim = similar(id, fx, c)
+  if id then fx = fx or QF.factsFor(id) end
+  local g = fx and Core.simGroup(fx.class, fx.sub, fx.inv, fx.q)
+  local f
+  if g then
+    f = gearFair(id, c, price, fx, g)
+  else
+    local mine = id and c.mine and c.mine[id]
+    f = Core.fair({ own = Core.ownLayer(hist, c.today, id and c.asks[id] or nil, price, QF.snapListed(c.house, hk, c.today),
+        mine and mine.prices),
+      sales = id and c.sales[id] or nil, scan = QF.scanSalePrices(c.house, hk, c.today), factor = QF.sfxFactor(c.house, fx) })
+    f.gear = false
   end
-  local mine = id and c.mine and c.mine[id]
-  local f = Core.fair({ own = Core.ownLayer(hist, c.today, id and c.asks[id] or nil, price, QF.snapListed(c.house, hk, c.today),
-      mine and mine.prices),
-    sim = sim and sim.prices, sales = id and c.sales[id] or nil, scan = QF.scanSalePrices(c.house, hk, c.today),
-    factor = QF.sfxFactor(c.house, fx) })
-  f.hist, f.st, f.range, f.gear, f.sfx = hist, Core.stats(hist, c.today), sim and sim.range, sim ~= nil, fx and fx.sfx
+  f.hist, f.st, f.sfx = hist, Core.stats(hist, c.today), fx and fx.sfx
   if not f.v and c.noScan then f.why = "noscan" end
   return f
 end
@@ -572,7 +695,7 @@ local function terms(c, vendor, f)
 end
 
 -- Fair value, evidence, weight, the itemID's history string and the whole QF.fair table, for every caller outside
--- Snipe: the link key's suffix factor applies, as on the tooltip. c optional.
+-- Snipe: the link key's suffix applies, as on the tooltip. c optional.
 function QF.market(key, itemID, c, price)
   itemID = itemID or (key and Core.itemIDFromKey(key))
   local fx = itemID and QF.factsFor(itemID)
@@ -589,9 +712,99 @@ function QF.defaultRule()
 end
 
 local function plural(n, word) return n .. " " .. word .. (n == 1 and "" or "s") end
+local function ago(s)
+  return s >= 2 * 86400 and math.floor(s / 86400) .. " days" or s >= 3600 and math.floor(s / 3600) .. " h" or math.floor(s / 60) .. " min"
+end
+local function pctText(x) return math.floor(x * 100 + 0.5) .. "%" end
 
--- The layers behind a fair value: "4 similar items, 3 listings" (long: with the level range and "at your last scan").
+-- Gear's words (docs/V2_SELL_FOCUS_SPEC.md 23.4): your suffix as written after a noun ("of the Knight", "without a
+-- suffix") and after "scaled to" ("the Knight", "no suffix").
+local function ofSfx(f) return f.name == "0" and "without a suffix" or f.name == "?" and "of an unknown suffix" or f.name end
+local function scaled(f) -- "?": scaled to nothing, said plainly
+  return f.name == "?" and " (its own suffix is unknown)" or (", scaled to " .. (f.name == "0" and "no suffix" or (f.name:gsub("^of ", ""))))
+end
+
+-- The judged key: its listings ("3 listed from 6g 83s", long: with when), your sales and the expiries the value used
+-- (the cheapest ne of them: an expiry only joins under the rest). Each nil when there is none.
+local function keyParts(f, long)
+  local k, now = f.key or NONE, QF.now()
+  local listed, sold, expired
+  if k.prices and #k.prices > 0 then
+    local lo = k.prices[1]
+    for _, p in ipairs(k.prices) do lo = math.min(lo, p) end
+    listed = k.n .. " listed from " .. QF.money(lo, "price") .. (not long and "" or k.scan
+      and (" at your last scan, " .. ago(now - k.t) .. " ago") or (", checked " .. ago(now - k.t) .. " ago"))
+  end
+  local ns, lo, nv, lv, ex, seen = 0, nil, 0, nil, {}, nil
+  for _, o in ipairs(k.outs or NONE) do
+    if o.out == "sold" then ns, lo = ns + 1, math.min(lo or o.ask, o.ask)
+    elseif o.out == "seen" then nv, lv = nv + 1, math.min(lv or o.ask, o.ask)
+    else ex[#ex + 1] = o end
+  end
+  if ns > 0 then sold = long and ("You sold " .. ns .. " here (from " .. QF.money(lo, "price") .. ")") or ("you sold " .. ns) end
+  if nv > 0 then
+    seen = long and (nv .. " sold by others at your scans (from " .. QF.money(lv, "price") .. ")") or (nv .. " seen sold")
+  end
+  local ne = f.own and f.own.ne or 0
+  if ne > 0 then
+    table.sort(ex, function(a, b) return a.ask < b.ask end)
+    local kind = {}
+    for i = 1, ne do kind[ex[i].out] = true end
+    local verb = not kind.cancel and "expired" or kind.expired and "expired or were cancelled" or ne == 1 and "was cancelled"
+      or "were cancelled"
+    expired = (ne == 1 and "1 of your posts" or (ne .. " of your posts")) .. " " .. verb .. " " .. (ex[ne].ask > ex[1].ask and "from " or "at ")
+      .. QF.money(ex[1].ask, "price") .. (long and ", so it stays under that" or "")
+  end
+  return listed, sold, expired, seen
+end
+
+-- The layers behind a fair value. Gear: the layer that drove it, short "this item of the Knight: 3 listed from 6g 83s;
+-- you sold 3" or long "Mostly this item of the Knight (50%): 3 listed from 6g 83s, checked 2 min ago · similar items of
+-- the Knight 37% (3, req. 52-58) · other suffixes 13%. You sold 3 here (from 4g 66s)" (no closing period). Other goods:
+-- "4 similar items, 3 listings" (long: with the level range and "at your last scan").
 function QF.fairSources(f, long)
+  if f.gear then
+    if not f.layer then return QF.fairWhy(f) end
+    local listed, sold, expired, seen = keyParts(f, long)
+    local of, main = ofSfx(f), nil
+    local sim = f.nsim .. (long and "" or (" similar " .. (f.nsim == 1 and "item " or "items ") .. of))
+      .. (f.simRange and (long and ", " or " (") .. f.simRange .. (long and "" or ")") or "")
+    if not long then
+      if f.layer == "similar" then return sim end
+      if f.layer == "other" then return "other suffixes" .. scaled(f) end
+      local p = {}
+      for _, x in ipairs({ listed or false, sold or false, seen or false, expired or false }) do if x then p[#p + 1] = x end end
+      return "this item " .. of .. ": " .. table.concat(p, "; ")
+    end
+    local share = { item = f.s2, similar = f.s1, other = f.s0 }
+    local p = {}
+    for _, layer in ipairs({ "item", "similar", "other" }) do
+      local x = share[layer]
+      if layer == f.layer then
+        local head = "Mostly " .. (layer == "item" and ("this item " .. of) or layer == "similar" and ("similar items " .. of)
+          or "other suffixes of this and similar items" .. scaled(f))
+        if layer == "item" then
+          main = head .. " (" .. pctText(x) .. "): " .. (listed or (sold or expired or not seen) and "your posts" or "sales seen")
+        elseif layer == "similar" then
+          main = head .. " (" .. pctText(x) .. "): " .. plural(f.nsim, "item") .. (f.simRange and (", " .. f.simRange) or "")
+            .. (f.mid and (", middle " .. QF.money(f.mid, "price")) or "")
+        else
+          main = head .. ((f.factor and pctText(f.factor) ~= "100%") and (' ("' .. f.name .. '"' .. (f.ty and (" " .. f.ty) or "")
+            .. " lists at " .. pctText(f.factor) .. " of other suffixes)") or "")
+        end
+      elseif math.floor(x * 100 + 0.5) >= 1 then
+        p[#p + 1] = layer == "item" and ("this item " .. pctText(x) .. (listed and (" (" .. listed .. ")") or ""))
+          or layer == "similar" and ("similar items " .. of .. " " .. pctText(x) .. " (" .. sim .. ")")
+          or ("other suffixes " .. pctText(x))
+      end
+    end
+    table.insert(p, 1, main)
+    local s = table.concat(p, " · ")
+    if sold then s = s .. ". " .. sold end
+    if seen then s = s .. ". " .. seen end
+    if expired then s = s .. ". " .. (expired:gsub("^%l", string.upper)) end
+    return s
+  end
   local p = {}
   if f.wm > 0 then p[#p + 1] = plural(f.nm, "similar item") .. (long and f.range and (" (" .. f.range .. ")") or "") end
   if f.wo > 0 then p[#p + 1] = plural(f.no, "listing") .. (long and " at your last scan" or "") end
@@ -599,12 +812,18 @@ function QF.fairSources(f, long)
   return table.concat(p, ", ") .. (f.vary and ", prices vary a lot" or "")
 end
 
--- Why there is no fair value, in fairSources' short words (a row's line 3): "No price: 2 similar items, no history".
+-- Why there is no fair value, in fairSources' short words (a row's line 3): "No price: no history";
+-- gear: "No price: nothing of the Knight in 3 days" or "No price: prices of the Knight vary a lot".
 function QF.fairWhy(f)
   if f.why == "noscan" then return "No price · no scan yet" end
+  if f.gear then
+    local of = ofSfx(f)
+    if f.name == "?" then return "No price: its suffix is unknown, and no other suffix to go by" end
+    if f.why == "vary" then return "No price: prices " .. of .. " vary a lot" end
+    return "No price: nothing " .. of .. " in 3 days"
+  end
   if f.why == "vary" then return "No price: prices vary a lot" end
   local p = {}
-  if f.gear then p[1] = f.nm == 0 and "no similar items" or plural(f.nm, "similar item") end
   p[#p + 1] = not f.has and "no history" or f.no == 0 and "no listings" or plural(f.no, "listing")
   return "No price: " .. table.concat(p, ", ")
 end
@@ -663,9 +882,6 @@ function QF.ideas()
 end
 
 -- Tooltip
-local function ago(s)
-  return s >= 2 * 86400 and math.floor(s / 86400) .. " days" or s >= 3600 and math.floor(s / 3600) .. " h" or math.floor(s / 60) .. " min"
-end
 
 -- The QuickFlips block under Blizzard's lines (docs/V2_PHASE2B_SPEC.md 12.1): label / value lines in plain words.
 TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, data)
@@ -681,7 +897,7 @@ TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, 
   local sfx = QF.sfxOfKey(key) -- the link's suffix; a Snipe row's own (by name or itemSuffix id) over it
   if tt == GameTooltip and tip and GameTooltip:IsOwned(tip.r) and tip.r.item == tip.d then
     price, rule = tip.d.row.min, QF.ruleOf(tip.d.search)
-    fx, sfx = id and QF.factsFor(id, tip.d.row.itemKey, tip.d.quality), tip.d.sfx
+    fx, sfx = id and QF.factsFor(id, tip.d.row.itemKey, tip.d.quality), tip.d.sfx or "?" -- as Sniper.lua's judge
     c = QF.ctx(tip.d.search.sim)
   end
   local ffx = fx or (id and QF.factsFor(id))
@@ -692,10 +908,31 @@ TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, 
     lines[#lines + 1] = { "Fair value", m(f.v, "table") .. " · " .. f.ev .. " evidence" }
     if f.p25 and f.p75 then lines[#lines + 1] = { "Typical", m(f.p25, "table") .. " - " .. m(f.p75, "table") } end
   end
-  if Core.snapFresh(QF.db.snap[c.house], c.today) then
-    lines[#lines + 1] = { "At last scan", f.no > 0 and (f.no .. " listed (all suffixes)") or "none listed" }
+  if f.gear then -- this item + suffix's own listings and your outcomes, and the layer that drove it (Sell spec 23.4)
+    local k, of = f.key or NONE, ofSfx(f)
+    if k.prices and #k.prices > 0 then
+      local lo = k.prices[1]
+      for _, p in ipairs(k.prices) do lo = math.min(lo, p) end
+      lines[#lines + 1] = { "Listed", k.scan and (k.n .. " " .. of .. " at your last scan (" .. f.all .. " all suffixes)")
+        or (k.n .. " " .. of .. " from " .. m(lo, "price") .. " (checked " .. ago(QF.now() - k.t) .. " ago)") }
+    elseif f.name ~= "?" and Core.snapFresh(QF.db.snap[c.house], c.today) then
+      lines[#lines + 1] = { "Listed", "none " .. of .. " at your last scan (" .. f.all .. " all suffixes)" }
+    end
+    local n = { sold = 0, expired = 0, cancel = 0 }
+    for _, o in ipairs(k.outs or NONE) do n[o.out] = (n[o.out] or 0) + 1 end
+    local y = {}
+    if n.sold > 0 then y[#y + 1] = n.sold .. " sold" end
+    if n.expired > 0 then y[#y + 1] = n.expired .. " expired" end
+    if n.cancel > 0 then y[#y + 1] = n.cancel .. " cancelled" end
+    lines[#lines + 1] = { "Yours", #y > 0 and (table.concat(y, ", ") .. " (14 days, this suffix)") or "none yet" }
+    if n.seen then lines[#lines + 1] = { "Others sold", n.seen .. " seen at your scans (14 days, this suffix)" } end
+    if f.v then lines[#lines + 1] = { "Mostly", QF.fairSources(f) } end
+  else
+    if Core.snapFresh(QF.db.snap[c.house], c.today) then
+      lines[#lines + 1] = { "At last scan", f.no > 0 and (f.no .. " listed (all suffixes)") or "none listed" }
+    end
+    lines[#lines + 1] = { "Sells", f.ns > 0 and (plural(f.ns, "sale") .. " seen (14 days)") or "not seen yet" }
   end
-  lines[#lines + 1] = { "Sells", f.ns > 0 and (plural(f.ns, "sale") .. " seen (14 days)") or "not seen yet" }
   local good = f.v and Core.goodBuy(f.v, rule or QF.defaultRule(),
     terms(c, fx and fx.vendor or select(11, C_Item.GetItemInfo(link or data.id)), f))
   if good then lines[#lines + 1] = { "Good buy up to", m(good, "table") } end
@@ -708,7 +945,7 @@ TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, 
   if sold then you[#you + 1] = "sold " .. m(sold.ask or sold.net, "exact") end
   if mine and #mine.open > 0 then you[#you + 1] = "holding " .. #mine.open end
   lines[#lines + 1] = { "You", #you > 0 and table.concat(you, " · ") or "no trades yet" }
-  local pct = f.v and f.factor and math.floor(f.factor * 100 + 0.5)
+  local pct = f.v and f.factor and (not f.gear or f.layer == "other") and math.floor(f.factor * 100 + 0.5)
   if pct and pct ~= 100 then
     local ty = C_Item.GetItemSubClassInfo(ffx.class, ffx.sub)
     lines[#lines + 1] = { "Suffix", f.sfx .. (ty and (" " .. ty:lower()) or "") .. " usually lists at " .. pct
@@ -766,9 +1003,10 @@ function ev.ADDON_LOADED(name)
     end
     if type(list) ~= "table" or #list == 0 then db.mailSeen[id] = nil end
   end
+  QF.pruneLive(function() return true end) -- counts db.live's keys (a string that does not decode goes)
   -- the decode, the one-time migration (v 1) or the daily prune, and the memos: sliced after login, not here
   upkeepOn = (db.v or 1) < 2 or db.pruned ~= QF.today()
-  startJob(upkeepOn and { "facts", "upkeep", "usual" } or { "facts", "usual" }, QF.today())
+  startJob(upkeepOn and { "facts", "upkeep", "keys" } or { "facts", "keys" }, QF.today())
   QF.fire(QF.onReady)
 end
 
@@ -911,18 +1149,19 @@ local function stats()
   QF.say(("suffix factors: %d suffix and type pairs with 10+ samples"):format(k))
   local tl = QF.scanTL
   if tl then QF.say(("time left (last scan): 1: %d, 2: %d, 3: %d, 4: %d, other: %d"):format(tl[1], tl[2], tl[3], tl[4], tl.other)) end
-  local hB, sB, iB, saB, lB = 0, 0, size(db.items), 0, 0
+  local hB, sB, iB, saB, lB, lv, lvB = 0, 0, size(db.items), 0, 0, 0, 0
   for _, h in ipairs({ "F", "G" }) do
     hB, saB = hB + size(db.h[h]), saB + size(db.sales[h])
     sB = sB + size(db.snap[h] and db.snap[h].i)
+    for _, keys in pairs(db.live[h]) do lv, lvB = lv + count(keys), lvB + size(keys) + 16 end
   end
   for _, r in ipairs(db.log) do
     lB = lB + 4
     for f, v in pairs(r) do lB = lB + #f + #tostring(v) + 8 end
   end
   local mb = function(b) return ("%.2f"):format(b / 1e6) end
-  QF.say(("saved data: about %s MB (history %s, snapshot %s, items %s, sales %s, log %s)")
-    :format(mb(hB + sB + iB + saB + lB), mb(hB), mb(sB), mb(iB), mb(saB), mb(lB)))
+  QF.say(("saved data: about %s MB (history %s, snapshot %s, items %s, sales %s, log %s, live %d keys %s)")
+    :format(mb(hB + sB + iB + saB + lB + lvB), mb(hB), mb(sB), mb(iB), mb(saB), mb(lB), lv, mb(lvB)))
   -- phase 3: open check 12, from the last Sell post this session (session memory, no request); a Post all: how many
   -- CREATEDs it had (one per auction or one per post, Sell spec 21.5)
   local tr = QF.sell and QF.sell.trace

@@ -501,7 +501,9 @@ for id in pairs(F.items) do QF.db.items[id] = F.facts(id) end
 for id, it in pairs(NB.items) do QF.db.items[id] = it[2] end
 QF.loadItems()
 QF.db.snap.F = { t = NB.scanAt, n = 997, u = "", i = NB.snap(Core) }
--- fair values: the source's at +-3 for the six (QF.market's f, as Sell and the post log read it), the mockup's else
+-- fair values: the source's at +-3 for the six (QF.market's f, as Sell and the post log read it), the mockup's else;
+-- in the layered table's words (gear false: Sell's screens read any f the same way; the suffix model's own words are
+-- tested through realMarket)
 local FAIR = {}
 for _, b in ipairs(NB.bag) do FAIR[b.id] = b.fair end
 local realMarket = QF.market
@@ -509,7 +511,7 @@ QF.market = function(key, id)
   local itemID = id or (key and Core.itemIDFromKey(key))
   local f = FAIR[itemID]
   if f then
-    local x = { has = true, gear = true }
+    local x = { has = true, gear = false }
     for k, v in pairs(f) do x[k] = v end
     local req = W.items[itemID].req
     x.range = "req. " .. (req - 3) .. "-" .. (req + 3)
@@ -659,9 +661,9 @@ T("the queue: six tiles with their prices, 1 of 6, the arrows; a stack at the en
   click(tab("Sell"))
   reset({ [1] = ORE, [7] = SIX[1] }) -- the stack first in the bag: still the last tile
   eq(top.view.parts[1].__text, "In your bags 7")
-  eq(tileTexts(), "3g 99s|6g 36s|7g 57s|29g 46s|9g 98s|6-7 >", "bag order, the stack after the items, a next tile")
+  eq(tileTexts(), "3g 99s|4g 56s|7g 57s|36g 82s|9g 98s|6-7 >", "bag order, the stack after the items, a next tile")
   reset()
-  eq(tileTexts(), "6g 67s|3g 99s|6g 36s|7g 57s|29g 46s|9g 98s", "the six's tile prices (table money)")
+  eq(tileTexts(), "6g 67s|3g 99s|4g 56s|7g 57s|36g 82s|9g 98s", "the six's tile prices (table money where copper is too wide)")
   eq(Q.pos.__text, "1 of 6"); eq(Q.prev.__enabled, false); eq(Q.prev.tipText, "No earlier item to post")
   eq(Q.next.__enabled, true)
   local t1 = tileNamed(JADE)
@@ -674,7 +676,7 @@ T("the queue: six tiles with their prices, 1 of 6, the arrows; a stack at the en
   click(Q.prev)
   eq(focusName(), JADE)
   reset({ [7] = ORE })
-  eq(tileTexts(), "6g 67s|3g 99s|6g 36s|7g 57s|29g 46s|6-7 >", "7 rows: page 1 shows 5 and a next tile")
+  eq(tileTexts(), "6g 67s|3g 99s|4g 56s|7g 57s|36g 82s|6-7 >", "7 rows: page 1 shows 5 and a next tile")
   click(Q.tiles[6]) -- the page tile: the page moves, the focus does not
   eq(tileTexts(), "< 1-5|9g 98s|Stack", "page 2: the previous tile, the last item and the stack")
   eq(focusName(), JADE, "a page tile never changes focus")
@@ -744,7 +746,7 @@ T("acceptance 1: 6 items in 6 clicks with advance: 6 PostItem at the shown price
   end
   local prices = {}
   for k = 1, 6 do prices[k] = want[k].price end
-  eq(table.concat(prices, ","), "66700,39900,63600,75799,294600,99899", "the six Suggested prices")
+  eq(table.concat(prices, ","), "66700,39900,45699,75799,368200,99899", "the six Suggested prices (Commander's Leggings: its usual stands, Sell spec 23.5)")
   eq(focusName(), PAUL, "after the 6th the focus stays"); eq(post.__text, "Posted 8 h"); eq(post.check.__shown, true)
   click(tileNamed(GAUNT))
   eq(lineText(lineOf("marker")), "> | Posted at · 1 cheaper above, yours | posted | 3g 99s", "a posted item's marker: Posted at")
@@ -1346,7 +1348,7 @@ T("209: Post all 3: the toggle, the totals, one PostItem of 3 at the unit price;
   eq(count("C_AuctionHouse.PostItem") - n0, 1, "one PostItem")
   local c = lastCall("C_AuctionHouse.PostItem")
   eq(c.args[1].slotIndex, 1); eq(c.args[3], 3, "quantity 3"); eq(c.args[5], 66700, "the unit buyout")
-  eq(tileTexts(), "Posting|Posting|Posting|7g 57s|29g 46s|6-7 >", "every copy posting")
+  eq(tileTexts(), "Posting|Posting|Posting|7g 57s|36g 82s|6-7 >", "every copy posting")
   eq(post.__text, "Posting...")
   local sp = W.posts[#W.posts]
   serve(sp) -- the three copies leave, three CREATEDs, then the bag update
@@ -1359,7 +1361,7 @@ T("209: Post all 3: the toggle, the totals, one PostItem of 3 at the unit price;
   for _, g in ipairs({ SIX[1].guid, c2.guid, c3.guid }) do ok(S.posted[g], "each copy booked by its GUID") end
   local l1, l2, l3 = S.posted[SIX[1].guid].lot, S.posted[c2.guid].lot, S.posted[c3.guid].lot
   ok(l1 and l2 and l3 and l1 ~= l2 and l2 ~= l3 and l1 ~= l3, "each copy's record has its own lot")
-  eq(tileTexts(), "8 h|8 h|8 h|7g 57s|29g 46s|6-7 >", "each tile in its own place")
+  eq(tileTexts(), "8 h|8 h|8 h|7g 57s|36g 82s|6-7 >", "each tile in its own place")
   eq(focusName(), CROWN, "after the last copy, the next item"); eq(status(), "Posted 3 × " .. JADE .. " at 6g 67s each.")
   local lots = 0
   for _, lot in ipairs(QF.ledger().byName[JADE].open) do if lot.posted then lots = lots + 1 end end
@@ -1402,7 +1404,7 @@ T("209: each copy by its GUID, never by the count of CREATEDs; held until the la
   bags()
   local p = postsLogged(logged)
   eq(#p, 2); eq(p[1].id, 81003); eq(p[2].id, 81004); eq(p[2].name, JADE)
-  eq(focusName(), REV, "past both copies"); eq(tileTexts(), "8 h|8 h|6g 36s|7g 57s|29g 46s|9g 98s")
+  eq(focusName(), REV, "past both copies"); eq(tileTexts(), "8 h|8 h|4g 56s|7g 57s|36g 82s|9g 98s")
   -- the toggle's 1
   reset({ [2] = copyOf(1), [3] = copyOf(1) })
   click(P.all.parts[1])
@@ -1430,14 +1432,14 @@ T("209: one CREATED for the whole post: one copy at once, the rest by GUID 60 s 
   click(post)
   advance(0.2)
   eq(#postsLogged(logged), 1, "one at its CREATED"); eq(post.__text, "Posting..."); eq(focusName(), JADE)
-  eq(tileTexts(), "8 h|Posting|Posting|7g 57s|29g 46s|9g 98s")
+  eq(tileTexts(), "8 h|Posting|Posting|7g 57s|36g 82s|9g 98s")
   advance(59)
   eq(#postsLogged(logged), 1, "still waiting for more CREATEDs at 59.2 s"); eq(post.__text, "Posting..."); eq(post.post, nil)
-  eq(tileTexts(), "8 h|Posting|Posting|7g 57s|29g 46s|9g 98s", "never an item again while it waits")
+  eq(tileTexts(), "8 h|Posting|Posting|7g 57s|36g 82s|9g 98s", "never an item again while it waits")
   advance(0.8)
   local p = postsLogged(logged)
   eq(#p, 3, "the other two booked by GUID 60 s after the click"); eq(p[2].id, nil); eq(p[3].name, JADE); eq(p[3].dep, 1948)
-  eq(tileTexts(), "8 h|8 h|8 h|7g 57s|29g 46s|9g 98s"); eq(focusName(), CROWN, "then the advance")
+  eq(tileTexts(), "8 h|8 h|8 h|7g 57s|36g 82s|9g 98s"); eq(focusName(), CROWN, "then the advance")
   eq(status(), "Posted 3 × " .. JADE .. " at 6g 67s each.")
   eq(S.trace.created, 1, "/qf stats: 1 CREATED"); eq(S.trace.qty, 3)
   local said = #W.printed
@@ -1509,7 +1511,7 @@ T("209: a Post all's CREATEDs after its release: each copy booked once, no late 
   eq(#p, 3, "the other two booked by GUID when the late posts end")
   for k = 1, 3 do eq(p[k].name, JADE); eq(p[k].dep, 1948) end
   eq(#S.late, 0, "no late post left to take a later CREATED"); eq(focusName(), CROWN)
-  eq(status(), "Posted 3 × " .. JADE .. " at 6g 67s each."); eq(tileTexts(), "8 h|8 h|8 h|7g 57s|29g 46s|9g 98s")
+  eq(status(), "Posted 3 × " .. JADE .. " at 6g 67s each."); eq(tileTexts(), "8 h|8 h|8 h|7g 57s|36g 82s|9g 98s")
   W.oneCreated, W.cdelay = nil, nil
   advance(1)
   click(post)
@@ -1955,7 +1957,7 @@ T("219: a Post all books a copy only once it has left the bags: a CREATED that c
   eq(post.__text, "Posting...", "held to its 60 s")
   advance(61)
   eq(#postsLogged(logged), 2, "2 auctions, 2 posts"); eq(S.pend, nil); eq(S.posted[c2.guid], nil, "copy 2 never booked")
-  eq(tileTexts(), "8 h|6g 67s|8 h|7g 57s|29g 46s|9g 98s", "copy 2 an item again")
+  eq(tileTexts(), "8 h|6g 67s|8 h|7g 57s|36g 82s|9g 98s", "copy 2 an item again")
   eq(S.focus, c2.guid, "the advance: the next item not posted")
   advance(1)
   eq(post.__text, "Post · 6g 67s", "postable again"); ok(post.post); eq(status(), "Posted 2 × " .. JADE .. " at 6g 67s each.")
@@ -1972,7 +1974,7 @@ T("219: a Post all books a copy only once it has left the bags: a CREATED that c
   advance(61)
   p = postsLogged(logged)
   eq(#p, 2, "2 auctions, 2 posts"); eq(p[2].id, nil, "the other copy that left, at the 60 s"); eq(S.posted[SIX[1].guid], nil, "copy 1 never booked")
-  eq(tileTexts(), "6g 67s|8 h|8 h|7g 57s|29g 46s|9g 98s"); eq(S.focus, SIX[1].guid, "no copy it booked in view: no advance")
+  eq(tileTexts(), "6g 67s|8 h|8 h|7g 57s|36g 82s|9g 98s"); eq(S.focus, SIX[1].guid, "no copy it booked in view: no advance")
   eq(post.__text, "Post · 6g 67s", "copy 1 postable again"); ok(post.post)
   -- a CREATED and no copy ever seen gone: at the 60 s the ID is logged unfilled (not ours) and the copies released
   reset({ [2] = copyOf(1) })
@@ -2053,19 +2055,20 @@ end)
 
 T("on screen: each item's cards, You make, deposit, reason, groups and the first view's similar rows (15.2 through the glue)", function()
   reset()
+  -- the price counts your suffix only (Sell spec 23.5): Quick is 1s under a listing with your suffix (or fair value)
   local want = {
-    { "6g 67s", "4g 58s 72c", "Fair · Solid", "5g 34s", "= Suggested", "+3g 74s", "Deposit 19s 48c, back if sold",
-      'Your usual 6g 67s stands: it is under the top quarter (6g 99s) of 41 similar listings. Only yours is listed with "of the Champion".', 5 },
-    { "3g 99s", nil, "Fair · Solid", "4g 78s", "5g 97s", "+1g 93s", "Deposit 16s 93c, back if sold",
-      'Another "of the Champion" is listed at 4g 00s, so it goes 1s under it; your usual 5g 97s would sit above it.', 4 },
-    { "6g 36s", nil, "Fair · Solid", "6g 35s", "7g 93s", "+2g 44s", "Deposit 23s 81c, back if sold",
-      'Overlord\'s Chestplate "of the Defender" is listed at 6g 37s, so it goes 1s under it; your usual 7g 93s would sit above it.', 5 },
-    { "7g 57s 99c", nil, "Fair · Solid", "6g 54s", "8g 17s", "+5g 01s", "Deposit 20s 06c, back if sold",
-      'Lofty Helm "of the Knight" is listed at 7g 58s, so it goes 1s under it; your usual 8g 17s would sit above it.', 6 },
-    { "29g 46s", nil, "Fair · Some", "29g 46s", "36g 82s", "+22g 81s", "Deposit 37s 61c, back if sold",
-      "Held at fair value: your usual 36g 82s is over the top quarter (17g 48s) of 22 similar listings.", 1 }, -- the tail needs a 3rd line
+    { "6g 67s", "5g 34s", "Fair · Solid", "5g 34s", "= Suggested", "+3g 74s", "Deposit 19s 48c, back if sold",
+      'Your usual 6g 67s stands: it is under the top quarter (6g 99s 99c) of 4 similar listings. Only yours is listed with "of the Champion".', 5 },
+    { "3g 99s", "3g 99s", "Fair · Solid", "4g 78s", "5g 97s", "+1g 93s", "Deposit 16s 93c, back if sold",
+      "3 of this exact item are listed from 4g 00s, so it goes 1s under them.", 4 }, -- 214: this exact item
+    { "4g 56s 99c", "4g 56s 99c", "Fair · Solid", "6g 35s", "7g 93s", "+74s 51c", "Deposit 23s 81c, back if sold",
+      "1 of this exact item is listed at 4g 57s 99c, so it goes 1s under it.", 5 }, -- 214: at 72% of fair, still matched
+    { "7g 57s 99c", "6g 54s", "Fair · Solid", "6g 54s", "8g 17s", "+5g 01s", "Deposit 20s 06c, back if sold",
+      'Lofty Helm "of the Knight" is listed at 7g 58s 99c, so it goes 1s under it; your usual 8g 17s would sit above it.', 6 },
+    { "36g 82s", "29g 46s", "Fair · Some", "29g 46s", "= Suggested", "+29g 80s", "Deposit 37s 61c, back if sold",
+      'No similar listing counted, too few to compare: your usual 36g 82s. Only yours is listed with "of Holy Wrath".', 1 },
     { "9g 98s 99c", "No fair value", "Fair", "No fair value", "No fair value", "+3g 20s", "Deposit 28s 35c, back if sold",
-      "No fair value yet (prices vary a lot at req. 55-61), so it is kept under 3 in 4 of the 23 similar listings in req. 55-61.", 4 },
+      "No fair value yet (prices vary a lot at req. 55-61), so it is kept under 3 in 4 of the 3 similar listings in req. 55-61.", 4 },
   }
   for k, w in ipairs(want) do
     QF.showSell(NAMES[k])
@@ -2081,18 +2084,19 @@ T("on screen: each item's cards, You make, deposit, reason, groups and the first
     eq(c[1].__enabled, true)
   end
   eq(P.cards[2].__enabled, false, "Hyperion: Quick off"); eq(P.cards[3].__enabled, false); eq(P.cards[4].__enabled, false)
-  -- a card's price is exact (as Post shows it) unless that is over 94 px; then table money
+  -- a card's price is exact (as Post shows it); over 94 px at 14 px it goes to 12 px, copper kept (217)
   local realW = M.GetStringWidth
   M.GetStringWidth = function(f) return realW(f) * 1.3 end
   QF.showSell(PAUL)
   M.GetStringWidth = realW
-  eq(plain(P.cards[1].price.__text), "9g 98s", "over 94 px: table money")
+  eq(plain(P.cards[1].price.__text), "9g 98s 99c", "over 94 px: never truncated copper")
+  eq(P.cards[1].price.__font, QF.ui.FONTS[12][2], "at 12 px")
   QF.showSell(PAUL)
-  eq(plain(P.cards[1].price.__text), "9g 98s 99c")
+  eq(plain(P.cards[1].price.__text), "9g 98s 99c"); eq(P.cards[1].price.__font, QF.ui.FONTS[14][2], "14 px when it fits")
   -- the group 3 headers of 15.2, as drawn: your suffix only (ledger 207), no other-suffix group
   local heads = {
-    { "5 items · 4 cheaper", "Req. 36-56" }, { "4 items · 4 cheaper", "Req. 45-65" }, { "5 items · 3 cheaper", "Req. 39-59" },
-    { "6 items · 1 cheaper", "Req. 41-61" }, { "1 item · 1 cheaper", "Req. 47-67" }, { "4 items · 4 cheaper", "Req. 48-68" },
+    { "5 items · 4 cheaper", "36-56" }, { "4 items · 4 cheaper", "45-65" }, { "5 items · 2 cheaper", "39-59" },
+    { "6 items · 1 cheaper", "41-61" }, { "1 item · 1 cheaper", "47-67" }, { "4 items · 4 cheaper", "48-68" },
   }
   for k, w in ipairs(heads) do
     QF.showSell(NAMES[k])
@@ -2110,16 +2114,16 @@ T("on screen: each item's cards, You make, deposit, reason, groups and the first
   eq(lineText(L[1]), "This item · of the Champion | 1 listed · only yours | no other seller to undercut")
   eq(lineText(L[2]), "> | Your price · cheapest here | not listed yet | 6g 67s")
   eq(lineText(L[3]), JADE .. " | 2-12 h left | 6g 99s 99c | [Yours]")
-  eq(lineText(L[4]), "Similar items · of the Champion | 5 items · 4 cheaper | Req. 36-56 | Listed | Cheapest | Median")
-  eq(lineText(L[5]), "Revenant Leggings | 47 (+1) | 2 | 6g 99s | 6g 99s")
+  eq(lineText(L[4]), "Similar items · of the Champion | 5 items · 4 cheaper | 36-56 | Listed | Cheapest | Median")
+  eq(lineText(L[5]), "Revenant Leggings | 47 (+1) | 2 | 6g 99s 99c | 6g 99s 99c", "exact money, as List at (217)")
   eq(L[5].tipText, 'Revenant Leggings · req. 47 · ilvl 52 · 2 listings with "of the Champion" at your last scan: 6g 99s 99c, '
-    .. "6g 99s 99c · median 6g 99s · counted in fair value")
-  eq(lineText(L[8]), "Embossed Plate Leggings | 40 (-6) | 3 | 72s 75c | 6g 06s")
-  ok(L[8].tipText:find(': 72s 75c, 6g 06s 06c, 6g 87s 60c · median 6g 06s · shown only$'), L[8].tipText)
+    .. "6g 99s 99c · median 6g 99s 99c · counted in fair value")
+  eq(lineText(L[8]), "Embossed Plate Leggings | 40 (-6) | 3 | 72s 75c | 6g 06s 06c")
+  ok(L[8].tipText:find(': 72s 75c, 6g 06s 06c, 6g 87s 60c · median 6g 06s 06c · shown only$'), L[8].tipText)
   eq(#L, 10, "every row in view")
   eq(L[3].tipText, JADE .. " · 6g 99s 99c · 1 listing at this price · Long: 2 to 12 hours left at your last scan · your own listing, not counted")
   eq(L[3].badge.tipText, "Your own listing at your last scan: shown, never counted in the suggestion or fair value")
-  ok(L[4].tipText:find('Only listings with "of the Champion" are shown and counted here; fair value and the suggestion still count every suffix.', 1, true), L[4].tipText)
+  ok(L[4].tipText:find('Only listings with "of the Champion" are shown and counted here, as the suggestion counts them; fair value adds other suffixes only as a fallback.', 1, true), L[4].tipText)
   eq(plain(B.cap.__text), "Last scan, 4 h ago"); eq(B.cap.__tc[1], 0xc2 / 255)
   eq(B.cap.tipText, "From your last full scan, 4 h ago: every listing with your suffix. Nothing was asked for to show this.")
   -- Gauntlets: group 1's four lines, the marker in place
@@ -2140,14 +2144,14 @@ T("on screen: each item's cards, You make, deposit, reason, groups and the first
   eq(lineText(L[1]), "This item · of the Knight | none listed")
   eq(lineText(L[2]), 'None listed with "of the Knight": yours would be the only one.')
   local div = lineOf("divider")
-  eq(lineText(div), "Above the line: req. 55-61, counted in fair value and the suggestion (every suffix). Below: shown only.")
+  eq(lineText(div), "Above the line: req. 55-61, counted in fair value and the suggestion. Below: shown only.")
   eq(div.top.__shown, true)
   eq(lineOf("similar", 1).__alpha, 1, "above the line"); eq(lineOf("similar", 2).__alpha, 0.88, "below it dimmed")
   -- Commander's Leggings at +-2: nothing with "of Holy Wrath" near, said plainly
   QF.showSell(LEGS)
   QF.db.opt.sellRange = 2
   QF.showSell(JADE); QF.showSell(LEGS)
-  eq(lineText(lineOf("g3")), "Similar items · of Holy Wrath | none listed | Req. 55-59 | Listed | Cheapest | Median")
+  eq(lineText(lineOf("g3")), "Similar items · of Holy Wrath | none listed | 55-59 | Listed | Cheapest | Median")
   eq(lineText(lineOf("note")), 'Nothing with "of Holy Wrath" is listed within +-2 levels. Widen the levels or Check nearby now.')
   eq(lineOf("similar"), nil); eq(lineOf("divider"), nil)
   QF.db.opt.sellRange = 10
@@ -2171,7 +2175,7 @@ T("Yours (7.2): Jade's own listing is Yours and out of L; a later scan without y
   QF.showSell(JADE)
   eq(lineOf("listing").badge.__shown, true, "Yours")
   local function pricing() QF.showSell(GAUNT); QF.showSell(JADE); return plain(P.why.__text) end
-  eq(pricing():match("of (%d+) similar listings"), "41", "your listing never counted")
+  eq(pricing():match("of (%d+) similar listings"), "4", "your listing never counted (4 others with your suffix)")
   -- a scan at 04:13: Jade's post expired at 04:00, so the same listing is a stranger's now
   QF.db.snap.F.t = NB.now - 60
   QF.fairChanged()
@@ -2180,7 +2184,8 @@ T("Yours (7.2): Jade's own listing is Yours and out of L; a later scan without y
   QF.showSell(GAUNT); QF.showSell(JADE)
   eq(lineOf("listing").badge.__shown, false, "not yours at the new scan")
   eq(plain(lineOf("g1").fs[2].__text), "1 listed")
-  eq(pricing():match("of (%d+) similar listings"), "42", "and counted")
+  eq(pricing(), "Your usual 6g 67s stands: it is under the top quarter (6g 99s 99c) of 5 similar listings.",
+    "a stranger's now, counted; this exact item at 1.31 x fair is over 1.25 x (D1): not followed")
   QF.db.snap.F.t = NB.scanAt
   QF.fairChanged()
 end)
@@ -2195,14 +2200,14 @@ T("Levels: 0..20 and saved, disabled at the ends; the price, the cards and the r
   end
   for _ = 1, 7 do click(B.minus) end
   eq(QF.db.opt.sellRange, 3); same("at 3")
-  eq(plain(lineOf("g3").fs[3].__text), "Req. 43-49"); eq(lineOf("divider"), nil, "no divider at +-3")
+  eq(plain(lineOf("g3").fs[3].__text), "43-49"); eq(lineOf("divider"), nil, "no divider at +-3")
   for _ = 1, 3 do click(B.minus) end
   eq(B.minus.__enabled, false, "0: - off"); same("at 0")
   click(B.minus)
   eq(QF.db.opt.sellRange, 0, "never below 0")
   for _ = 1, 20 do click(B.plus) end
   eq(QF.db.opt.sellRange, 20); eq(B.plus.__enabled, false, "20: + off"); same("at 20")
-  eq(plain(lineOf("g3").fs[3].__text), "Req. 26-66")
+  eq(plain(lineOf("g3").fs[3].__text), "26-66")
   click(B.plus)
   eq(QF.db.opt.sellRange, 20, "never above 20")
   QF.showSell(GAUNT)
@@ -2660,7 +2665,7 @@ T("the queue: Most profit fixed when chosen and on show, not by a card or a type
   click(top.order)
   eq(plain(top.order.__text), "Most profit")
   local order = tileTexts()
-  eq(order, "29g 46s|7g 57s|6g 67s|9g 98s|6g 36s|3g 99s", "You make, highest first")
+  eq(order, "36g 82s|7g 57s|6g 67s|9g 98s|3g 99s|4g 56s", "You make, highest first")
   click(P.cards[2])
   typePrice("99", "00", "00")
   eq(tileTexts(), (order:gsub("6g 67s", "99g 00s")), "a card and a typed price never re-sort: Jade keeps its place")
@@ -3235,7 +3240,7 @@ end)
 T("the cards (8.1): a click prices Post at that card and drops a typed price; off while posting; a pending post keeps its price", function()
   reset()
   click(P.cards[2])
-  ok(post.post, "armed"); eq(post.__text, "Post · 4g 58s 72c", "Quick")
+  ok(post.post, "armed"); eq(post.__text, "Post · 5g 34s", "Quick: no listing with your suffix at 80% of fair or more, so fair")
   ok(plain(P.why.__text):find("^Quick:"), plain(P.why.__text))
   typePrice("9", "00", "00")
   advance(1)
@@ -3468,7 +3473,7 @@ T("the list: at its end it is full (one line up hides the last line); goods: the
   for _ = 1, 40 do wheel(-1) end
   local L = shownLines()
   local last = lineText(L[#L])
-  eq(last, "Ornate Mithril Pants | 40 (-15) | 38 | 2g 29s | 2g 45s", "at the end: the last row, the farthest level")
+  eq(last, "Ornate Mithril Pants | 40 (-15) | 38 | 2g 29s | 2g 45s 98c", "at the end: the last row, the farthest level")
   wheel(1)
   L = shownLines()
   ok(lineText(L[#L]) ~= last, "one line up: the last line no longer fits, so the end scrolled no further than it")
@@ -3482,11 +3487,11 @@ T("the list: at its end it is full (one line up hides the last line); goods: the
   eq(count("C_AuctionHouse.SendBrowseQuery"), n, "a click sends nothing")
 end)
 
-T("the reason: a no-suffix item's rival is another listing of this item; no fair value with only a live listing: just now", function()
+T("the reason: a no-suffix item's own listings are this exact item; no fair value with only another suffix's live listing: break-even", function()
   reset({ [7] = THOR })
   FAIR[12414] = { v = 22000, ev = "Some", nm = 3, no = 6, ns = 0, wm = 3, wo = 6, ws = 0 }
   QF.showSell(THORIUM)
-  eq(plain(P.why.__text), "Another listing of this item is listed at 1g 94s, so it goes 1s under it; your usual 2g 75s would sit above it.")
+  eq(plain(P.why.__text), "6 of this exact item are listed from 1g 94s, so it goes 1s under them.", "214: no suffix, the same item")
   FAIR[12414] = nil
   reset()
   QF.db.snap.F.t = NB.now - 4 * 86400 -- no scan in 3 days: only Check this item now's listing
@@ -3494,9 +3499,10 @@ T("the reason: a no-suffix item's rival is another listing of this item; no fair
   bags()
   QF.showSell(PAUL)
   click(H.check)
-  W.search = { { auctionID = 911, buyoutAmount = 120000, quantity = 1, timeLeft = 2, itemLink = NB.link(10390, "of the Knight") } }
+  -- another suffix of the item: not counted (the price counts your suffix only, 23.5), so nothing similar is listed
+  W.search = { { auctionID = 911, buyoutAmount = 120050, quantity = 1, timeLeft = 2, itemLink = NB.link(10390, "of the Champion") } }
   fire("ITEM_SEARCH_RESULTS_UPDATED", lastCall("C_AuctionHouse.SendSearchQuery").args[1]); W.search = {}
-  ok(plain(P.why.__text):find(": 1s under its cheapest listing just now, 12g 00s.", 1, true), plain(P.why.__text))
+  eq(plain(P.why.__text), "No fair value and nothing similar listed: it starts at break-even, 6g 61s 43c. Set the price yourself.")
   QF.db.snap.F.t = NB.scanAt
   QF.fairChanged()
   S.liveItem = {}
@@ -3893,7 +3899,7 @@ T("219: an answer that came while its item was out of view and moved its price h
   eq(S.focus, SIX[3].guid, "the advance, the page hidden")
   advance(2)
   sendsOnly("Sell shown", function() click(tab("Sell")) end, 0)
-  eq(focusName(), REV); eq(post.post, nil, "its price moved (6g 36s to 7g 93s): 1 s"); eq(post.__text, "Ready in 1 s")
+  eq(focusName(), REV); eq(post.post, nil, "its price moved (4g 56s 99c to 7g 93s): 1 s"); eq(post.__text, "Ready in 1 s")
   advance(1)
   eq(post.__text, "Post · 7g 93s"); ok(post.post)
   eq(#violations, 0, table.concat(violations, "; "))
@@ -3990,6 +3996,323 @@ T("221: last-scan words: Check nearby now's answer arms Post at once (no 1 s); a
   advance(1)
   eq(status(), "1 auction for 8 h. Once it is confirmed, the next item comes up.", "Junk back under 60 s: not the last-scan words")
   eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+-- The suffix model's inputs from Sell (docs/V2_SELL_FOCUS_SPEC.md 23.3): answers that already arrived, nothing sent.
+T("23: Sell's answers into db.live, nothing sent: a browse row (one price, its count), an item search (each suffix's 10 cheapest, yours out); not yours, not grouped, not goods; the real model reads them", function()
+  reset()
+  QF.db.live.F = {}
+  QF.db.sfxId[777] = "of the Defender"
+  QF.showSell(REV); advance(1)
+  local asks = QF.ledger().asks
+  local keep = asks[10203]
+  asks[10203] = { 61000 } -- an open post of yours: a browse row whose cheapest is it is yours
+  click(B.checkNow)
+  W.browse = {
+    { itemKey = { itemID = 10128, itemLevel = 49, itemSuffix = 777, battlePetSpeciesID = 0 }, minPrice = 68300, totalQuantity = 3 },
+    { itemKey = { itemID = 10164, itemLevel = 53, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 50000, totalQuantity = 4 },
+    { itemKey = { itemID = 10203, itemLevel = 52, itemSuffix = 777, battlePetSpeciesID = 0 }, minPrice = 61000, totalQuantity = 2,
+      containsOwnerItem = true },
+  }
+  local n0 = #calls
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  W.browse = {}
+  for i = n0 + 1, #calls do ok(not calls[i].name:find("^C_AuctionHouse%.Send"), "the answer sent " .. calls[i].name) end
+  eq(QF.db.live.F["10128"]["of the Defender"], W.time .. ":3:68300", "this item's row: its cheapest, its count")
+  eq(QF.db.live.F["10164"], nil, "itemSuffix 0 (grouped variants): says nothing of a suffix")
+  eq(QF.db.live.F["10203"], nil, "yours: not market evidence")
+  asks[10203] = keep
+  local key = QF.keyFromLink(SIX[3].link)
+  local f = select(5, realMarket(key, 10128))
+  eq(f.key.n, 3, "the real model reads it: the newest view of this key"); eq(f.key.scan, nil)
+  eq(realMarket(key, 10128), (QF.fair("10128", 10128, nil, nil, (function() local x = QF.factsFor(10128); x.sfx = "of the Defender"; return x end)()).v))
+  -- Check this item now's answer: every suffix in it, yours out, the 10 cheapest; it replaces the browse row's look
+  click(H.check)
+  W.search = {}
+  for i = 1, 12 do
+    W.search[i] = { auctionID = 700 + i, buyoutAmount = 70000 + i * 100, quantity = 1, timeLeft = 2, itemLink = NB.link(10128, "of the Defender"),
+      containsOwnerItem = i == 1 }
+  end
+  W.search[13] = { auctionID = 720, buyoutAmount = 99000, quantity = 1, timeLeft = 2, itemLink = NB.link(10128, "of the Champion") }
+  n0 = #calls
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10128, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  W.search = {}
+  for i = n0 + 1, #calls do ok(not calls[i].name:find("^C_AuctionHouse%.Send"), "the answer sent " .. calls[i].name) end
+  eq(QF.db.live.F["10128"]["of the Defender"], W.time .. ":11:70200,70300,70400,70500,70600,70700,70800,70900,71000,71100",
+    "11 not yours: the 10 cheapest")
+  eq(QF.db.live.F["10128"]["of the Champion"], W.time .. ":1:99000")
+  f = select(5, realMarket(key, 10128))
+  eq(f.key.n, 11); eq(f.key.view.w, 5, "at most 5 listings' worth")
+  -- your own listing at the scan (Jade's 6g 99s 99c post) is never this key's evidence
+  local jade = select(5, realMarket(QF.keyFromLink(SIX[1].link), SIX[1].id))
+  eq(jade.key and jade.key.prices, nil, "Jade of the Champion: only yours was listed")
+  -- goods: nothing written
+  W.search = { { auctionID = 650, buyoutAmount = 900, quantity = 1, itemLink = JUNK.link } }
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 5000, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  W.search = {}
+  eq(QF.db.live.F["5000"], nil, "not gear")
+  QF.db.live.F = {}
+  QF.fairChanged()
+  S.liveItem, S.live = {}, {}
+  eq(#violations, 0, table.concat(violations, "; "))
+  reset()
+end)
+
+-- The price fix (ledger 214-217, spec 22): the screenshot's numbers on Revenant Chestplate "of the Defender" (fair
+-- 12g 83s here), Check nearby now answering 3 of it from 6g 83s and Overlord's Chestplate with the suffix at 11g 37s 99c.
+T("214-217: this exact item listed sets Suggested and Quick; the reasons; 'N listed, from'; the marker; the header; copper", function()
+  reset()
+  local fair0 = FAIR[10128]
+  FAIR[10128] = { v = 128300, ev = "Some", nm = 11, no = 26, ns = 3, wm = 11, wo = 10, ws = 9 } -- held: Sell's screens only
+  QF.fairChanged(); bags()
+  QF.db.sfxId[777] = "of the Defender"
+  local function browse(rows)
+    click(B.checkNow)
+    W.browse = {}
+    for i, r in ipairs(rows) do
+      W.browse[i] = { itemKey = { itemID = r[1], itemLevel = r[2], itemSuffix = 777, battlePetSpeciesID = 0 }, minPrice = r[3],
+        totalQuantity = r[4], containsOwnerItem = r[5] }
+    end
+    fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    W.browse = {}
+  end
+  QF.showSell(REV); advance(1)
+  browse({ { 10203, 52, 113799, 1 } }) -- without this exact item: the rival as before, its copper kept on the card
+  eq(plain(P.cards[1].price.__text), "11g 36s 99c", "Suggested 1s under Overlord's Chestplate")
+  ok(plain(P.why.__text):find('is listed at 11g 37s 99c, so it goes 1s under it', 1, true), plain(P.why.__text))
+  browse({ { 10128, 49, 68300, 3 }, { 10203, 52, 113799, 1 } })
+  eq(plain(P.cards[1].price.__text), "6g 82s"); eq(plain(P.cards[2].price.__text), "6g 82s", "Quick too")
+  eq(post.post and post.post.buyout, 68200, "Post arms at it")
+  eq(plain(P.why.__text), "3 of this exact item are listed from 6g 83s, so it goes 1s under them.")
+  local realW, g1 = M.GetStringWidth, lineOf("listing")
+  eq(lineText(g1), REV .. " | live | 3 listed, from 6g 83s", "a browse row: its count with its cheapest (216)")
+  ok(g1.tipText:find("3 listings, from this price: only the cheapest price is known", 1, true), g1.tipText)
+  eq(lineText(lineOf("marker")), "> | Your price · cheapest here | not listed yet | 6g 82s")
+  browse({ { 10128, 49, 68300, 3, true }, { 10203, 52, 113799, 1 } }) -- one of the 3 yours, at another price: 2 others
+  eq(plain(P.why.__text), "2 of this exact item are listed from 6g 83s, so it goes 1s under them.")
+  eq(lineText(lineOf("listing")), REV .. " | live | 2 listed, from 6g 83s", "the others' count")
+  eq(QF.db.live.F["10128"]["of the Defender"], W.time .. ":2:68300", "and recorded so")
+  browse({ { 10128, 49, 68300, 1, true } })
+  eq(QF.db.live.F["10128"]["of the Defender"], W.time .. ":1:68300", "a lone row with the flag at another price stays one (7.6)")
+  browse({ { 10128, 49, 68300, 3 }, { 10203, 52, 30000, 5 } }) -- a similar browse row of 5 from 3g 00s: 1 to 5 cheaper
+  local g3 = lineOf("g3")
+  eq(plain(g3.fs[2].__text), "4-8 cheaper", "its 4 others maybe cheaper; '5 items · ' left out, no room for it here")
+  ok(g3.tipText:find(" 9 listings over 5 items; 4-8 of them are cheaper than yours.", 1, true), g3.tipText)
+  browse({ { 10128, 49, 68300, 3 }, { 10203, 52, 113799, 1 } })
+  click(P.cards[2])
+  eq(plain(P.why.__text), "Quick: 1s under the cheapest of this exact item, 6g 83s.")
+  browse({ { 10128, 49, 120000, 1 }, { 10203, 52, 105000, 1 } }) -- a similar item at 80% of fair or more is lower: Quick is today's
+  click(P.cards[2])
+  eq(plain(P.cards[1].price.__text), "11g 99s"); eq(plain(P.cards[2].price.__text), "10g 49s")
+  eq(plain(P.why.__text), "Quick: 1s under the cheapest similar listing at 80% of fair value or more. Sells fastest, makes least.")
+  browse({ { 10128, 49, 160376, 1 } }) -- over 1.25 x fair (D1): not followed; Suggested is your usual 1.25 x fair
+  click(P.cards[1])
+  eq(plain(P.cards[1].price.__text), "16g 03s"); eq(plain(P.cards[2].price.__text), "12g 83s", "Quick: fair value")
+  browse({ { 10128, 49, 160375, 1 } }) -- exactly 1.25 x fair: followed
+  eq(plain(P.cards[1].price.__text), "16g 02s 75c")
+  eq(plain(P.why.__text), "1 of this exact item is listed at 16g 03s 75c, so it goes 1s under it.")
+  browse({ { 10128, 49, 160376, 3 } }) -- D1 is for a lone listing: 3 over 1.25 x fair are followed
+  eq(plain(P.cards[1].price.__text), "16g 02s 76c")
+  eq(plain(P.why.__text), "3 of this exact item are listed from 16g 03s 76c, so it goes 1s under them.")
+  browse({ { 10128, 49, 68300, 3 }, { 10203, 52, 113799, 1 } })
+  click(P.cards[4]) -- Your usual 1.25 x 12g 83s: the browse row is 1 to 3 listings under it
+  eq(lineText(lineOf("marker")), "> | Your price · 1-3 cheaper above | not listed yet | 16g 03s")
+  -- below break-even: held there, said plainly
+  click(P.cards[1])
+  browse({ { 10128, 49, 30000, 2 } })
+  eq(plain(P.cards[1].price.__text), "3g 78s 56c")
+  eq(plain(P.why.__text), "2 of this exact item are listed from 3g 00s, under your break-even 3g 78s 56c, so it is held at break-even.")
+  eq(P.why.__tc[1], 0xe8 / 255, "amber")
+  browse({ { 10128, 49, 37900, 1 } })
+  eq(plain(P.why.__text), "1 of this exact item is listed at 3g 79s, within 1s of your break-even 3g 78s 56c, so it is held at break-even.")
+  eq(lineText(lineOf("listing")), REV .. " | live | from 3g 79s", "a browse row of 1: its price only")
+  browse({ { 10128, 49, 37856, 1 } })
+  ok(plain(P.why.__text):find("at 3g 78s 56c, within 1s of your break-even", 1, true), "at break-even is not under it: " .. plain(P.why.__text))
+  -- the group 3 header: numbers only, never into Listed, at every Levels and however wide the font draws
+  for x = 0, 20 do
+    QF.db.opt.sellRange = x
+    QF.showSell(GAUNT); QF.showSell(REV)
+    local h = lineOf("g3").fs[3]
+    ok(plain(h.__text):find("^%d+%-%d+$"), "numbers only: " .. plain(h.__text)); ok(h.__w <= 466 - 400 - 8, "at Levels " .. x)
+  end
+  QF.db.opt.sellRange = 10
+  M.GetStringWidth = function(f) return realW(f) * 2 end
+  QF.showSell(GAUNT); QF.showSell(REV)
+  M.GetStringWidth = realW
+  eq(lineOf("g3").fs[3].__w, 58, "capped before Listed")
+  -- a tile: copper where it fits, table money where not; the tooltip always exact
+  S.live = {}
+  QF.showSell(REV)
+  ok(tileNamed(REV).tipText:find("suggested 4g 56s 99c", 1, true), tileNamed(REV).tipText)
+  eq(plain(tileNamed(REV).text.__text), "4g 56s")
+  M.GetStringWidth = function(f) return realW(f) * 0.8 end -- a narrower font: the copper fits
+  QF.showSell(GAUNT); QF.showSell(REV)
+  M.GetStringWidth = realW
+  eq(plain(tileNamed(REV).text.__text), "4g 56s 99c", "exact where it fits")
+  QF.showSell(REV)
+  typePrice("0", "56", "99")
+  eq(plain(tileNamed(REV).text.__text), "56s 99c")
+  FAIR[10128] = fair0
+  reset()
+end)
+
+-- no-suffix goods by their item search: each row counts 1; under the vendor price + 1c (no cost known) it is held there
+T("214: an item search's rows of this item, no suffix, no cost: held at the vendor price + 1c", function()
+  reset({ [7] = THOR })
+  local vendor = W.items[12414].vendor
+  W.items[12414].vendor = 5000
+  FAIR[12414] = { v = 22000, ev = "Some", nm = 3, no = 6, ns = 0, wm = 3, wo = 6, ws = 0 }
+  bags()
+  QF.showSell(THORIUM); advance(1)
+  click(H.check)
+  W.search = { { auctionID = 912, buyoutAmount = 4000, quantity = 1, timeLeft = 2, itemLink = THOR.link },
+    { auctionID = 913, buyoutAmount = 4500, quantity = 1, timeLeft = 3, itemLink = THOR.link } }
+  fire("ITEM_SEARCH_RESULTS_UPDATED", lastCall("C_AuctionHouse.SendSearchQuery").args[1]); W.search = {}
+  eq(plain(P.why.__text), "2 of this exact item are listed from 40s 00c, under the vendor price + 1c, so it is held there.")
+  eq(plain(P.cards[1].price.__text), "50s 01c")
+  W.items[12414].vendor, FAIR[12414], S.liveItem = vendor, nil, {}
+  reset()
+end)
+
+T("23: the Fair card on the suffix model: the long words over 2 lines give the short ones (the tooltip keeps the long); Quick capped by Suggested says so", function()
+  reset()
+  local stub = QF.market
+  QF.market = realMarket
+  QF.db.live.F = {}
+  QF.fairChanged()
+  QF.showSell(JADE); advance(1)
+  QF.db.sfxId[12753] = "of the Champion"
+  click(B.checkNow)
+  W.browse = { { itemKey = { itemID = SIX[1].id, itemLevel = 50, itemSuffix = 12753, battlePetSpeciesID = 0 }, minPrice = 68300,
+    totalQuantity = 3 } }
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  W.browse = {}
+  click(P.cards[3])
+  local f = select(5, QF.market(QF.keyFromLink(SIX[1].link), SIX[1].id))
+  eq(plain(P.why.__text), "Fair value " .. plain(QF.money(f.v, "table")) .. ", " .. f.ev .. " evidence: " .. plain(QF.fairSources(f)) .. ".",
+    "the short words")
+  ok(plain(P.cards[3].tipText):find(plain(QF.fairSources(f, true)), 1, true), "the card's tooltip: the long words")
+  ok(#QF.fairSources(f, true) > 120, "the long words pass 2 lines here")
+  QF.market = stub
+  QF.db.live.F, S.live = {}, {} -- the browse row's 3 at 6g 83s would set Suggested (214, not lone: D1 does not hold it)
+  QF.fairChanged()
+  -- Quick: never above Suggested (a last sale under fair sets Suggested)
+  local real = Core.sellPrice
+  Core.sellPrice = function(o) o.last = 50000; return real(o) end
+  QF.fairChanged(); QF.showSell(JADE)
+  click(P.cards[2])
+  eq(plain(P.cards[1].price.__text), "5g 00s"); eq(plain(P.cards[2].price.__text), "5g 00s")
+  eq(plain(P.why.__text), "Quick: never above Suggested, so it is 5g 00s too.")
+  Core.sellPrice = real
+  QF.fairChanged()
+  reset()
+end)
+
+T("217: the reason's Your usual (a last sale with copper), the cap and the 'above you' tail in exact money", function()
+  reset()
+  local real, last, tweak = Core.sellPrice, nil, nil
+  Core.sellPrice = function(o)
+    if last then o.last = last end
+    local r = real(o)
+    if tweak then tweak(r) end
+    return r
+  end
+  -- the branch flags are forced after the price: only the sentence's money is checked here
+  local function why(name, l, t)
+    last, tweak = l, t
+    QF.fairChanged(); QF.showSell(name)
+    return plain(P.why.__text)
+  end
+  eq(why(JADE, 66799),
+    'Your usual 6g 67s 99c stands: it is under the top quarter (6g 99s 99c) of 4 similar listings. Only yours is listed with "of the Champion".')
+  eq(why(JADE, 66799, function(r) r.capped = true end),
+    'Kept 1s under the top quarter (6g 99s 99c) of 4 similar listings, down from your usual 6g 67s 99c.')
+  eq(why(JADE, 66799, function(r) r.fairFloor = true end),
+    'Held at fair value: your usual 6g 67s 99c is over the top quarter (6g 99s 99c) of 4 similar listings.')
+  eq(why(REV, 79399, function(r) r.exact, r.exactN, r.counted = nil, nil, 0 end),
+    'No similar listing counted, too few to compare: your usual 7g 93s 99c. The other "of the Defender" is above you, at 4g 57s 99c.')
+  eq(why(CROWN, 81799),
+    'Lofty Helm "of the Knight" is listed at 7g 58s 99c, so it goes 1s under it; your usual 8g 17s 99c would sit above it.')
+  Core.sellPrice = real
+  QF.fairChanged()
+  reset()
+end)
+-- A browse row holding your copies (7.6): its cheapest yours keeps its total; else your copies in it (that item and
+-- suffix, asking more than its cheapest) come off the others' count, so D1 sees a lone listing as one.
+T("7.6: a browse row holding yours: its cheapest yours keeps its total; your copies in it come off the others' count (D1 then holds back a lone one)", function()
+  reset()
+  local fair0 = FAIR[10128]
+  FAIR[10128] = { v = 128300, ev = "Some", nm = 11, no = 26, ns = 3, wm = 11, wo = 10, ws = 9 }
+  QF.fairChanged(); bags()
+  QF.db.sfxId[777] = "of the Defender"
+  QF.db.live.F = {}
+  local function browse(rows)
+    click(B.checkNow)
+    W.browse = {}
+    for i, r in ipairs(rows) do
+      W.browse[i] = { itemKey = { itemID = r[1], itemLevel = r[2], itemSuffix = 777, battlePetSpeciesID = 0 }, minPrice = r[3],
+        totalQuantity = r[4], containsOwnerItem = r[5] }
+    end
+    fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    W.browse = {}
+  end
+  QF.showSell(REV); advance(1)
+  local asks = QF.ledger().asks
+  asks[10128] = { 55500 }
+  browse({ { 10128, 49, 55500, 3, true }, { 10203, 52, 113799, 1 } }) -- 3 in the row, its cheapest your ask
+  eq(lineText(lineOf("listing")), REV .. " | live | 3 listed, from 5g 55s | [Yours]", "its cheapest yours: all 3 counted")
+  eq(lineText(lineOf("marker")), "> | Your price · 1-3 cheaper above, yours | not listed yet | 11g 36s 99c")
+  eq(QF.db.live.F["10128"], nil, "yours: not recorded")
+  -- your posts: 2 of this item and suffix at 40g (a Post all), one with another suffix, one under the row's cheapest
+  -- (it would be the cheapest if it were up) and another item's with the suffix: only the first 2 are in the row
+  local function posted(id, sfx, amt)
+    QF.db.log[#QF.db.log + 1] = { t = W.time - 60, e = "post", name = NB.name(id, sfx), key = NB.key(id, sfx), link = NB.link(id, sfx),
+      amt = amt, dur = 2, qty = 1, house = "F" }
+  end
+  posted(10128, "of the Defender", 400000); posted(10128, "of the Defender", 400000); posted(10128, "of the Champion", 400000)
+  posted(10128, "of the Defender", 150000); posted(10203, "of the Defender", 400000)
+  QF.fairChanged(); QF.showSell(REV)
+  browse({ { 10128, 49, 200000, 3, true } }) -- your 2 and one other seller's at 20g (over 1.25 x fair 12g 83s)
+  eq(lineText(lineOf("listing")), REV .. " | live | from 20g 00s", "one other seller's")
+  eq(QF.db.live.F["10128"]["of the Defender"], W.time .. ":1:200000", "recorded as one")
+  eq(plain(P.cards[1].price.__text), "16g 03s", "a lone listing over 1.25 x fair is not followed (D1): your usual")
+  browse({ { 10128, 49, 200000, 4, true } }) -- 2 others
+  eq(lineText(lineOf("listing")), REV .. " | live | 2 listed, from 20g 00s")
+  eq(plain(P.why.__text), "2 of this exact item are listed from 20g 00s, so it goes 1s under them.")
+  eq(plain(P.cards[1].price.__text), "19g 99s")
+  FAIR[10128] = fair0
+  QF.db.live.F, S.live = {}, {}
+  -- an item without a suffix (itemSuffix 0): your copies of that item are in its row
+  reset({ [7] = THOR })
+  posted(12414, nil, 9000); posted(12414, nil, 9000)
+  QF.fairChanged(); QF.showSell(THORIUM)
+  click(B.checkNow)
+  W.browse = { { itemKey = { itemID = 12414, itemLevel = 63, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = 4000, totalQuantity = 4,
+    containsOwnerItem = true } }
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  W.browse = {}
+  eq(lineText(lineOf("listing")), THORIUM .. " | live | 2 listed, from 40s 00c", "4 less your 2")
+  QF.db.live.F, S.live = {}, {}
+  reset()
+end)
+
+-- the Fair card's long words when they fit in 2 lines (23.4); a no-suffix gear item's item search recorded as "0" (23.3)
+T("23: the Fair card keeps its long words when they fit; a no-suffix gear item's item search is recorded as '0'", function()
+  reset()
+  QF.showSell(JADE); advance(1)
+  click(P.cards[3])
+  eq(plain(P.why.__text), "Fair value 5g 34s, Solid evidence: 9 similar items (req. 43-49), 6 listings at your last scan, 1 sale.")
+  reset({ [7] = THOR })
+  QF.db.live.F = {}
+  QF.showSell(THORIUM); advance(1)
+  click(H.check)
+  W.search = { { auctionID = 912, buyoutAmount = 4000, quantity = 1, timeLeft = 2, itemLink = THOR.link },
+    { auctionID = 913, buyoutAmount = 4500, quantity = 1, timeLeft = 3, itemLink = THOR.link } }
+  fire("ITEM_SEARCH_RESULTS_UPDATED", lastCall("C_AuctionHouse.SendSearchQuery").args[1]); W.search = {}
+  eq(QF.db.live.F["12414"] and QF.db.live.F["12414"]["0"], W.time .. ":2:4000,4500", "no suffix: \"0\"")
+  QF.db.live.F, S.liveItem = {}, {}
+  QF.fairChanged()
+  reset()
 end)
 
 T("audit: no rule 1/2 violation, AuctionHouseFrame untouched, only allowed globals, every C_ function original", function()

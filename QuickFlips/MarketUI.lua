@@ -57,8 +57,10 @@ local function refresh()
   if item and not box:HasFocus() then box:SetText(item.name) end
   box:SetTextColor(q and q.r or 1, q and q.g or 1, q and q.b or 1)
   local v, src, n, hist
-  -- a Snipe row opened here: its own price, so the value is the row's
-  if item and item.key then v, src, n, hist = QF.market(item.key, idOf(item.key), nil, item.row and item.row.min) end
+  -- a Snipe row opened here: the row's own fair value (its suffix, levels and price), the one Snipe shows
+  local f = item and item.f
+  if f then v, src, n, hist = f.v, f.ev, f.w, f.hist
+  elseif item and item.key then v, src, n, hist = QF.market(item.key, idOf(item.key)) end
   local st, mine = Core.stats(hist, QF.today()), item and led.byName[item.name]
   local it = mine and mine.item
   local trap, why = false

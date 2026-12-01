@@ -63,6 +63,17 @@ function QF.ledger()
   for id, list in pairs(r.sales) do
     while #list > 10 do table.remove(list, 1) end
   end
+  -- your outcomes by itemID for gear's fair value (Core.fairSfx), 14 days: sold, expired and cancel at their unit ask
+  r.outs = {}
+  local since = now - SALE_DAYS * 86400
+  for _, f in ipairs(r.flips) do
+    if f.ask and f.sellT >= since then add(r.outs, f.key, { key = f.key, ask = f.ask, out = "sold", t = f.sellT }) end
+  end
+  for _, kind in ipairs({ "expires", "cancels" }) do
+    for _, x in ipairs(r[kind]) do
+      if x.t >= since then add(r.outs, x.key, { key = x.key, ask = x.ask, out = kind == "expires" and "expired" or "cancel", t = x.t }) end
+    end
+  end
   local cancels = r.cancels -- your cancelled asks by itemID, for the scan's sale pairing (Scan.lua mine)
   r.cancels = {}
   for _, x in ipairs(cancels) do add(r.cancels, x.key, { ask = x.ask, t = x.t }) end

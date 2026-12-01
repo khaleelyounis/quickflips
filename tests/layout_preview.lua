@@ -1195,6 +1195,19 @@ local function row(id, price, f, x)
       ws = (f.ns or 0) * 3, ns = f.ns or 0, has = f.has ~= false, gear = true, st = { str = 0.5 }, why = f.why,
       vm = f.vm or (f.wm and f.wm >= 3 and f.v), vo = f.vo or (f.wo and f.wo >= 3 and f.v), vs = f.vs, lo = f.lo, hi = f.hi,
       p25 = f.p25, p75 = f.p75, range = f.range or (x.req and ("req. " .. (x.req - 3) .. "-" .. (x.req + 3))) }
+    -- in the suffix model's words (Data.lua's QF.fairSources, section 23): this item's listings drive it when it has any;
+    -- its suffix as Snipe learns it (by its id, else from its name), never "without a suffix" for a suffixed name
+    local df, sx = d.f, d.sfx or (x.sfx and x.sfx > 0 and "of the Defender") or ns.Core.suffixOf(d.name, nil, true) or "0"
+    df.name = sx
+    if f.v then
+      local wo, wm = df.wo, df.wm
+      df.layer = wo > 0 and "item" or wm > 0 and "similar" or "other"
+      df.s2 = wo > 0 and wo / (wo + 1) or 0
+      df.s1 = (1 - df.s2) * (wm > 0 and wm / (wm + 1) or 0)
+      df.s0 = 1 - df.s2 - df.s1
+      df.nsim, df.simRange, df.mid, df.own = wm, df.range, f.vm or f.v, { ne = 0 }
+      df.key = wo > 0 and { prices = { f.vo or f.v }, n = wo, t = NOW - 35 * 60, scan = true } or nil
+    end
     d.v = ns.Core.verdict(price, d.f, QF.ruleOf(d.search), { cut = 0.05, deposit = x.deposit or 100, str = 0.5, vendor = x.vendor })
     d.st = d.f.st
     if d.left then d.v.star = nil end
@@ -1285,6 +1298,16 @@ state("snipe_replaced", function() snipe({ owned = false, replaced = true, statu
 state("snipe_allpages", function()
   snipe({ page = 3, full = true, status = "done", opened = rowOf(9205), target = false,
     n = counts({ found = 1183, match = 63, priced = 59, deals = 4, thin = 1, left = { suffix = 1100, nosuffix = 14, own = 6 } }) })
+end)
+state("snipe_saturated", function() -- docs/V2_SELL_FOCUS_SPEC.md 24: deals with 2 or more listed; the widest row's badges on line 2
+  local sat = row(9203, 9000, { v = 50000, wm = 5, wo = 3 }, { slot = "Hands", req = 45, ilvl = 50, inv = 10, qty = 4 })
+  local wide = row(9206, 23000, { v = 67200, wm = 4, wo = 3 }, { slot = "Legs", req = 49, ilvl = 54, inv = 7, qty = 12, isNew = true,
+    uncollected = true })
+  local thin = row(9201, 33300, { v = 117900, ev = "Thin", wm = 4 }, { slot = "Legs", req = 57, ilvl = 62, inv = 7, qty = 2, page = 2 })
+  local list = { wide, sat, thin }
+  for _, d in ipairs(ROWS) do if d.id ~= 9203 and d.id ~= 9206 and d.id ~= 9201 then list[#list + 1] = d end end
+  table.sort(list, ns.Core.rowOrder)
+  snipe({ rows = list, opened = sat, target = false, status = "done" })
 end)
 state("snipe_more", function()
   snipe()
@@ -1430,11 +1453,12 @@ for id, s in pairs(NB.h) do QF.db.h.F[tostring(id)] = s end
 for name, part in pairs(NB.SFX) do QF.learnSuffix("X " .. name, "X", nil, "1:" .. part) end
 local FAIR = {}
 for _, b in ipairs(NB.bag) do FAIR[b.id] = b.fair end
+-- the six's fair values held (the source's), in the layered table's words; sell_fair_suffix shows the suffix model's own
 QF.market = function(key, id, c, price)
   local itemID = id or tonumber(tostring(key or ""):match("^(%d+)"))
   local f = FAIR[itemID]
   if f then
-    local x = { has = true, gear = true }
+    local x = { has = true, gear = false }
     for k, v in pairs(f) do x[k] = v end
     local req = QF.factsFor(itemID, nil, nil, true).req
     x.range = "req. " .. (req - 3) .. "-" .. (req + 3)
@@ -1607,6 +1631,36 @@ state("sell_live", function() -- Check nearby now's answer for Jade: 8 rows (4 w
   QF.db.sfxId[12753] = "of the Champion"
   fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
 end)
+fresh()
+state("sell_exact", function() -- ledger 214-217: Check nearby now finds 3 of Jade "of the Champion" from 6g 83s (other sellers')
+  if not press("Check nearby now") then return "no Check nearby now" end
+  for k, r in ipairs({ { 14920, 68300, 3 }, { 10133, 113799, 1 }, { 10208, 30000, 5 } }) do
+    BROWSE[k] = { itemKey = { itemID = r[1], itemLevel = 50, itemSuffix = 12753, battlePetSpeciesID = 0 }, minPrice = r[2],
+      totalQuantity = r[3], containsOwnerItem = false }
+  end
+  QF.db.sfxId[12753] = "of the Champion"
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  if not line("listing") then return "no listing line" end
+end)
+fresh()
+local stub = QF.market
+QF.market = KEEP.market -- the suffix model itself for this state (section 23)
+QF.db.live.F = {}
+QF.fairChanged()
+state("sell_fair_suffix", function() -- the sample data, Check nearby now's 3 of Jade "of the Champion" from 6g 83s recorded
+  -- as that key's newest view; the Fair card's words say what drove it
+  if not press("Check nearby now") then return "no Check nearby now" end
+  for k, r in ipairs({ { 14920, 68300, 3 }, { 10133, 113799, 1 } }) do
+    BROWSE[k] = { itemKey = { itemID = r[1], itemLevel = 50, itemSuffix = 12753, battlePetSpeciesID = 0 }, minPrice = r[2],
+      totalQuantity = r[3], containsOwnerItem = false }
+  end
+  QF.db.sfxId[12753] = "of the Champion"
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  if not press("Fair") then return "no Fair card" end
+end)
+QF.market = stub
+QF.db.live.F = {}
+QF.fairChanged()
 fresh()
 state("sell_item_checked", function() -- Check this item now on the Gauntlets: every live listing, its time left
   QF.showSell(GAUNT)

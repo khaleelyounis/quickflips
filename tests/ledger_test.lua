@@ -524,6 +524,22 @@ T("replay: r.cancels gets { key, ask, t } from a cancel of a posted lot; none fr
   eq(r.open[1].sunk, 110, "the deposit and the fee")
 end)
 
+T("replay: expires and cancels each carry the post's key and unit ask and the mail's time, oldest posted lot first", function()
+  local function post(t, amt, key) return { t = t, e = "post", name = "Mail", amt = amt, key = key, dep = 1 } end
+  local r = L.replay({ ev(1, "buy", "Mail", { amt = 100 }), ev(2, "buy", "Mail", { amt = 100 }), post(3, 900, "7:b1"),
+    post(4, 800, "7:b2"), ev(5, "expired", "Mail"), ev(6, "cancel", "Mail", { cost = 0 }), post(7, 700, "7:b1"),
+    ev(8, "expired", "Mail"), ev(9, "expired", "Mail") })
+  local function list(t)
+    local o = {}
+    for i, x in ipairs(t) do o[i] = x.key .. " " .. x.ask .. " " .. x.t end
+    return table.concat(o, ", ")
+  end
+  eq(list(r.expires), "7:b1 900 5, 7:b1 700 8", "the oldest posted lot first; an expiry with no posted lot is dropped")
+  eq(list(r.cancels), "7:b2 800 6")
+  r = L.replay({ ev(1, "buy", "Mail", { amt = 100 }), post(2, nil, "7:b1"), ev(3, "expired", "Mail") })
+  eq(#r.expires, 0, "no ask: no expiry outcome")
+end)
+
 -- L.upAt: your posts up at a scan's time (docs/V2_SELL_FOCUS_SPEC.md 7.2, 15.2)
 local function post(t, name, key, amt, dur, qty)
   return { t = t, e = "post", name = name, key = key, amt = amt, dur = dur, qty = qty }

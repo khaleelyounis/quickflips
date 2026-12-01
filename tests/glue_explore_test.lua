@@ -608,6 +608,14 @@ T("fresh_install_explore: the Explore tab opens on the no-scan card; nothing sen
   eq(page().card.__shown, false, "no card")
   eq(page().atMost.__text, "65", "At most starts at /qf opt defaultMaxPct")
   eq(page().minProfit.__text, "2", "Min profit at defaultMinProfit, rounded down to whole gold")
+  -- the filter uses that 2g too, not 2g 50s: an idea making 2g 25s is listed
+  local e, p0 = entry("9001|of Agility"), entry("9001|of Agility").p
+  e.p = e.gain - 22500
+  setBox(page().atMost, "65"); selectView(2)
+  local listed = false
+  for _, r in ipairs(shownRows(page().under)) do listed = listed or r.item == e end
+  eq(listed, true, "a 2g 25s idea passes the default Min profit")
+  e.p = p0; setBox(page().atMost, "65"); selectView(1)
   QF.db.opt.defaultMaxPct, QF.db.opt.defaultMinProfit = OPT0[1], OPT0[2]
   setBox(page().atMost, "60"); setBox(page().minProfit, "1")
 end)
@@ -945,7 +953,9 @@ T("explore_invalidate_rules: house, opt.sim, a new day and 3 h make a whole pass
   ok(whole(function() QF.db.snap.G = QF.db.snap.F; QF.db.house = "G" end), "house"); eq(X.house, "G")
   QF.db.house, QF.db.snap.G = "auto", nil; show(); eq(X.house, "F")
   ok(whole(function() W.time = W.time + 3 * 3600 end), "3 h")
-  ok(whole(function() W.time = W.time + 86400 end), "a new UTC day")
+  local mid = (math.floor(W.time / 86400) + 1) * 86400 -- a pass at 23:50 UTC, shown again at 00:15: under 3 h
+  W.time = mid - 600; X.stale = true; show()
+  ok(whole(function() W.time = mid + 900 end), "a new UTC day")
   W.time = NOW; X.stale = true; show()
   ok(not whole(function() end), "nothing changed: the same pass")
   local fs = entry("9004|of the Defender").fs
@@ -1021,6 +1031,11 @@ T("explore_snipe_it_one_request: one SendSearchQuery on the generic key, Buyout 
   eq(QF.ui.pages.snipe.__shown, true, "the Snipe tab")
   eq(QF.snipe.opened.from, "explore"); eq(QF.snipe.opened.onlySfx, "of the Monkey"); eq(QF.snipe.opened.row.min, 19500)
   eq(#violations, 0, table.concat(violations, "; "))
+  -- a cheaper listing with no suffix never arms nor counts for an entry of the Monkey
+  answer({ res(9001, nil, 15000, 1), res(9001, 100, 19000, 2) })
+  eq(QF.snipe.target and QF.snipe.target.buyout, 19000, "the Monkey's listing armed")
+  eq(QF.snipe.opened.seen.n, 1, "only the Monkey's"); eq(QF.snipe.opened.seen.other, 1, "the suffixless one is another suffix")
+  QF.snipe.target = nil
 end)
 
 T("explore_snipe_it_closed_busy: closed: disabled, a forced click sends nothing; busy and a commodity: nothing, the footnote says why", function()
@@ -1451,9 +1466,18 @@ T("explore_states: stale at 3 and 4 days, filters with no result and their sugge
   eq(entry("9003|of the Monkey").fs, ",2,", "no name yet: the text test is skipped")
   QF.db.names[9003] = saved
   W.items[9003].name = name
-  fire("GET_ITEM_INFO_RECEIVED", 9003, true)
+  -- a burst of names in one frame: each entry's fs at once, one repaint in the next frame
+  local real, n, ids = Core.exploreGroups, 0, {}
+  Core.exploreGroups = function(...) n = n + 1; return real(...) end
+  for id in pairs(X.groupOf) do ids[#ids + 1] = id; X.names[id] = nil end
+  for _, id in ipairs(ids) do fire("GET_ITEM_INFO_RECEIVED", id, true) end
+  eq(entry("9003|of the Monkey").fs, ",", "the name arrived: found again with it, at once")
+  eq(n, 0, "no repaint inside the burst"); eq(nameRow(), "Item 9003 of the Monkey")
+  pump(1)
+  Core.exploreGroups = real
+  eq(n, 1, #ids .. " names: one repaint"); ok(#ids > 1, "a burst")
   eq(nameRow(), "Templar Legplates of the Monkey")
-  eq(entry("9003|of the Monkey").fs, ",", "the name arrived: found again with it")
+  pump()
   QF.db.searches[2] = nil
   selectView(1)
 end)

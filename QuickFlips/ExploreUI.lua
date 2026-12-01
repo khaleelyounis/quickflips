@@ -1582,8 +1582,10 @@ function ui.buildExplore(p)
 end
 
 -- Base names arrive (for an item the scan saved no name of, GetItemInfo asked the client): the rows that showed
--- "Item 12345" fill in, and a saved search's Name text is tested on them again.
+-- "Item 12345" fill in, and a saved search's Name text is tested on them again. A burst of names repaints once, in
+-- the next frame.
 local ev = CreateFrame("Frame")
+local function repaint() ev:SetScript("OnUpdate", nil); if shown() then refresh(true) end end
 ev:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 ev:SetScript("OnEvent", function(_, _, id, ok)
   if ok == false or not id or not X.groupOf[id] or X.names[id] then return end
@@ -1591,7 +1593,7 @@ ev:SetScript("OnEvent", function(_, _, id, ok)
   if not X.names[id] then return end
   local qs = X.byId[id] and searchQs()
   for _, e in ipairs(X.byId[id] or NONE) do e.fs = findsOf(e, qs) end
-  if shown() then refresh(true) end
+  if shown() then ev:SetScript("OnUpdate", repaint) end
 end)
 QF.onAH(function() if shown() then refresh() end end)
 ui.onTick[#ui.onTick + 1] = function()

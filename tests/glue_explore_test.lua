@@ -1043,6 +1043,20 @@ T("snipe_explore_card: the Explore card while the idea is opened; a search ends 
   click(tab("Explore")); pump()
 end)
 
+T("explore_to_price_check: after Snipe it, Snipe's Price check > opens the idea's item, suffix and price with the same fair value; sends nothing", function()
+  local e = under(MONKEY).item
+  W.time = W.time + 1
+  click(page().detail.snipe)
+  pump()
+  local s0, pc = sent(), QF.ui.pages.price
+  click(QF.ui.pages.snipe.body.detail.market)
+  eq(pc.__shown, true, "Price check shown"); eq(sent(), s0, "Price check > sends nothing")
+  eq(plain(pc.lookup.box.__text), "Nightscape Tunic of the Monkey", "the idea's item and suffix")
+  eq(pc.P.item.price, 19500, "at the idea's price")
+  eq(pc.P.f.v, e.v, "the same fair value as Explore's")
+  click(tab("Explore")); pump()
+end)
+
 T("explore_not_in_searches: the badges, their words, the group badge; no saved search: none and the footnote's tail", function()
   X.stale = true; show()
   selectView(2)

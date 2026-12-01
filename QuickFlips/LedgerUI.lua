@@ -15,8 +15,9 @@ local CAPTION = { -- the views' captions (12 px, at most 2 lines)
     .. "today's fair value. The date range doesn't apply here.",
   totals = "Your profit per item across all its flips (all suffixes together; open a row for each suffix).",
 }
-local EMPTY = { sold = "No sold flips in this range yet.", unsold = "Nothing unsold: everything you bought has sold.",
-  totals = "No sold flips in this range yet." }
+local NOSALE = "No sold flips in this range yet: buy in Snipe, post it in Sell, then open a mailbox to book the sale."
+local EMPTY = { sold = NOSALE, unsold = "Nothing unsold. What you buy at the Auction House shows here until it sells.",
+  totals = NOSALE }
 local COLS = { -- { header, width, header tooltip }; Item is 330, the last column the rest
   sold = { { "Item", nil, "What you bought and sold. Open a row for its dates and deposits." },
     { "Paid", 96, "What you paid for it" }, { "Sold for", 104, "What reached your mailbox, after the AH cut" },

@@ -745,11 +745,11 @@ T("an empty ledger: Typical flip reads -, each view says it is empty in its own 
   db.log = {}
   view("Sold flips")
   eq((cardOf("Typical flip")), "-", "no flips: -")
-  eq(list().empty.__shown, true); eq(list().empty.__text, "No sold flips in this range yet.")
+  eq(list().empty.__shown, true); eq(list().empty.__text, "No sold flips in this range yet: buy in Snipe, post it in Sell, then open a mailbox to book the sale.")
   view("Unsold")
-  eq(list().empty.__shown, true); eq(list().empty.__text, "Nothing unsold: everything you bought has sold.")
+  eq(list().empty.__shown, true); eq(list().empty.__text, "Nothing unsold. What you buy at the Auction House shows here until it sells.")
   view("Totals by item")
-  eq(list().empty.__shown, true); eq(list().empty.__text, "No sold flips in this range yet.")
+  eq(list().empty.__shown, true); eq(list().empty.__text, "No sold flips in this range yet: buy in Snipe, post it in Sell, then open a mailbox to book the sale.")
   db.log = log
   view("Sold flips")
   eq(list().empty.__shown, false, "rows again")

@@ -1661,13 +1661,28 @@ T("price check: the answer repaints live and arms Snipe's Buy on your suffix onl
   eq(PS().item.id, PLAIN)
   eq(pshown(pc().buyLink), false, "no Buy it in Snipe > for another item")
   eq(pc().status.__text, "One search for every listing of this item (all suffixes); then Buy is ready in Snipe.")
+  -- checked here, then Snipe opens and arms its own row of another suffix: Price check neither shows Snipe's search as
+  -- its own nor disarms that row
+  local T0 = W.time
+  local IDLE = "One search for every listing of this item (all suffixes); then Buy is ready in Snipe."
+  pprice("", "", "")
+  penter("Lofty Legguards of Magic")
+  click(pc().check)
+  answer({ res(LOFTY, "of Magic", 60000) })
+  eq(QF.snipe.target, nil, "over the Good buy up to: not armed")
+  local n0 = #violations
+  within("click", nil, QF.openDeal, LOFTY_D) -- a Snipe row click: the Defender
+  eq(#violations, n0, table.concat(violations, "; "))
+  eq(QF.snipe.status, "opening")
+  eq(pc().status.__text, IDLE, "Snipe checks another row: not Checking...")
+  advance(1); W.search = { res(LOFTY, "of the Defender", 35000) }
+  fire("ITEM_SEARCH_RESULTS_UPDATED", LOFTY_D.row.itemKey) -- the row's own key
+  eq(QF.snipe.target and QF.snipe.target.buyout, 35000, "Snipe's own row stays armed"); eq(QF.snipe.status, "target")
+  eq(pshown(pc().buyLink), false); eq(pc().status.__text, IDLE)
+  QF.snipe.target = nil
   pprice("2", "69", "69")
   penter("Lofty Legguards of the Defender")
-  QF.snipe.opened = { id = 1, row = { min = 1 } } -- Snipe opens another row
-  QF.fire(QF.onTarget)
-  eq(pc().status.__text, "One search for every listing of this item (all suffixes); then Buy is ready in Snipe.")
-  eq(pshown(pc().buyLink), false)
-  QF.snipe.target = nil
+  W.time = T0
 end)
 
 T("price check: a two-suffix answer is not a one-suffix answer; an answer that holds one suffix only", function()

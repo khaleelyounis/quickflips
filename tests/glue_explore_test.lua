@@ -1486,6 +1486,24 @@ T("explore_states: stale at 3 and 4 days, filters with no result and their sugge
   eq(nameRow(), "Gilded Legplates of the Monkey")
   W.items[9003].name = name
   pump()
+  do -- the tab hidden before the next frame: nothing left running; a name that arrives while hidden is kept
+    local real3, c = Core.exploreGroups, 0
+    Core.exploreGroups = function(...) c = c + 1; return real3(...) end
+    local function ups() local k = 0 for _, f in ipairs(frames) do if f.__scripts.OnUpdate then k = k + 1 end end return k end
+    X.names[9003], W.items[9003].name = nil, "Race Legplates"
+    fire("GET_ITEM_INFO_RECEIVED", 9003, true)
+    click(tab("Snipe")); pump(1)
+    eq(ups(), 0, "hidden before the frame: nothing left running"); eq(c, 0, "no repaint while hidden")
+    click(tab("Explore")); eq(c, 1, "shown again: one repaint"); eq(nameRow(), "Race Legplates of the Monkey")
+    pump(1); eq(c, 1, "and no second one")
+    click(tab("Snipe"))
+    X.names[9003], W.items[9003].name = nil, "Hidden Legplates"
+    fire("GET_ITEM_INFO_RECEIVED", 9003, true)
+    click(tab("Explore")); eq(nameRow(), "Hidden Legplates of the Monkey", "a name while hidden is kept")
+    Core.exploreGroups = real3
+    W.items[9003].name, X.names[9003] = name, name
+    pump()
+  end
   QF.db.searches[2] = nil
   selectView(1)
 end)

@@ -1753,5 +1753,97 @@ T("explore_sales_only_name: a name for a sales-only item (outside the pass) leav
   eq(sale().fs, ",1,", "unchanged after a refind")
   QF.db.searches = keep; X.stale = true; show()
 end)
+T("explore_card_scan_tick_more: the card's Scan now counts down and is enabled again at the tick its cooldown ends; with the AH closed a tick keeps it greyed", function()
+  local snap, real = QF.db.snap.F, QF.scanState
+  QF.db.snap.F = { t = (TODAY - 4) * 86400 + 3600, n = snap.n, u = "", i = snap.i }
+  X.stale = true; show()
+  eq(page().card.title.__text, "Your last scan is too old"); eq(page().card.scan.__shown, true)
+  QF.scanState = function() return { running = false, nextIn = 125 } end
+  runTickers()
+  eq(page().card.scan.__enabled, false, "a cooldown: greyed"); eq(plain(page().card.scan.__text), "Next scan in 2:05")
+  QF.scanState = function() return { running = false, nextIn = 124 } end
+  runTickers()
+  eq(plain(page().card.scan.__text), "Next scan in 2:04", "the countdown moves at each tick")
+  QF.scanState = function() return { running = false, nextIn = 0 } end
+  runTickers()
+  eq(page().card.scan.__enabled, true, "the cooldown ended: enabled at the tick"); eq(plain(page().card.scan.__text), "Scan now")
+  QF.scanState = real
+  fire("AUCTION_HOUSE_CLOSED")
+  eq(M.IsVisible(page()), true, "the floating panel stays"); eq(page().card.scan.__enabled, false, "the AH closed: greyed")
+  runTickers()
+  eq(page().card.scan.__enabled, false, "and still greyed at a tick")
+  fire("AUCTION_HOUSE_SHOW")
+  QF.db.snap.F = snap
+  X.stale = true; show()
+end)
+T("explore_late_name_dirty_run: a name arriving while a dirty run runs is kept and its Name text tested", function()
+  local name, saved, keep = W.items[9003].name, QF.db.names[9003], QF.db.searches
+  local legs = plate(); legs.name, legs.text, legs.suffixes = "Zed legs", "zzz", {}
+  QF.db.searches = { plate(), legs }
+  W.items[9003].name, QF.db.names[9003] = nil, nil
+  X.stale = true; show()
+  eq(X.names[9003], nil, "uncached"); eq(entry("9003|of the Monkey").fs, ",2,", "nameless: the text test skipped")
+  local clock, dps = 0, G.debugprofilestop
+  G.debugprofilestop = function() clock = clock + 2.5; return clock end -- one unit per frame
+  within("event", nil, QF.fire, QF.onLive, 9001) -- an answer for the leather chests: a dirty run of their group
+  pump(1)
+  W.items[9003].name = name; fire("GET_ITEM_INFO_RECEIVED", 9003, true)
+  G.debugprofilestop = dps; pump()
+  eq(X.names[9003], name, "the late name kept")
+  eq(entry("9003|of the Monkey").fs, ",", "Zed legs' Name text tested with the name")
+  QF.db.searches, QF.db.names[9003] = keep, saved
+  X.stale = true; show()
+end)
+T("explore_late_name_dirty_race: a name arriving after a dirty run found its item's new entries, before the run's end", function()
+  local name, saved, keep = W.items[9003].name, QF.db.names[9003], QF.db.searches
+  local legs = plate(); legs.name, legs.text, legs.suffixes = "Zed legs", "zzz", {}
+  QF.db.searches = { plate(), legs }
+  W.items[9003].name, QF.db.names[9003] = nil, nil
+  X.stale = true; show()
+  eq(entry("9003|of the Monkey").fs, ",2,", "nameless")
+  local clock, dps = 0, G.debugprofilestop
+  G.debugprofilestop = function() clock = clock + 2.5; return clock end
+  local realSF, hit = Core.searchFinds, false
+  Core.searchFinds = function(s, q, it)
+    if it.sfx == "of the Monkey" and it.class == 4 and it.sub == 4 and it.name == nil then hit = true end
+    return realSF(s, q, it)
+  end
+  within("event", nil, QF.fire, QF.onLive, 9003) -- 9003's own group: a dirty run re-judges it
+  for _ = 1, 2000 do if hit then break end; pump(1) end
+  ok(hit, "the dirty run found 9003's new entry")
+  W.items[9003].name = name; fire("GET_ITEM_INFO_RECEIVED", 9003, true)
+  Core.searchFinds = realSF
+  G.debugprofilestop = dps; pump()
+  local fs = entry("9003|of the Monkey").fs
+  QF.db.searches, QF.db.names[9003] = keep, saved
+  X.stale = true; show()
+  eq(fs, ",", "the new entry's Name text tested with the late name")
+end)
+T("explore_late_name_dirty_race_two: a late name during a dirty run tests the Name text on every new entry of the item", function()
+  local name, saved, keep = W.items[9001].name, QF.db.names[9001], QF.db.searches
+  local lea = plate(); lea.name, lea.text, lea.suffixes, lea.classes, lea.minLevel, lea.maxLevel = "Lea", "zzz", {}, { 4, { class = 4, sub = 2 } }, 30, 40
+  local lea2 = plate(); lea2.name, lea2.suffixes, lea2.classes, lea2.minLevel, lea2.maxLevel = "Lea2", {}, lea.classes, 30, 40
+  QF.db.searches = { lea, lea2 }
+  W.items[9001].name, QF.db.names[9001] = nil, nil
+  X.stale = true; show()
+  eq(entry("9001|of Agility").fs .. " " .. entry("9001|of the Monkey").fs, ",1,2, ,1,2,", "nameless")
+  local clock, dps = 0, G.debugprofilestop
+  G.debugprofilestop = function() clock = clock + 2.5; return clock end -- one unit per frame
+  local realSF, hits = Core.searchFinds, {}
+  Core.searchFinds = function(s, q, it)
+    if it.class == 4 and it.sub == 2 and it.name == nil and it.sfx then hits[it.sfx] = true end
+    return realSF(s, q, it)
+  end
+  within("event", nil, QF.fire, QF.onLive, 9001) -- 9001's group: a dirty run re-judges both its entries
+  for _ = 1, 2000 do if hits["of Agility"] and hits["of the Monkey"] then break end; pump(1) end
+  ok(hits["of Agility"] and hits["of the Monkey"], "the dirty run found both new entries")
+  W.items[9001].name = name; fire("GET_ITEM_INFO_RECEIVED", 9001, true)
+  Core.searchFinds = realSF
+  G.debugprofilestop = dps; pump()
+  local fs = entry("9001|of Agility").fs .. " " .. entry("9001|of the Monkey").fs
+  QF.db.searches, QF.db.names[9001] = keep, saved
+  X.stale = true; show()
+  eq(fs, ",2, ,2,", "both: Lea's Name text tested, Lea2 still finds them")
+end)
 print(("glue_explore_test: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

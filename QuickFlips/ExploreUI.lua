@@ -1591,8 +1591,9 @@ ev:SetScript("OnEvent", function(_, _, id, ok)
   if ok == false or not id or not X.groupOf[id] or X.names[id] then return end
   X.names[id] = C_Item.GetItemInfo(id)
   if not X.names[id] then return end
-  local qs = X.byId[id] and searchQs()
+  local qs = searchQs()
   for _, e in ipairs(X.byId[id] or NONE) do e.fs = findsOf(e, qs) end
+  for _, e in ipairs(J and J.ids and J.byId[id] or NONE) do e.fs = findsOf(e, qs) end -- a dirty run's new entries (UNIT.show)
   if shown() then ev:SetScript("OnUpdate", repaint) end
 end)
 QF.onAH(function() if shown() then refresh() end end)

@@ -686,5 +686,5 @@ Deviations from the mockup (and why):
 - **Saved searches changed during a dirty run:** only a whole pass or a found-only run stamps `X.sig`; a run that ends with `X.sig ~= sigOf()` runs the found units of every entry. The detail strip's "Your ... search finds it too" reads the current searches, so a deleted search is never indexed.
 - **Snipe it's entry** carries `vAt = e.p` (the idea's price, where `v` is judged): Snipe's Explore card names it, and Price check reuses `v` only at that price (a gap's `row.min` is its k-th listing).
 - **An automatic selection** (the first row of a list) takes its fresh value as a click does (8.6).
-- **Base names** come from `db.names` (saved by each scan) before the client cache; when a name arrives later, that item's entries are found again (a saved search's Name text).
+- **Base names** come from `db.names` (saved by each scan) before the client cache; when a name arrives later, that item's entries are found again (a saved search's Name text), and so are the new entries of a dirty run still running, which take the old ones' place at its end. A burst of names repaints once, in the next frame.
 - **Nits:** the deposit in the detail strip is "a 20s deposit"; a filter pick or a number box clears "Busy: press again"; the ledger check runs once a frame, outside the 5 ms loop.

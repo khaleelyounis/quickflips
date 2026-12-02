@@ -7,11 +7,12 @@ Full guide: https://github.com/khaleelyounis/quickflips
 An auction house helper for flipping. A full scan of the Auction House learns
 what items usually sell for (buyout listings of weapons, armor, recipes,
 battle pets and miscellaneous items, Uncommon quality or better), then:
-- adds a "Fair value" line to item tooltips,
-- Snipe: runs your saved searches one key press at a time and stars the
-  listings priced well under fair value,
-- Explore: steals in your whole last scan, judged by what they resell for,
-  to buy right there, and search ideas to add to Snipe,
+- adds Fair value, Resale and Good buy up to lines to item tooltips,
+- Snipe: runs your saved searches one key press at a time, stars the
+  listings priced well under what they resell for, and says why the others
+  are not deals,
+- Explore: steals in your whole last scan, backed by a real sale and checked
+  for saturation, to buy right there, and search ideas to add to Snipe,
 - Price check: type any item from your scans, pick its suffix and a price,
   and see whether it is a good buy; one click checks the live listings,
 - Sell: shows the items in your bags one at a time with a suggested price

@@ -18,7 +18,8 @@ if ($dirty) {
 
 New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
 $zip = Join-Path $PSScriptRoot "dist\QuickFlips-$version.zip"
-git archive --format=zip --prefix=QuickFlips/ -o $zip HEAD:QuickFlips
+# The commit, not the HEAD:QuickFlips tree, so the root .gitattributes (eol=lf) applies even with core.autocrlf=true.
+git archive --format=zip -o $zip HEAD QuickFlips
 if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
 
 Write-Host "Built $zip"

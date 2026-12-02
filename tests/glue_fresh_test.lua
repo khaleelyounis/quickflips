@@ -648,7 +648,7 @@ T("first install: every empty state says Scan first", function()
   ok(has(s1, "Explore needs a scan"), "Explore: the no-scan card")
   ok(has(s1, "QuickFlips finds flips in a full scan of the Auction House, and you haven't scanned yet. Scan now: about a minute, "
     .. "and it can run once every 15 minutes."), "Explore: its words")
-  ok(has(s1, "No scan yet: Explore lists the flips in your last full scan."), "Explore: the explainer")
+  ok(has(s1, "No scan yet: Explore finds steals and search ideas in your last full scan."), "Explore: the explainer")
   ok(has(s1, "No scan yet"), "Price check: no scan yet")
   ok(has(s1, "Open the Auction House and press Scan (about a minute); then type any item it saw."), "Price check: press Scan")
   ok(has(s1, 'No item called "Test Cloth Gloves" in your scans'), "Price check: a typed bag item, not found")

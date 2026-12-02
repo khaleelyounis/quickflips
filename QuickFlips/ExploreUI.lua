@@ -2,43 +2,97 @@ local _, ns = ...
 local QF, Core = ns.QF, ns.Core
 local ui = QF.ui
 
--- The Explore tab (docs/V2_PHASE5_SPEC.md): the flips in the whole last scan. A time-sliced job reads the snapshot
--- into entries (one per item + suffix name: its cheapest other listing at or under QF.fair with Some evidence or
--- better); local filters turn them into ideas, groups, price gaps and the groups that sell fast. Everything here reads
--- saved data and sends nothing, but Snipe it (QF.openDeal: 1 item search), Search in Snipe (QF.runSearch: 1 browse)
--- and Scan now (QF.startScan). UI.lua builds the panel and calls ui.buildExplore once; a refresh only sets values.
+-- The Explore tab (docs/V3_EXPLORE_SPEC.md): Steals and Search ideas from the whole last scan. A time-sliced job reads
+-- the snapshot into suffix classes, supply and entries (one per item + suffix name: its cheapest other listing at or
+-- under QF.fair with Some evidence or better); the rule boxes turn them into steals (Core.stealGate on the resale value)
+-- and the left-out, and the steals and your flips into search-idea cards. Everything here reads saved data and sends
+-- nothing, but Check now (QF.openDeal: 1 item search), Buy (UI.lua's one Buy button) and Scan now (QF.startScan).
+-- UI.lua builds the panel and calls ui.buildExplore once; a refresh only sets values.
 local C, FONTS, NONE = ui.C, ui.FONTS, {}
 local H3, DUR, WEAK = 3 * 3600, 2, { __mode = "k" }
-local QWORD = { "Common", "Uncommon", "Rare", "Epic" }
 local ASKS = { post = true, sold = true, expired = true, cancel = true }
+local EVN = { Thin = 1, Some = 2, Solid = 3 }
 
--- X: the session's pass (never saved). state idle | running | done; entries (5.5), byId[id] = its entries, sales
--- (5.3), names[id] = its base name, groupOf[id], bySim[similar-items group] = { [id] = true }, byGroup[g] = { [id] =
--- true }, cheap[id][name] = its cheapest other listing, dirty = { [sim group or id] = true }, the counts for the tooltip.
-local X = { state = "idle", entries = {}, byId = {}, sales = {}, names = {}, groupOf = {}, bySim = {}, byGroup = {}, cheap = {},
-  dirty = {}, total = 0, done = 0 }
+-- X: the session's pass (never saved), docs/V3_EXPLORE_SPEC.md 14. state idle | running | done; entries (7.3), byId[id]
+-- = its entries, names[id] = its base name, bySim[similar-items group] = { [id] = true }, dirty = { [sim group or id] =
+-- true }, tot[d] / sup[id][d] (6.1), fl (flood memo), b (idea buckets: L, S, flL, items), mL / mS (the market), bought.
+local X = { state = "idle", entries = {}, byId = {}, names = {}, bySim = {}, dirty = {}, total = 0, done = 0, tot = {}, sup = {},
+  fl = {}, b = {}, mL = 0, mS = 0, bought = {} }
 QF.explore = X
 
 local function m(c, mode) return QF.money(c, mode or "table") end
 local function plural(n, word) return n .. " " .. word .. (n == 1 and "" or "s") end
+local function cap1(s) return (s:gsub("^%l", string.upper)) end
 local function ideaName(e) return (X.names[e.id] or ("Item " .. e.id)) .. (e.sfx and (" " .. e.sfx) or "") end
 local function factsOf(id) return QF.factsFor(id, nil, nil, true) end
+local function short(name) return ((name or ""):gsub("^of the ", ""):gsub("^of ", "")) end
 
--- The job (5) --------------------------------------------------------------------------------------------------
+-- Pool words (12.3) and a search idea's bucket (10.1) ------------------------------------------------------------------
+local POOLW = { ["4.1"] = "cloth", ["4.2"] = "leather", ["4.3"] = "mail", ["4.4"] = "plate", ["4.6"] = "shields",
+  ["4.0"] = "jewelry & other", ["W.1H"] = "one-handed weapons", ["W.2H"] = "two-handed weapons", ["W.staff"] = "staves",
+  ["W.ranged"] = "ranged weapons", ["W.wand"] = "wands" }
+local SEARCHW = { ["W.1H"] = "1H weapons", ["W.2H"] = "2H weapons", ["W.staff"] = "Staves", ["W.ranged"] = "Ranged weapons", ["W.wand"] = "Wands" }
+local function poolWord(pool) return POOLW[pool] or "armor" end
+
+local function bucketOf(fx, name)
+  if not (fx.class == 2 or fx.class == 4) then return nil end
+  if fx.q == 4 then return "E" end -- Epic gear, any level
+  local lo = Core.reqBand10(fx.req)
+  if not lo then return nil end
+  if fx.q == 3 then return "R." .. fx.class .. "." .. lo end
+  if fx.q ~= 2 then return nil end
+  local pool = Core.sfxPool(fx.class, fx.sub)
+  if not pool or (fx.class == 4 and not Core.TYPE_NAMES[fx.sub]) then return nil end
+  if QF.sfxClassOf(X.house, fx.class, fx.sub, name) ~= "good" then return nil end
+  return "U." .. pool .. "." .. lo
+end
+-- A bucket key back to its parts: kind (U, R, E), pool or class, lo, hi.
+local function parseBucket(k)
+  if k == "E" then return "E" end
+  local kind, a, lo = k:match("^(%u)%.(.+)%.(%d+)$")
+  lo = tonumber(lo)
+  return kind, kind == "R" and tonumber(a) or a, lo, lo and select(2, Core.reqBand10(lo))
+end
+
+-- The job (7) --------------------------------------------------------------------------------------------------
 local job = CreateFrame("Frame")
-local J -- the running pass: { full, phase, keys, k, cur, new, found, fi, sk, c }, nil when idle
-local refresh, progress, refind -- the page and the found-only run (below)
+local J -- the running pass: { full, phase, ... }, nil when idle
+local refresh, progress -- the page (below)
 
 local function newCtx()
   local c = QF.ctx()
-  c.memo = { kv = setmetatable({}, WEAK), b = setmetatable({}, WEAK) } -- this pass's own fair memo (6.1)
+  c.memo = { kv = setmetatable({}, WEAK), b = setmetatable({}, WEAK) } -- this pass's own fair memo
   X.c = c
   return c
 end
 
 local function mark(set, k, id) set[k] = set[k] or {}; set[k][id] = true end
 
--- The first unit of an item: its listings by suffix name, yours marked as keysOf does (5.2 step 2).
+-- An item's supply now against its 7 prior days (6.2): ratio, flooded, priceRatio; memoized per pass.
+local function flood(id)
+  local x = X.fl[id]
+  if x then return x[1], x[2], x[3] end
+  local s, d0 = X.sup[id], X.d0
+  local now = s and s[d0]
+  local r, f, pr
+  if now then
+    local prior, meds = {}, {}
+    for d = d0 - 7, d0 - 1 do
+      local p = s[d]
+      if p and (X.tot[d] or 0) > 0 then
+        prior[#prior + 1] = { n = p.n, tot = X.tot[d] }
+        if p.med and p.med > 0 then meds[#meds + 1] = p.med end
+      end
+    end
+    r, f = Core.supply(now.n, X.tot[d0], prior)
+    if #meds >= 4 and now.med then pr = now.med / Core.medianRaw(meds) end
+  end
+  X.fl[id] = { r, f or false, pr }
+  return r, f or false, pr
+end
+
+-- The first unit of an item: its listings by suffix name, yours marked as keysOf does; on a whole pass the bucket
+-- counts (10.2).
 local function decode(j, hk)
   local id = tonumber(hk)
   if not id then return end -- pets: their search needs a species ItemKey the snapshot lacks
@@ -68,93 +122,141 @@ local function decode(j, hk)
     end
   end
   X.names[id] = QF.db.names[id] or C_Item.GetItemInfo(id) -- the scan's saved name first: no cache needed
-  local g, lo, hi, kind = Core.exploreGroupKey(fx)
-  X.groupOf[id], j.cheap[id] = g, {}
-  mark(X.byGroup, g, id)
   local sim = Core.simGroup(fx.class, fx.sub, fx.inv, fx.q)
   if sim then mark(X.bySim, sim, id) end
-  j.cur = { hk = hk, id = id, fx = fx, names = order, i = 0, g = g, lo = lo, hi = hi, kind = kind }
+  if j.full and (fx.class == 2 or fx.class == 4) then -- listings and seen sales per bucket and for the market
+    local keys, _, fl = QF.itemKeys(id, j.c), flood(id)
+    for _, r in ipairs(order) do
+      local n = #r.others
+      if n > 0 then
+        local seen = 0
+        for _, o in ipairs((keys[r.name] or NONE).outs or NONE) do if o.out == "seen" then seen = seen + 1 end end
+        X.mL, X.mS = X.mL + n, X.mS + seen
+        local k = bucketOf(fx, r.name)
+        if k then
+          local b = X.b[k] or { L = 0, S = 0, flL = 0, items = {} }
+          X.b[k] = b
+          b.L, b.S, b.flL = b.L + n, b.S + seen, b.flL + (fl and n or 0)
+          b.items[id] = true
+        end
+      end
+    end
+  end
+  j.cur = { hk = hk, id = id, fx = fx, names = order, i = 0 }
 end
 
--- One item + suffix name (5.2 step 3): its fair value at its cheapest other listing; an entry when that is a candidate.
+-- One item + suffix name (7.3): its fair value and resale at its cheapest other listing; an entry when that is a
+-- candidate.
 local function judgeName(j, it, nm)
   local others = nm.others
   if #others == 0 then return end -- only yours
   table.sort(others) -- every part of the name merged: tokens are ascending only within one part
   if j.full then X.keys = X.keys + 1 end
-  j.cheap[it.id][nm.name] = others[1]
   local fx, c = it.fx, j.c
   local sfx = nm.name ~= "0" and nm.name or nil
   fx.sfx = sfx
   local f = QF.fair(it.hk, it.id, c, others[1], fx)
   if not (f.v and f.ev ~= "Thin" and others[1] <= f.v) then return end
   local dep, str = QF.deposit(fx.vendor, DUR, c), f.st and f.st.str
-  local e = { key = it.id .. "|" .. nm.name, id = it.id, sfx = sfx, parts = nm.parts, p = others[1], p2 = others[2], p3 = others[3],
-    p4 = others[4], n = #others, mine = nm.mine, v = f.v, ev = f.ev, dep = dep, str = str, st = f.st, g = it.g, class = fx.class,
-    sub = fx.sub, inv = fx.inv, q = fx.q, req = fx.req, ilvl = fx.ilvl, lo = it.lo, hi = it.hi, kind = it.kind, vendor = fx.vendor, fs = "," }
-  e.gain = Core.profit(0, f.v, { cut = QF.db.opt.cut[c.house], deposit = dep, str = str })
-  if j.full then X.entries[#X.entries + 1] = e end -- a dirty run's go in at its end (UNIT.found)
+  local o = { cut = QF.db.opt.cut[c.house], deposit = dep, str = str }
+  local e = { key = it.id .. "|" .. nm.name, id = it.id, sfx = sfx, name = nm.name, parts = nm.parts, p = others[1], p2 = others[2],
+    n = #others, mine = nm.mine, v = f.v, ev = f.ev, dep = dep, str = str, st = f.st, class = fx.class, sub = fx.sub, inv = fx.inv,
+    q = fx.q, req = fx.req, ilvl = fx.ilvl, vendor = fx.vendor, r = f.r, rTerm = f.rTerm, rIn = f.rIn, rEv = f.rEv }
+  e.gain = Core.profit(0, f.v, o)
+  e.profit = e.r and Core.profit(e.p, e.r, o) -- never with a nil value
+  e.cls = QF.sfxClassOf(X.house, fx.class, fx.sub, nm.name)
+  e.ratio, e.flooded, e.priceRatio = flood(it.id)
+  e.gate0 = Core.stealGate({ p = e.p, r = e.r, profit = e.profit, rEv = e.rEv, cls = e.cls, q = e.q, vendor = e.vendor,
+    flooded = e.flooded, maxPct = math.huge, minProfit = -math.huge }) -- the rule-free gates
+  e.bucket = bucketOf(fx, nm.name)
+  if j.full then X.entries[#X.entries + 1] = e end -- a dirty run's go in at its end (UNIT.show)
   j.byId[it.id] = j.byId[it.id] or {}
   table.insert(j.byId[it.id], e)
   j.new[#j.new + 1] = e
 end
 
--- The saved searches as Snipe sends them (6.4), and their signature (5.4).
-local function searchQs()
-  local qs = {}
-  for i, s in ipairs(QF.db.searches) do
-    local quals = {}
-    for _, q in ipairs(s.qualities or NONE) do quals[q] = true end
-    qs[i] = { s = s, q = { classes = QF.searchQuery(s).itemClassFilters, qualities = quals, minLevel = s.minLevel, maxLevel = s.maxLevel } }
-  end
-  return qs
-end
-local function sigOf()
-  local t = {}
-  local function v(x)
-    if type(x) ~= "table" then return tostring(x) end
-    local p = {}
-    for _, y in ipairs(x) do p[#p + 1] = type(y) == "table" and ((y.class or "") .. "." .. (y.sub or "") .. "." .. (y.inv or "")) or tostring(y) end
-    return table.concat(p, ",")
-  end
-  for _, s in ipairs(QF.db.searches) do
-    t[#t + 1] = table.concat({ s.name, s.text or "", v(s.minLevel), v(s.maxLevel), v(s.ilvlMin), v(s.ilvlMax), v(s.qualities),
-      v(s.classes), v(s.suffixes) }, ";")
-  end
-  return table.concat(t, "|")
-end
-local function itemOf(x) -- a listing as C.searchFinds reads it
-  local base = X.names[x.id]
-  return { class = x.class, sub = x.sub, inv = x.inv, q = x.q, req = x.req, ilvl = x.ilvl, sfx = x.sfx,
-    name = base and (base .. (x.sfx and (" " .. x.sfx) or "")) }
-end
-local function findsOf(x, qs)
-  local t = { "," }
-  for i, q in ipairs(qs) do if Core.searchFinds(q.s, q.q, itemOf(x)) then t[#t + 1] = i .. "," end end
-  return table.concat(t)
-end
-
 local UNIT = {}
 
-function UNIT.start(j) -- a whole pass: every item of the snapshot
+function UNIT.start(j) -- a whole pass: classes, classify, supply, items, show
   local db, house = QF.db, QF.house()
   local snap = db.snap[house]
-  X.house, X.snapT, X.n, X.simX, X.today, X.at = house, snap.t, snap.n, db.opt.sim, QF.today(), QF.now()
-  X.entries, X.byId, X.sales, X.names, X.groupOf, X.bySim, X.byGroup, X.cheap, X.dirty = {}, {}, {}, {}, {}, {}, {}, {}, {}
+  X.house, X.snapT, X.n, X.simX, X.today, X.at, X.d0 = house, snap.t, snap.n, db.opt.sim, QF.today(), QF.now(), Core.day(snap.t)
+  X.entries, X.byId, X.names, X.bySim, X.dirty, X.bought = {}, {}, {}, {}, {}, {}
+  X.tot, X.sup, X.fl, X.b, X.mL, X.mS = {}, {}, {}, {}, 0, 0
   X.noName, X.noFacts, X.keys, X.stale = 0, 0, 0, nil
-  j.snap, j.keys, j.k, j.new, j.byId, j.cheap = snap, {}, 0, {}, X.byId, X.cheap
+  j.snap, j.keys, j.k, j.new, j.byId, j.pools, j.ci = snap, {}, 0, {}, X.byId, {}, 0
   for hk in pairs(snap.i) do j.keys[#j.keys + 1] = hk end
-  X.total, X.done = #j.keys, 0
-  j.phase = "items"
+  j.hkeys, j.hi = {}, 0
+  for hk in pairs(db.h[house]) do j.hkeys[#j.hkeys + 1] = hk end
+  X.total, X.done = 2 * #j.keys + #j.hkeys, 0
+  j.phase = "classes"
 end
 
-function UNIT.dirty(j) -- the items of every dirty group again, with a fresh ctx and memo (5.4); the old rows stay till its end
+function UNIT.classes(j) -- one snapshot item: its ask samples and sale ratios into its pool (5.2)
+  j.ci = j.ci + 1
+  local hk = j.keys[j.ci]
+  if not hk then
+    j.plist, j.pi = {}, 0
+    for pool in pairs(j.pools) do j.plist[#j.plist + 1] = pool end
+    j.sfc = { t = j.snap.t, cls = {}, why = {} }
+    QF.sfc[X.house] = j.sfc
+    j.phase = "classify"
+    return
+  end
+  X.done = X.done + 1
+  local id = tonumber(hk)
+  local fx = id and factsOf(id)
+  local pool = fx and fx.class and Core.sfxPool(fx.class, fx.sub)
+  if not pool then return end
+  local str = j.snap.i[hk]
+  local med = Core.median(Core.snapPrices(str))
+  if not med or med <= 0 then return end
+  local P = j.pools[pool] or {}
+  j.pools[pool] = P
+  local function at(name) local x = P[name] or { f = {}, r = {} }; P[name] = x; return x end
+  for name, ratio in pairs(Core.sfxSamples(Core.snapDecode(str), med, QF.sfxName)) do table.insert(at(name).f, ratio) end
+  for _, s in ipairs(Core.salesList(QF.db.sales[X.house][hk], X.today)) do
+    local name = s.g ~= "0" and QF.sfxName(s.g)
+    if name then table.insert(at(name).r, s.p / med) end
+  end
+end
+
+function UNIT.classify(j) -- one pool: its suffix classes (5.3, 5.4)
+  j.pi = j.pi + 1
+  local pool = j.plist[j.pi]
+  if not pool then j.phase = "supply"; return end
+  local cls, why = {}, {}
+  for name, x in pairs(j.pools[pool]) do
+    local ns, sr, factor, nf = #x.r, Core.medianRaw(x.r), Core.sfxFactor(x.f), #x.f
+    cls[name], why[name] = Core.sfxClass(ns, sr, factor, nf), { ns = ns, sr = sr, factor = factor, nf = nf }
+  end
+  j.sfc.cls[pool], j.sfc.why[pool] = cls, why
+end
+
+function UNIT.supply(j) -- one history key: the window's totals and its own points (6.1)
+  j.hi = j.hi + 1
+  local hk = j.hkeys[j.hi]
+  if not hk then j.phase = "items"; return end
+  X.done = X.done + 1
+  local d0, id = X.d0, tonumber(hk)
+  for _, p in ipairs(Core.decode(QF.db.h[X.house][hk])) do
+    if p.d >= d0 - 7 and p.d <= d0 then
+      X.tot[p.d] = (X.tot[p.d] or 0) + p.n
+      if id then
+        X.sup[id] = X.sup[id] or {}
+        X.sup[id][p.d] = { n = p.n, med = p.med }
+      end
+    end
+  end
+end
+
+function UNIT.dirty(j) -- the items of every dirty group again, with a fresh ctx and memo; the old rows stay till its end
   local ids = {}
   for k in pairs(X.dirty) do
     if type(k) == "number" then ids[k] = true else for id in pairs(X.bySim[k] or NONE) do ids[id] = true end end
   end
   X.dirty = {}
-  j.snap, j.keys, j.k, j.new, j.byId, j.cheap, j.ids = QF.db.snap[X.house], {}, 0, {}, {}, {}, ids
+  j.snap, j.keys, j.k, j.new, j.byId, j.ids = QF.db.snap[X.house], {}, 0, {}, {}, ids
   for id in pairs(ids) do j.keys[#j.keys + 1] = tostring(id) end
   j.phase = "items"
 end
@@ -171,46 +273,9 @@ function UNIT.items(j)
   end
   j.k = j.k + 1
   local hk = j.keys[j.k]
-  if not hk then
-    j.phase = j.full and "sales" or "found"
-    j.found, j.fi, j.qs = j.new, 0, nil
-    return
-  end
+  if not hk then j.phase = "show"; return end
   decode(j, hk)
   if not j.cur and j.full then X.done = X.done + 1 end
-end
-
-function UNIT.sales(j) -- one item of db.sales per unit (5.3)
-  local hk, str = next(QF.db.sales[X.house], j.sk)
-  if hk == nil then
-    for _, s in ipairs(X.sales) do j.found[#j.found + 1] = s end
-    j.phase = "found"
-    return
-  end
-  j.sk = hk
-  local id = tonumber(hk)
-  local fx = id and factsOf(id)
-  if not (fx and fx.class) then return end
-  local g = X.groupOf[id] or Core.exploreGroupKey(fx)
-  for _, s in ipairs(Core.salesList(str, X.today)) do
-    local name = s.g == "0" and "0" or QF.sfxName(s.g)
-    if name then
-      local sfx = name ~= "0" and name or nil
-      X.sales[#X.sales + 1] = { d = s.d, price = s.p, id = id, g = g, sfx = sfx, key = id .. "|" .. name, class = fx.class,
-        sub = fx.sub, inv = fx.inv, q = fx.q, req = fx.req, ilvl = fx.ilvl, p = 0, v = 1, gain = 0, fs = "," } -- p, v, gain: any filter passes
-    end
-  end
-end
-
-function UNIT.found(j) -- which saved searches find each new entry and sale (6.4)
-  if not j.qs then -- a dirty run finds only its own entries: the others keep the signature they were found with
-    j.qs = searchQs()
-    if not j.ids then X.sig = sigOf() end
-  end
-  j.fi = j.fi + 1
-  local x = j.found[j.fi]
-  if x then x.fs = findsOf(x, j.qs); return end
-  j.phase = "show"
 end
 
 function UNIT.show(j) -- the end: the refilter and repaint, alone in a frame of their own (run)
@@ -222,11 +287,10 @@ function UNIT.show(j) -- the end: the refilter and repaint, alone in a frame of 
     for _, e in ipairs(X.entries) do if not j.ids[e.id] then keep[#keep + 1] = e end end
     for _, e in ipairs(j.new) do keep[#keep + 1] = e end
     X.entries = keep
-    for id in pairs(j.ids) do X.byId[id], X.cheap[id] = j.byId[id], j.cheap[id] end
+    for id in pairs(j.ids) do X.byId[id] = j.byId[id] end
   end
   if refresh then refresh(true) end
-  if next(X.dirty) then UNIT.restart("dirty") -- events during the pass: their groups now, the rows staying
-  elseif X.sig ~= sigOf() then refind() end -- the saved searches changed during it: every entry's found units again
+  if next(X.dirty) then UNIT.restart("dirty") end -- events during the pass: their groups now, the rows staying
 end
 
 local function run()
@@ -237,7 +301,7 @@ local function run()
     local j = J
     if ran and j.phase == "show" then break end -- the repaint opens the next frame, not after 5 ms of units
     ran = true
-    if not j.c or (led and led ~= j.c.led) then j.c = newCtx() end -- the ledger moved: a fresh c (5.4)
+    if not j.c or (led and led ~= j.c.led) then j.c = newCtx() end -- the ledger moved: a fresh c
     UNIT[j.phase](j)
   end
   if progress then progress() end
@@ -249,14 +313,6 @@ function UNIT.restart(kind) -- "start" (a whole pass) or "dirty"
   job:SetScript("OnUpdate", run)
 end
 
--- Only the found units again: the saved searches changed (5.4).
-function refind()
-  J = { full = false, phase = "found", fi = 0, found = {} }
-  for _, e in ipairs(X.entries) do J.found[#J.found + 1] = e end
-  for _, s in ipairs(X.sales) do J.found[#J.found + 1] = s end
-  job:SetScript("OnUpdate", run)
-end
-
 local function snapNow() return QF.db.snap[QF.house()] end
 local function valid()
   local snap = snapNow()
@@ -264,14 +320,13 @@ local function valid()
     and X.today == QF.today() and QF.now() - (X.at or 0) < H3
 end
 
--- At a show: a new pass when this one no longer holds (5.4, 5.7), the dirty groups, or the found units again.
+-- At a show: a new pass when this one no longer holds, else the dirty groups.
 local function ensure()
   local snap = snapNow()
   if not (snap and Core.snapFresh(snap, QF.today())) then return end
   if not valid() then return UNIT.restart("start") end
   if J then return end
   if next(X.dirty) then return UNIT.restart("dirty") end
-  if X.state == "done" and X.sig ~= sigOf() then refind() end
 end
 
 local pg -- the page
@@ -291,126 +346,228 @@ QF.onScanDone(function()
   if shown() then ensure(); refresh() end
 end)
 QF.onLive(markDirty)
-QF.onLog(function(r) if ASKS[r.e] then markDirty(r.key and Core.itemIDFromKey(r.key)) end end)
 
--- Filters (7.6) and the derived lists ---------------------------------------------------------------------------
-local F = {} -- maxPct, minProfit (copper), qmin, cls, sub, inv, reqLo, reqHi, sfx, like; prev / likeSet: Like's restore
-local V = { view = "groups", sel = {} } -- sel[view] = the selected key; open: an opened group; note: the footnote override
-local L = { ideas = {}, groups = {}, gaps = {}, sells = {}, under = {}, sales = 0 } -- what the views list
+-- The rule and the lists (8, 10) ----------------------------------------------------------------------------------
+local F = {} -- maxPct, minProfit (copper): the At most and Min profit boxes
+-- V: section, showLeft, sel[list] = the selected key, saved[card key] = the search name; d / de: Check now's request and
+-- its entry; buying / failed: Buy's request; bought = { e, amt }; note: the footnote's Busy words.
+local V = { section = "steals", sel = {}, saved = {} }
+local L = { steals = {}, left = {}, leftSorted = {}, gates = {}, cards = {}, under = 0, rare = 0, rareSteals = 0, flips = 0 }
+X.F, X.V, X.L = F, V, L -- for the tests
 
-local TYPES = { { "Any" }, { "Cloth", 4, 1 }, { "Leather", 4, 2 }, { "Mail", 4, 3 }, { "Plate", 4, 4 }, { "Shields", 4, 6 },
-  { "Jewelry & other", 4, 0, "Jewelry" }, { "Weapons", 2 }, { "Recipes", 9 }, { "Other items", 15, nil, "Other" } }
-local QUALS = { { "Uncommon+", 2 }, { "Rare+", 3 }, { "Epic", 4 } }
-
-local function resetFilters()
-  local o = QF.db.opt
-  F = { maxPct = o.defaultMaxPct, minProfit = math.floor(o.defaultMinProfit / 10000) * 10000, qmin = 2, type = 1 }
+local function resetRule()
+  local r = QF.defaultRule()
+  F.maxPct, F.minProfit = r.maxPct, math.floor(r.minProfit / 10000) * 10000 -- the box shows whole gold
 end
 
-local function flippedSet()
-  local set, led = {}, QF.ledger()
-  for _, f in ipairs(led.flips or NONE) do
-    local id = f.key and Core.itemIDFromKey(f.key)
-    local part = f.key and f.key:match("^%d+:(.+)$")
-    local name = not part and "0" or QF.sfxName(part)
-    if id and name then set[id .. "|" .. name] = true end
+local function gateOf(e)
+  return e.gate0 or Core.stealGate({ p = e.p, r = e.r, profit = e.profit, rEv = e.rEv, cls = e.cls, q = e.q, vendor = e.vendor,
+    flooded = e.flooded, maxPct = F.maxPct, minProfit = F.minProfit })
+end
+local function underFair(e) return e.p <= F.maxPct * e.v and e.gain - e.p >= F.minProfit end
+
+local function sortLeft()
+  local t = {}
+  for i, e in ipairs(L.left) do t[i] = e end
+  table.sort(t, function(a, b)
+    local x, y = a.gain - a.p, b.gain - b.p
+    if x ~= y then return x > y end
+    return a.key < b.key
+  end)
+  L.leftSorted = t
+end
+
+-- The saved searches as Snipe sends them (10.5).
+local function searchQs()
+  local qs = {}
+  for i, s in ipairs(QF.db.searches) do
+    local quals = {}
+    for _, q in ipairs(s.qualities or NONE) do quals[q] = true end
+    qs[i] = { s = s, q = { classes = QF.searchQuery(s).itemClassFilters, qualities = quals, minLevel = s.minLevel, maxLevel = s.maxLevel } }
   end
-  return set
+  return qs
 end
 
--- Like back to None: At most and Min profit go back unless changed while it was on (7.6).
-local function unlike()
-  if F.like and F.like ~= "flipped" and F.prev then
-    if F.maxPct == F.likeSet.maxPct then F.maxPct = F.prev.maxPct end
-    if F.minProfit == F.likeSet.minProfit then F.minProfit = F.prev.minProfit end
+-- The supply trend of a bucket's items (6.3): now (index on d0) and every window day's index; nil without 4 prior days.
+local function trend(items)
+  local d0, shares = X.d0, {}
+  for d = d0 - 7, d0 do
+    local tot = X.tot[d]
+    if tot and tot > 0 then
+      local n = 0
+      for id in pairs(items) do local p = X.sup[id] and X.sup[id][d]; if p then n = n + p.n end end
+      shares[d] = n / tot
+    end
   end
-  F.like, F.prev, F.likeSet = nil, nil, nil
+  local prior = {}
+  for d = d0 - 7, d0 - 1 do if shares[d] then prior[#prior + 1] = shares[d] end end
+  local usual = #prior >= 4 and shares[d0] and Core.medianRaw(prior)
+  if not usual or usual <= 0 then return nil end
+  local days = {}
+  for d = d0 - 7, d0 do if shares[d] then days[#days + 1] = shares[d] / usual end end
+  return shares[d0] / usual, days
+end
+local function pricesOf(items)
+  local r = {}
+  for id in pairs(items) do local _, _, pr = flood(id); if pr then r[#r + 1] = pr end end
+  return Core.medianRaw(r)
 end
 
-local function filterOf(skipPct, skipProfit)
-  local t = TYPES[F.type]
-  return { maxPct = skipPct and 1 or F.maxPct, minProfit = skipProfit and -math.huge or F.minProfit, qmin = F.qmin, cls = t[2],
-    sub = t[3], inv = F.inv, reqLo = F.reqLo, reqHi = F.reqHi, sfx = F.sfx, like = F.like, flipped = F.flipSet }
-end
-
-local function ownSales() -- your sold flips of the last 14 days as Sells fast's sales (5.3)
-  local out, now, qs = {}, QF.now(), nil
-  for _, f in ipairs(QF.ledger().flips or NONE) do
-    local id = f.key and Core.itemIDFromKey(f.key)
-    local part = f.key and f.key:match("^%d+:(.+)$")
-    local name = not part and "0" or QF.sfxName(part)
-    if id and name and f.ask and f.sellT and f.sellT >= now - 14 * 86400 then
-      local fx = factsOf(id)
-      if fx.class then
-        local s = { d = Core.day(f.sellT), price = f.ask, id = id, g = X.groupOf[id] or Core.exploreGroupKey(fx), own = true,
-          sfx = name ~= "0" and name or nil, key = id .. "|" .. name, class = fx.class, sub = fx.sub, inv = fx.inv, q = fx.q,
-          req = fx.req, ilvl = fx.ilvl, p = 0, v = 1, gain = 0 }
-        qs = qs or searchQs()
-        s.fs = findsOf(s, qs)
-        out[#out + 1] = s
+-- Every search idea's card (10): buckets from the steals now and your flips of the last 14 days at this house.
+local function makeCards()
+  local now, B = QF.now(), {}
+  local function at(k)
+    local b = B[k]
+    if not b then b = { key = k, U = 0, flips = 0, profits = {}, ev = {}, evList = {} }; B[k] = b end
+    return b
+  end
+  local function evAdd(b, id, sfx, x) -- the card's evidence: distinct item + suffix, as Core.searchFinds reads a listing
+    local k = id .. "|" .. (sfx or "0")
+    if b.ev[k] then return end
+    local base = X.names[id]
+    b.ev[k] = true
+    b.evList[#b.evList + 1] = { class = x.class, sub = x.sub, inv = x.inv, q = x.q, req = x.req, ilvl = x.ilvl, sfx = sfx,
+      name = base and (base .. (sfx and (" " .. sfx) or "")) }
+  end
+  for _, e in ipairs(L.steals) do
+    if e.bucket then
+      local b = at(e.bucket)
+      b.U, b.profits[#b.profits + 1] = b.U + 1, e.profit
+      evAdd(b, e.id, e.sfx, e)
+    end
+  end
+  local oldest, n = nil, 0
+  for _, f in ipairs((QF.ledger() or NONE).flips or NONE) do
+    if not f.farmed and f.sellT and f.sellT >= now - 14 * 86400 and (f.house == nil or f.house == X.house) then
+      oldest, n = math.min(oldest or f.sellT, f.sellT), n + 1
+      local id = f.key and Core.itemIDFromKey(f.key)
+      local fx = id and factsOf(id)
+      local name = f.key and QF.sfxOfKey(f.key) or "0"
+      local k = fx and fx.class and bucketOf(fx, name)
+      if k then
+        local b = at(k)
+        b.flips, b.profits[#b.profits + 1] = b.flips + 1, f.profit
+        evAdd(b, id, name ~= "0" and name or nil, fx)
       end
     end
   end
-  return out
-end
-
--- Every list the views show, from the entries and the filters (under 0.5 ms over the largest scan's candidates).
-local function refilter()
-  if X.state ~= "done" then return end
-  if X.sig and X.sig ~= sigOf() and F.like and F.like ~= "flipped" then unlike() end -- ",i," would point at another search
-  F.flipSet = flippedSet()
-  L.ideas = Core.exploreFilter(X.entries, filterOf())
-  L.groups = Core.exploreGroups(L.ideas)
-  L.gaps = {}
-  local cut, has, gapOf = QF.db.opt.cut[X.house], {}, {}
-  for _, e in ipairs(X.entries) do -- the gaps first (a few), then the filters on them; Min profit is the gap's own
-    local g = e.p2 and Core.priceGap(e, cut, F.minProfit)
-    if g then has[#has + 1], gapOf[e] = e, g end
+  L.flips = n
+  local days = math.max(1, math.min(14, oldest and (now - oldest) / 86400 or 1)) -- one value for the house
+  local mST = X.mL > 0 and X.mS / X.mL or 0
+  local list, qs = {}, nil
+  for k, b in pairs(B) do
+    local xb = X.b[k] or { L = 0, S = 0, flL = 0, items = {} }
+    local score, ok, parts = Core.ideaScore({ U = b.U, flips = b.flips, profits = b.profits, L = xb.L, S = xb.S, flL = xb.flL }, mST, days)
+    if ok and (parts.flood < 0.4 or b.flips >= 10) then -- the flood bar: a flooded group needs your own flips
+      qs = qs or searchQs()
+      local best, by = 0, nil
+      for _, q in ipairs(qs) do
+        local found = 0
+        for _, it in ipairs(b.evList) do if Core.searchFinds(q.s, q.q, it) then found = found + 1 end end
+        local share = #b.evList > 0 and found / #b.evList or 0
+        if share > best then best, by = share, q.s end
+      end
+      list[#list + 1] = { key = k, score = score, parts = parts, U = b.U, flips = b.flips, days = days, L = xb.L, S = xb.S,
+        flL = xb.flL, items = xb.items, cover = best >= 0.75 and { s = by, share = best } or nil }
+    end
   end
-  for _, e in ipairs(Core.exploreFilter(has, filterOf(true, true), true)) do L.gaps[#L.gaps + 1] = { e = e, gap = gapOf[e], key = e.key } end
-  table.sort(L.gaps, function(a, b)
-    if a.gap.profit ~= b.gap.profit then return a.gap.profit > b.gap.profit end
+  table.sort(list, function(a, b)
+    if (a.cover ~= nil) ~= (b.cover ~= nil) then return b.cover ~= nil end -- uncovered first
+    if a.score ~= b.score then return a.score > b.score end
     return a.key < b.key
   end)
-  local all = {}
-  for _, s in ipairs(X.sales) do all[#all + 1] = s end
-  for _, s in ipairs(ownSales()) do all[#all + 1] = s end
-  L.sales = #all
-  local kept, list = Core.exploreFilter(all, filterOf(true, true), true), {}
-  for i, s in ipairs(kept) do list[i] = { d = s.d, p = s.price, g = s.g, own = s.own } end
-  L.sells = Core.sellsFast(list, QF.today())
-  if V.open then
-    local found
-    for _, g in ipairs(L.groups) do if g.g == V.open then found = g end end
-    if not found then V.open, V.view = nil, "groups" end -- a change emptied the opened group
+  local cards, keys = {}, {}
+  for i = 1, math.min(5, #list) do cards[i], keys[i] = list[i], list[i].key end
+  table.sort(keys)
+  local sig = table.concat(keys, ",")
+  if sig ~= L.sig then V.saved = {} end -- Add to Snipe's Saved lasts until the cards change
+  L.cards, L.sig = cards, sig
+end
+
+-- Steals, the left-out and their counts, the cards (8.3, 8.5, 10).
+local function refilter()
+  local steals, left, gates = {}, {}, {}
+  local rare, rareSteals = 0, 0
+  for _, e in ipairs(X.entries) do
+    if not X.bought[e.key] then
+      local g = gateOf(e)
+      e.gate = g
+      local under = not g or underFair(e)
+      if not g then steals[#steals + 1] = e
+      elseif under then left[#left + 1] = e; gates[g] = (gates[g] or 0) + 1 end
+      if under and (e.q or 0) >= 3 then rare, rareSteals = rare + 1, rareSteals + (g and 0 or 1) end
+    end
   end
-  L.under = L.ideas
-  if V.open then
-    L.under = {}
-    for _, e in ipairs(L.ideas) do if e.g == V.open then L.under[#L.under + 1] = e end end
-  end
+  table.sort(steals, function(a, b)
+    if a.profit ~= b.profit then return a.profit > b.profit end
+    return a.key < b.key
+  end)
+  L.steals, L.left, L.gates, L.under, L.rare, L.rareSteals = steals, left, gates, #steals + #left, rare, rareSteals
+  if V.showLeft then sortLeft() else L.leftSorted = left end
+  makeCards()
 end
 
 -- Words ------------------------------------------------------------------------------------------------------------
-local function cap1(s) return (s:gsub("^%l", string.upper)) end
-local function bandWords(lo, hi, kind)
-  return not lo and "any level" or kind == "req" and ("req. " .. lo .. "-" .. hi) or ("ilvl " .. lo .. "-" .. hi)
+local function salesNote(t) return " (" .. plural(t.ns or 0, "sale") .. (t.salesFrom == "similar" and ", similar items" or "") .. ")" end
+-- A resale term in words (4.5): t is the entry's rIn (or a live copy), sfx its suffix name.
+local function termWords(term, t, sfx)
+  if not t then return "no resale value with enough data" end
+  if term == "sales" then return "sells for " .. m(math.floor(t.sale), "price") .. salesNote(t) end
+  if term == "next" then return "next copy lists at " .. m(t.next, "price") end
+  if term == "better" then return short(t.betterName) .. " version lists at " .. m(t.better, "price") end
+  if term == "sim" then return (sfx and (short(sfx) .. " on similar items lists at ") or "similar items list at ") .. m(t.sim, "price") end
+  return "fair value " .. m(t.fair, "price") .. (t.sale and salesNote(t) or "")
 end
-local function parseGroup(g) -- "class.sub.slot.q.band" back to its parts
-  local cl, sub, inv, q, band = g:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)%.(.+)$")
-  local t = { class = tonumber(cl), sub = tonumber(sub), inv = tonumber(inv), q = tonumber(q) }
-  local i = band:match("^i(%d+)$")
-  if i then t.lo, t.kind = tonumber(i), "ilvl" elseif band ~= "-" then t.lo, t.kind = tonumber(band), "req" end
-  if t.lo then t.hi = t.lo - t.lo % 5 + 4 end
-  return t
+local function reasonOf(e) return termWords(e.rTerm, e.rIn, e.sfx) end
+local function nowListed(e) local s = X.sup[e.id] and X.sup[e.id][X.d0]; return s and s.n or e.n end
+local function poolOf(e) return Core.sfxPool(e.class, e.sub) end
+-- A left-out entry's gate in words (8.5); full adds the strip's extra words.
+local function gateWords(e, gate, full)
+  if gate == "vendor" then return "a vendor pays " .. m(e.vendor, "price") end
+  if gate == "suffix" then return "a bad suffix for " .. poolWord(poolOf(e)) end
+  if gate == "unknown" then
+    local pool = poolOf(e)
+    return "too little data on this suffix" .. ((full and pool) and (" for " .. poolWord(pool)) or "")
+  end
+  if gate == "flooded" then return ("flooded, %.1fx usual supply (%d listed)"):format(e.ratio or 0, nowListed(e)) end
+  if gate == "evidence" then return "no resale value with enough data" end
+  return termWords(e.rTerm, e.rIn, e.sfx)
 end
--- The type and slot words of a group (7.2): every branch ends in a fixed word.
+local GATE_ORDER = { "vendor", "suffix", "unknown", "flooded", "evidence" }
+local GATE_COUNT = { vendor = "at the vendor price", suffix = "bad suffix", unknown = "too little suffix data", flooded = "flooded",
+  evidence = "with no resale value" }
+local function gateCounts()
+  local p, g = {}, L.gates
+  for _, k in ipairs(GATE_ORDER) do if (g[k] or 0) > 0 then p[#p + 1] = g[k] .. " " .. GATE_COUNT[k] end end
+  local res = (g.price or 0) + (g.profit or 0)
+  if res > 0 then p[#p + 1] = res .. " not cheap against resale" end
+  return table.concat(p, ", ")
+end
+local function rareLine()
+  if L.rare == 0 then return nil end
+  return "Rare and Epic: " .. L.rare .. " underpriced in this scan, " .. plural(L.rareSteals, "steal")
+    .. (L.rareSteals == 0 and ": their copies sit at one price, or they are flooded." or ".")
+end
+local function supplyWords(ratio) return ratio and ("supply %.1fx usual"):format(ratio) or "supply: too few days of data" end
+local function priceWords(r)
+  if not r then return nil end
+  local pct = math.floor(math.abs(1 - r) * 100 + 0.5)
+  return pct == 0 and "prices as usual" or ("prices " .. pct .. "% " .. (r < 1 and "under" or "over") .. " usual")
+end
+-- The saturation line of a steal (12.1).
+local function satOf(e)
+  local p = { e.n .. " listed", supplyWords(e.ratio) }
+  p[#p + 1] = priceWords(e.priceRatio)
+  return table.concat(p, " · ")
+end
+
+-- The type words of an item: "Leather chests", "Two-Handed Swords".
 local function kindWords(class, sub, inv)
   local NOUNS, TN = ui.NOUNS, Core.TYPE_NAMES
   if class == 4 then
     if sub == 6 then return "Shields" end
     if TN[sub] and sub ~= 0 then return NOUNS[inv] and (TN[sub] .. " " .. NOUNS[inv]) or (TN[sub] .. " armor") end
-    if sub == 0 then return NOUNS[inv] and cap1(NOUNS[inv]) or inv == 4 and "Shirts" or inv == 19 and "Tabards" or "Other armor" end
+    if sub == 0 then return NOUNS[inv] and cap1(NOUNS[inv]) or "Other armor" end
     local n = C_Item.GetItemSubClassInfo(4, sub)
     return n and n ~= "" and n or "Other armor"
   elseif class == 2 then
@@ -419,40 +576,193 @@ local function kindWords(class, sub, inv)
   end
   return class == 9 and "Recipes" or "Other items"
 end
-local function titleOf(g)
-  local t = parseGroup(g)
-  return kindWords(t.class, t.sub, t.inv) .. " · " .. (QWORD[t.q] or "Any quality") .. " · " .. bandWords(t.lo, t.hi, t.kind), t
+-- The strip's meta line: slot · Req. N (ilvl N) · the type words in lower case.
+local function metaOf(e)
+  local p = {}
+  local slot = e.inv and e.inv > 0 and C_Item.GetItemInventorySlotInfo(e.inv)
+  if slot and slot ~= "" then p[#p + 1] = slot end
+  if e.req then p[#p + 1] = "Req. " .. e.req elseif e.ilvl then p[#p + 1] = "ilvl " .. e.ilvl end
+  p[#p + 1] = kindWords(e.class, e.sub, e.inv):lower()
+  return table.concat(p, " · ")
 end
-X.titleOf = titleOf -- for the tests
-local function pctOf(p, v) return (Core.band(p, v)) end
 
--- "Not in your searches" (8.4): the closest search, the one whose failing step comes latest.
-local STEP = { type = 1, quality = 2, level = 3, name = 4, ilvl = 5, suffix = 6 }
-local function notInWhy(e)
-  local best, bs, bstep
-  for _, q in ipairs(searchQs()) do
-    local ok, step = Core.searchFinds(q.s, q.q, itemOf(e))
-    if not ok and (not best or STEP[step] > bs) then best, bs, bstep = q.s, STEP[step], step end
-  end
-  if not best then return "None of your saved searches would find it." end
-  return "None of your saved searches would find it. Closest: your " .. best.name .. " search, which wants "
-    .. Core.searchWants(best, bstep) .. "."
+-- A pool's good suffix names, best first (sale ratio, then factor, then name).
+local function goodNames(pool)
+  local m0 = QF.sfc[X.house]
+  local cls, why, t = m0 and m0.cls[pool] or NONE, m0 and m0.why[pool] or NONE, {}
+  for name, c in pairs(cls) do if c == "good" then t[#t + 1] = name end end
+  table.sort(t, function(a, b)
+    local x, y = why[a] or NONE, why[b] or NONE
+    if (x.sr or 0) ~= (y.sr or 0) then return (x.sr or 0) > (y.sr or 0) end
+    if (x.factor or 0) ~= (y.factor or 0) then return (x.factor or 0) > (y.factor or 0) end
+    return a < b
+  end)
+  return t
 end
-local function hasSearches() return #QF.db.searches > 0 end
+local function cardName(k)
+  local kind, a, lo, hi = parseBucket(k)
+  if kind == "E" then return "Epic gear" end
+  if kind == "R" then return "Rare " .. (a == 4 and "armor" or "weapons") .. " " .. lo .. "-" .. hi end
+  return cap1(poolWord(a)) .. " " .. lo .. "-" .. hi .. " · good suffixes"
+end
+local function cardSat(cd)
+  local p = {}
+  if cd.parts.flood >= 0.1 then p[#p + 1] = math.floor(cd.parts.flood * 100 + 0.5) .. "% flooded" end
+  p[#p + 1] = supplyWords((trend(cd.items)))
+  p[#p + 1] = priceWords(pricesOf(cd.items))
+  return table.concat(p, " · ")
+end
+local function cardReason(cd)
+  local p = {}
+  if cd.flips > 0 then p[#p + 1] = plural(cd.flips, "flip") .. " in " .. plural(math.floor(cd.days + 0.5), "day") end
+  if cd.U > 0 then p[#p + 1] = plural(cd.U, "steal") .. " now" end
+  p[#p + 1] = m(math.floor(cd.parts.profit), "price") .. " typical profit"
+  p[#p + 1] = ("sells %.1f per 100 listed"):format(cd.parts.st * 100)
+  return table.concat(p, " · ")
+end
+local function cardSuffixes(cd)
+  local kind, pool = parseBucket(cd.key)
+  if kind ~= "U" then return "Any suffix" end
+  local names, t = goodNames(pool), {}
+  for i = 1, math.min(4, #names) do t[i] = short(names[i]) end
+  return "Suffixes: " .. table.concat(t, ", ") .. (#names > 4 and (" +" .. (#names - 4)) or "")
+end
 
--- The row's live fair value (8.6): one fresh c and QF.fair at its price; the entry takes a changed v, ev and gain.
-local function liveFair(e)
-  local c, fx = QF.ctx(), factsOf(e.id)
+-- Actions ---------------------------------------------------------------------------------------------------------
+local function busy(why) V.note = why; refresh() end
+
+-- The live re-judge (9.3): the entry at the live unit price, its live next copy units[2]; reads only.
+local function judgeLive(e, unit, units)
+  local fx = factsOf(e.id)
+  fx.sfx = e.sfx
+  local c = QF.ctx()
+  local f = QF.fair(tostring(e.id), e.id, c, unit, fx)
+  local jd = { unit = unit, units = units }
+  e.judged = jd
+  if not f.rIn then jd.gate = "evidence"; return false end
+  local t = {}
+  for k, v in pairs(f.rIn) do t[k] = v end
+  t.next = units[2]
+  if t.mine then t.next = math.min(t.next or math.huge, t.mine) end
+  local r, term = Core.resale(t)
+  local profit = r and Core.profit(unit, r, { cut = QF.db.opt.cut[c.house], deposit = e.dep, str = e.str })
+  jd.r, jd.term, jd.t, jd.profit = r, term, t, profit
+  jd.gate = Core.stealGate({ p = unit, r = r, profit = profit, rEv = f.rEv, cls = e.cls, q = e.q, vendor = fx.vendor,
+    flooded = e.flooded, maxPct = F.maxPct, minProfit = F.minProfit })
+  return jd.gate == nil
+end
+local function judgedOf(e) return V.de and V.de.key == e.key and V.de.judged or nil end
+
+-- Check now (9.2): the request Snipe sends for a row, on the generic ItemKey, Buy armed for this suffix only.
+local function checkNow(e)
+  V.note = nil
+  if not e or V.showLeft or not QF.ahOpen then return end
+  if not C_AuctionHouse.IsThrottledMessageSystemReady() then return busy("Busy: press again") end
+  local k = C_AuctionHouse.MakeItemKey(e.id)
+  local info = C_AuctionHouse.GetItemKeyInfo(k)
+  if info and info.isCommodity then return busy("A commodity: buy it in Blizzard's Buy tab.") end
+  local c = QF.ctx()
+  local fx = factsOf(e.id)
   fx.sfx = e.sfx
   local f = QF.fair(tostring(e.id), e.id, c, e.p, fx)
-  if f.v and (f.v ~= e.v or f.ev ~= e.ev) then
-    e.v, e.ev, e.st, e.str = f.v, f.ev, f.st, f.st and f.st.str
-    e.gain = Core.profit(0, f.v, { cut = QF.db.opt.cut[c.house], deposit = e.dep, str = e.str })
-  end
-  e.live = { f = f, c = c, fx = fx }
-  return e.live
+  local s = { name = "Explore", maxPct = F.maxPct, minProfit = F.minProfit, minEv = "Some", vendor = false, sim = c.simX, suffixes = {},
+    qualities = {}, classes = {}, text = "", ilvlMin = 0, ilvlMax = 0 }
+  local slot = e.inv and e.inv > 0 and C_Item.GetItemInventorySlotInfo(e.inv)
+  local d = { row = { itemKey = k, key = Core.itemKeyString(k), min = e.p, qty = e.n }, id = e.id, key = tostring(e.id),
+    onlySfx = e.sfx or "0", sfx = e.sfx, from = "explore", at = GetTime(), name = ideaName(e), quality = e.q, search = s, f = f,
+    v = QF.verdict(e.p, f, QF.ruleOf(s), c, fx.vendor), st = f.st, slot = slot ~= "" and slot or nil, req = e.req, ilvl = e.ilvl,
+    vendor = fx.vendor, vAt = e.p, ekey = e.key, judge = function(unit, units) return judgeLive(e, unit, units) end }
+  V.d, V.de, V.failed, e.judged = d, e, nil, nil
+  QF.openDeal(d)
 end
-local function ruleNow() return { maxPct = F.maxPct, minProfit = F.minProfit, minEv = "Some", vendor = false } end
+
+-- Is Buy armed (or about to be) for the steal on screen? A pure read: Buy's OnClick and PostClick test it.
+local function mine() return V.d ~= nil and QF.snipe.opened == V.d and V.sel.steals == V.d.ekey end
+
+-- The rule boxes changed: an armed Buy is judged again at its live price (reads only) and disarmed when it fails.
+local function rejudge()
+  local st, e = QF.snipe, V.de
+  local jd = e and e.judged
+  if not (V.d and st.opened == V.d and st.target and jd) then return end
+  if not judgeLive(e, jd.unit, jd.units) then
+    st.target, st.status = nil, "notdeal"
+    QF.fire(QF.onTarget)
+  end
+end
+
+-- Add to Snipe and Edit first (10.6, 10.7): the card's search table.
+local function freeName(base)
+  local taken = {}
+  for _, s in ipairs(QF.db.searches) do taken[s.name] = true end
+  if not taken[base] then return base end
+  local i = 2
+  while taken[base .. " " .. i] do i = i + 1 end
+  return base .. " " .. i
+end
+local function searchOf(cd)
+  local s = ui.blank()
+  local kind, a, lo, hi = parseBucket(cd.key)
+  local name
+  if kind == "U" then
+    local sub = a:match("^4%.(%d+)$")
+    if sub then
+      s.classes = { 4, { class = 4, sub = tonumber(sub) } }
+      name = Core.TYPE_NAMES[tonumber(sub)]
+    else
+      local role, subs = a:match("^W%.(.+)$"), {}
+      for x, r in pairs(Core.WEAPON_ROLE) do if r == role then subs[#subs + 1] = x end end
+      table.sort(subs)
+      s.classes = {}
+      for i, x in ipairs(subs) do s.classes[i] = { class = 2, sub = x } end
+      name = SEARCHW[a]
+    end
+    name = name .. " " .. lo .. "-" .. hi .. " good suffixes"
+    s.qualities, s.suffixes = { 2 }, goodNames(a)
+    table.sort(s.suffixes)
+  elseif kind == "R" then
+    s.classes, s.qualities, name = { a }, { 3 }, "Rare " .. (a == 4 and "armor" or "weapons") .. " " .. lo .. "-" .. hi
+  else
+    s.classes, s.qualities, name = { 4, 2 }, { 4 }, "Epic gear"
+  end
+  s.minLevel, s.maxLevel = lo or 0, hi or 0
+  s.maxPct, s.minProfit, s.minEv, s.sim = F.maxPct, F.minProfit, "Some", QF.db.opt.sim
+  s.name = freeName(name)
+  return s
+end
+local function addToSnipe(cd)
+  V.note = nil
+  if not cd or V.saved[cd.key] then return end
+  local s = searchOf(cd)
+  table.insert(QF.db.searches, s)
+  V.saved[cd.key] = s.name
+  refilter()
+  refresh()
+end
+local function editFirst(cd)
+  V.note = nil
+  if not cd or not QF.ahOpen then return end
+  ui.newSearch(searchOf(cd), "From Explore: check it, then Save. Nothing is kept until you do.")
+end
+
+-- The page (13) -----------------------------------------------------------------------------------------------------
+local P = {} -- the page's parts
+
+-- The selected row of the list shown (the first when none), or the steal just bought, or the one Check now looked up
+-- (its live answer judges its group again, which can take it off the list: the strip stays on it).
+local function current()
+  local list, k = V.showLeft and L.leftSorted or L.steals, V.showLeft and "left" or "steals"
+  for _, e in ipairs(list) do if e.key == V.sel[k] then return e end end
+  if not V.showLeft and V.bought and V.bought.e.key == V.sel.steals then return V.bought.e end
+  if not V.showLeft and V.de and V.de.key == V.sel.steals and QF.snipe.opened == V.d then return V.de end
+  local first = list[1]
+  V.sel[k] = first and first.key
+  return first
+end
+
+local function sendsNothing(t) return t .. " Sends nothing." end
+local function ahTip(t) return function() return QF.ahOpen and t or ui.AH_ONLY end end
+local function qcolor(q) local c = ITEM_QUALITY_COLORS[q]; return c and c.r or 1, c and c.g or 1, c and c.b or 1 end
+local function scanAgo() return ui.ago(math.max(0, QF.now() - (X.snapT or QF.now()))) end
 
 -- Text that fits w px, cut with "..." by whole characters (the font string itself never truncates).
 local function fitText(fs, t, w)
@@ -466,17 +776,16 @@ local function fitText(fs, t, w)
     if fs:GetStringWidth() <= w then return end
   end
 end
-
--- The 8.4 overflow rule on one line: the name cut so the badges after it stay whole, keeping at least 160 px; badges
--- that still don't fit drop in drop order. badges: the shown ones in display order; returns the name's width.
-local function fitLine(fs, t, badges, room, drop)
+-- One line of a name and its badges: the name cut so the badges after it stay whole, keeping at least keep px; badges
+-- that still don't fit drop in drop order. Returns the name's width.
+local function fitLine(fs, t, badges, room, drop, keep)
   local function sum()
     local w = 0
     for _, b in ipairs(badges) do if b.on then w = w + 6 + b:GetWidth() end end
     return w
   end
   for _, k in ipairs(drop) do
-    if 160 + sum() <= room then break end
+    if (keep or 160) + sum() <= room then break end
     for _, b in ipairs(badges) do if b.kind == k and b.on then b.on = false end end
   end
   fitText(fs, t, room - sum())
@@ -484,209 +793,64 @@ local function fitLine(fs, t, badges, room, drop)
   fs:SetWidth(math.max(1, w))
   return w
 end
-
--- Save as search's prefill (10) from an idea or a Sells fast group.
-local function prefill(x, sfx)
-  local inv = x.inv == 20 and 5 or x.inv
-  local t = { qualities = { x.q }, suffixes = sfx and { sfx } or {}, maxPct = F.maxPct, minProfit = F.minProfit, minEv = "Some",
-    sim = QF.db.opt.sim, minLevel = 0, maxLevel = 0, ilvlMin = 0, ilvlMax = 0 }
-  if x.class == 4 then
-    if x.sub == 6 then
-      t.classes = { 4, { class = 4, sub = 6 } }
-    else
-      t.classes = { 4 }
-      if Core.TYPE_NAMES[x.sub] then t.classes[#t.classes + 1] = { class = 4, sub = x.sub } end
-      if Core.SLOT_NAMES[inv] then t.classes[#t.classes + 1] = { class = 4, inv = inv } end
-    end
-  elseif x.class == 2 then
-    t.classes = { { class = 2, sub = x.sub } }
-  else
-    t.classes = { x.class }
-  end
-  if x.kind == "req" then t.minLevel, t.maxLevel = x.lo, x.hi elseif x.kind == "ilvl" then t.ilvlMin, t.ilvlMax = x.lo, x.hi end
-  local kw = kindWords(x.class, x.sub, inv)
-  t.name = kw .. (x.lo and (" " .. (x.kind == "ilvl" and "ilvl " or "") .. x.lo .. "-" .. x.hi) or "") .. (sfx and (" " .. sfx) or "")
-  local note = x.class == 2 and ("From Explore: limited to " .. kw:lower() .. " (1 more filter). Check it, then Save. Nothing is kept until you do.")
-    or "From Explore: check it, then Save. Nothing is kept until you do."
-  return t, note
-end
-
--- Actions ---------------------------------------------------------------------------------------------------------
-local function busy(why) V.note = why; refresh() end
-local function ready()
-  if not QF.ahOpen then return false end
-  if not C_AuctionHouse.IsThrottledMessageSystemReady() then busy("Busy: press again"); return false end
-  return true
-end
-
--- Snipe it (9): the request Snipe sends for a row, QF.openDeal, on the generic ItemKey, Buy armed on this suffix only.
-local function snipeIt(e, gap)
-  V.note = nil
-  if not ready() then return end
-  local k = C_AuctionHouse.MakeItemKey(e.id)
-  local info = C_AuctionHouse.GetItemKeyInfo(k)
-  if info and info.isCommodity then return busy("A commodity: buy it in Blizzard's Buy tab.") end
-  local lf = e.live or liveFair(e)
-  local f, c, fx = lf.f, lf.c, lf.fx
-  local ps = { e.p, e.p2, e.p3, e.p4 }
-  local min = gap and ps[gap.k] or e.p
-  local s = { name = "Explore", maxPct = gap and (min / e.v) or F.maxPct, minProfit = F.minProfit, minEv = "Some", vendor = false,
-    sim = c.simX, suffixes = {}, qualities = {}, classes = {}, text = "", ilvlMin = 0, ilvlMax = 0 }
-  local slot = e.inv and e.inv > 0 and C_Item.GetItemInventorySlotInfo(e.inv)
-  local d = { row = { itemKey = k, key = Core.itemKeyString(k), min = min, qty = e.n }, id = e.id, key = tostring(e.id),
-    onlySfx = e.sfx or "0", sfx = e.sfx, from = "explore", at = GetTime(), name = ideaName(e), quality = e.q, search = s, f = f,
-    v = QF.verdict(e.p, f, QF.ruleOf(s), c, fx.vendor), st = f.st, slot = slot ~= "" and slot or nil, req = e.req, ilvl = e.ilvl,
-    vendor = fx.vendor, vAt = e.p } -- vAt: the idea's price at your last scan, where v is judged (a gap's row.min is its k-th)
-  QF.openDeal(d)
-  ui.showTab("snipe")
-end
-
-local function saveAs(x, sfx)
-  V.note = nil
-  if not QF.ahOpen then return end
-  local t, note = prefill(x, sfx)
-  ui.newSearch(t, note)
-end
-
--- Search in Snipe (11): the group as a temporary search on blank(), with the default deal rule.
-local function searchIn(gr)
-  V.note = nil
-  if not ready() then return end
-  local x = parseGroup(gr.g)
-  local t = prefill(x, F.sfx ~= "0" and F.sfx or nil)
-  local s, o = ui.blank(), QF.db.opt
-  for k, v in pairs(t) do s[k] = v end
-  s.name, s.rotate, s.sound, s.maxPct, s.minProfit = "Sells fast: " .. (titleOf(gr.g)), false, false, o.defaultMaxPct, o.defaultMinProfit
-  QF.runSearch(s)
-  ui.showTab("snipe")
-end
-
--- The page (8) -----------------------------------------------------------------------------------------------------
-local P = {} -- the page's parts
-local pick -- the shared pick list
-local pickItems, pickFor = {}, nil
-
-local function selected(view, list)
-  local k = V.sel[view]
-  for _, x in ipairs(list) do if x.key == k or x.g == k then return x end end
-  local first = list[1]
-  V.sel[view] = first and (first.key or first.g)
-  local e = first and (first.id and first or first.e) -- an idea or a gap's: an automatic selection takes its fresh value (8.6)
-  if e then liveFair(e) end
-  return first
-end
-
-local function closePick() pick:Hide(); pickFor = nil end
-
-local function sendsNothing(t) return t .. " Sends nothing." end
-local function ahTip(t) return function() return QF.ahOpen and t or ui.AH_ONLY end end
-
--- A filter button: 26 tall, chip look, 12 px text and the down arrow, its text cut to the room (8.3).
-local function filterBtn(parent, w, what, onClick)
-  local b = CreateFrame("Button", nil, parent)
-  b:SetSize(w, 26)
-  ui.fill(b, C.chip)
-  ui.edge(b, C.line2)
-  b.label = ui.text(b, 12, "white")
-  b.label:SetPoint("LEFT", 7, 0)
-  local a = b:CreateTexture(nil, "ARTWORK")
-  a:SetAtlas(ui.ARROW)
-  a:SetDesaturated(true)
-  a:SetTexCoord(unpack(ui.ARROW_DOWN))
-  a:SetSize(8, 8)
-  a:SetPoint("RIGHT", -6, 0)
-  function b:set(t, color)
-    fitText(self.label, t, w - 20)
-    self.label:SetTextColor(ui.rgb(color or C.white))
-    self.full = t
-  end
-  b:SetScript("OnClick", onClick)
-  ui.tip(b, function(self)
-    if not self:IsEnabled() then return self.why end
-    return sendsNothing(what .. (self.full and self.label:GetText() ~= self.full and (": " .. self.full) or "") .. ".")
-  end)
-  return b
-end
-
-local function openPick(b, items, apply)
-  if pickFor == b then return closePick() end
-  pickItems, pickFor = items, b
-  pick.apply = apply
-  local w = math.max(200, b:GetWidth())
-  pick:ClearAllPoints()
-  if (b:GetLeft() or 0) + w > (P.page:GetRight() or math.huge) - 12 then -- it would pass the panel: under the button's right edge
-    pick:SetPoint("TOPRIGHT", b, "BOTTOMRIGHT", 0, -2)
-  else
-    pick:SetPoint("TOPLEFT", b, "BOTTOMLEFT", 0, -2)
-  end
-  pick:SetWidth(w)
-  pick.offset = 0
-  pick:Show()
-  pick.refresh()
-end
-
-local function numBox(parent, w, lo, hi, get, set, allowEmpty, px)
-  local eb = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
-  eb:SetAutoFocus(false)
-  eb:SetSize(w, 24)
-  eb:SetFontObject(FONTS[px or 14][2])
-  eb:SetJustifyH("CENTER")
-  local function commit(self)
-    local t = self:GetText():match("^%s*(.-)%s*$")
-    local v = tonumber(t)
-    if allowEmpty and t == "" then set(nil)
-    elseif v and v == math.floor(v) and v >= lo and v <= hi then set(v) end
-    local x = get()
-    self:SetText(x and tostring(x) or "")
-    V.note = nil -- "Busy: press again" lasts until the next click
-    refilter()
-    refresh()
-  end
-  eb:SetScript("OnEnterPressed", function(self) self:ClearFocus() end) -- ClearFocus fires OnEditFocusLost: one commit
-  eb:SetScript("OnEditFocusLost", commit)
-  eb.sync = function(self) if not self:HasFocus() then local x = get(); self:SetText(x and tostring(x) or "") end end
-  return eb
-end
-
--- Badges on a row: notin, risky, crowd (display order); drop order crowd, risky, notin.
-local DISPLAY, DROP = { "notin", "risky", "crowd" }, { "crowd", "risky", "notin" }
-local function makeBadges(r, h)
-  r.badges = {}
-  for _, k in ipairs(DISPLAY) do
-    local b = ui.badge(r, k, h)
-    b.kind = k
-    r.badges[#r.badges + 1] = b
-  end
-end
-local function setBadges(r, e, f)
-  local led = QF.ledger()
-  local mine = led.byName[ideaName(e)]
-  local risky, why = Core.isTrap(mine and mine.item, f and f.st or e.st)
-  local on = { notin = hasSearches() and e.fs == ",", risky = risky, crowd = e.n >= 2 }
-  local words = { notin = "Not in your searches", risky = "Risky", crowd = e.n .. " listed" }
-  local tips = { notin = notInWhy(e), risky = "Risky: " .. tostring(why),
-    crowd = e.n .. " listed by other sellers at your last scan, from " .. m(e.p, "price") .. ". Many copies at once can mean more "
-      .. "supply than buyers, so it may be slow to resell. A warning only: the idea keeps its place." }
-  for _, b in ipairs(r.badges) do
-    b.on = on[b.kind] == true
-    if b.on then b:set(words[b.kind], tips[b.kind]) end
-  end
-end
-local function placeBadges(r, after, y, h)
-  local x = after
-  for _, b in ipairs(r.badges) do
+local function placeBadges(r, badges, x, y)
+  for _, b in ipairs(badges) do
     b:SetShown(b.on)
     if b.on then
       b:ClearAllPoints()
-      b:SetHeight(h or 20)
       b:SetPoint("TOPLEFT", r, "TOPLEFT", x, y)
       x = x + b:GetWidth() + 6
     end
   end
-  return x
+end
+local function cut(fs, t, w) fitText(fs, t, w); fs:SetWidth(math.max(1, math.min(fs:GetStringWidth(), w))) end
+
+local function numBox(parent, w, lo, hi, get, set)
+  local eb = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
+  eb:SetAutoFocus(false)
+  eb:SetSize(w, 24)
+  eb:SetFontObject(FONTS[14][2])
+  eb:SetJustifyH("CENTER")
+  local function commit(self)
+    local v = tonumber(self:GetText():match("^%s*(.-)%s*$"))
+    if v and v == math.floor(v) and v >= lo and v <= hi then set(v) end
+    self:SetText(tostring(get()))
+    V.note = nil -- "Busy: press again" lasts until the next click
+    refilter()
+    rejudge()
+    refresh()
+  end
+  eb:SetScript("OnEnterPressed", function(self) self:ClearFocus() end) -- ClearFocus fires OnEditFocusLost: one commit
+  eb:SetScript("OnEditFocusLost", commit)
+  eb.sync = function(self) if not self:HasFocus() then self:SetText(tostring(get())) end end
+  return eb
 end
 
-local function qcolor(q) local c = ITEM_QUALITY_COLORS[q]; return c and c.r or 1, c and c.g or 1, c and c.b or 1 end
+-- Badges on a steal row (12.1), in display order; dropped first: quality, Good suffix, N listed, Supply up.
+local BADGE = { { "good", "vendor" }, { "rare", "rare" }, { "epic", "epic" }, { "crowd", "crowd" }, { "supply", "supply" } }
+local DROP = { "rare", "epic", "good", "crowd", "supply" }
+local function goodTip(e)
+  local pool = poolOf(e)
+  local m0 = QF.sfc[X.house]
+  local w = pool and m0 and m0.why[pool] and m0.why[pool][e.sfx]
+  local head = e.sfx .. " sells well on " .. poolWord(pool) .. ": "
+  if w and w.ns >= 5 and w.sr then return head .. ("%.1fx the item's usual price (%s)."):format(w.sr, plural(w.ns, "sale")) end
+  if w and w.factor then return head .. ("asks run %.1fx the item's usual price (%s)."):format(w.factor, plural(w.nf, "listing")) end
+  return head .. "a good suffix."
+end
+local function badgeTips(e)
+  local on, words, tips = {}, {}, {}
+  on.good, words.good = e.cls == "good", "Good suffix"
+  tips.good = on.good and goodTip(e)
+  on.rare, words.rare, tips.rare = e.q == 3, "Rare", "A Rare item: judged on its price; any suffix but a bad one."
+  on.epic, words.epic, tips.epic = e.q == 4, "Epic", "An Epic item: judged on its price; any suffix but a bad one."
+  on.crowd, words.crowd = e.n >= 2, e.n .. " listed"
+  tips.crowd = e.n .. " listed by other sellers at your last scan, from " .. m(e.p, "price") .. ". More copies at once can be slow to resell."
+  on.supply, words.supply = e.ratio ~= nil and e.ratio >= 1.25 and e.ratio < 1.5, "Supply up"
+  tips.supply = e.ratio and ("This item has %.1fx its usual share of listings: it may resell slower."):format(e.ratio)
+  return on, words, tips
+end
+
 local function selFill(r)
   r.sel = ui.fill(r, "5a8cff", 0.22, "BACKGROUND")
   r.selEdge = ui.edge(r, "96beff", 1, 0.55)
@@ -715,30 +879,14 @@ local function scrollTrack(tbl, head, n, h, items)
   end
 end
 
-local function count(n) return n > 999 and "999+" or tostring(n) end
-
--- The idea's meta line: slot · Req. N (ilvl N) · the group's words in lower case.
-local function metaOf(e)
-  local p = {}
-  local slot = e.inv and e.inv > 0 and C_Item.GetItemInventorySlotInfo(e.inv)
-  if slot and slot ~= "" then p[#p + 1] = slot end
-  if e.req then p[#p + 1] = "Req. " .. e.req elseif e.ilvl then p[#p + 1] = "ilvl " .. e.ilvl end
-  local x = parseGroup(e.g)
-  p[#p + 1] = kindWords(x.class, x.sub, x.inv):lower()
-  return table.concat(p, " · ")
-end
-
-local function scanAgo() return ui.ago(math.max(0, QF.now() - (X.snapT or QF.now()))) end
-
--- Card (8.9): a state in place of the view area.
-local function showCard(title, body, body2, scan, top)
+-- A state card in place of the section area (13.2), y top to bottom.
+local function showCard(title, body, scan, top, bottom)
   local c = P.card
   c:ClearAllPoints()
-  c:SetPoint("TOPLEFT", 12, -160)
-  c:SetSize(736, (top or 606) - 160)
+  c:SetPoint("TOPLEFT", 12, -top)
+  c:SetSize(736, bottom - top)
   c.title:SetText(title)
   c.body:SetText(body or "")
-  c.body2:SetText(body2 or "")
   c.scan:SetShown(scan == true)
   c:Show()
 end
@@ -750,314 +898,188 @@ local function scanState() -- Scan now's label and whether it may send
     or "Scan now", QF.ahOpen and not sc.running and left <= 0
 end
 
-local function staleDays(snap) return QF.today() - Core.day(snap.t) end
-
--- The explainer, the counts and the card while a whole pass runs: set from the job each frame while shown.
+-- The explainer and the card while a whole pass runs: set from the job each frame while shown.
 progress = function()
-  if not shown() or not P.explainer then return end
-  if X.state == "running" then
-    local pct = X.total > 0 and math.floor(X.done / X.total * 100) or 0
-    local words = pct .. "% (" .. ui.num(X.done) .. " of " .. ui.num(X.total) .. " items)"
-    fitText(P.explainer, "Reading your last scan: " .. words .. ". Sends nothing.", 590)
-    showCard("Reading your last scan", words .. ". It sends nothing; ideas show when it ends.")
+  if not shown() or not P.explainer or X.state ~= "running" then return end
+  local pct = X.total > 0 and math.floor(X.done / X.total * 100) or 0
+  fitText(P.explainer, "Reading your last scan: " .. pct .. "%. Sends nothing.", 590)
+  showCard("Reading your last scan", pct .. "%. It sends nothing; steals and ideas show when it ends.", false, 128, 566)
+end
+
+-- The detail strip's status (9.5).
+local function statusOf(e)
+  local st = QF.snipe
+  if V.bought and V.bought.e == e then return "Bought for " .. m(V.bought.amt, "price") .. ". It is in your Ledger." end
+  if not (V.d and V.d.ekey == e.key) then return "Check now looks it up: 1 search." end
+  if V.buying == V.d and ui.pending() then return "Buying..." end
+  if V.failed == V.d then return "The purchase did not go through. Check now again." end
+  if st.opened ~= V.d then return "Check now looks it up: 1 search." end
+  if st.status == "target" then return st.target and "Ready to buy" or "Check now looks it up: 1 search." end
+  local words = ui.STATUS[st.status] or ""
+  local jd = judgedOf(e)
+  if (st.status == "notdeal" or st.status == "gone") and jd and jd.gate then
+    local g, why = jd.gate, nil
+    if g == "price" or g == "profit" then
+      if jd.term == "next" and jd.t.next ~= (e.rIn and e.rIn.next) then why = "Its next copy now lists at " .. m(jd.t.next, "price") .. "."
+      elseif jd.term ~= e.rTerm then why = cap1(termWords(jd.term, jd.t, e.sfx)) .. "."
+      elseif g == "price" then why = "It is now " .. (Core.band(jd.unit, jd.r)) .. "% of resale."
+      else why = "Only " .. QF.money(jd.profit, "signed") .. " profit at the live price." end
+    elseif g == "flooded" then why = "It is flooded."
+    elseif g == "evidence" then why = "No resale value with enough data."
+    else why = cap1(gateWords(e, g, true)) .. "." end
+    words = words .. "\n" .. why
   end
+  return words
 end
 
-local VIEWS = { "groups", "under", "gaps", "sells" }
-local VIEW_LABELS = { "Where the flips are", "Underpriced", "Price gaps", "Sells fast" }
-
-local function paintSeg(running)
-  local n = { #L.groups, #L.ideas, #L.gaps, #L.sells }
-  for i, b in ipairs(P.views.parts) do
-    b:SetText(VIEW_LABELS[i])
-    b.count:SetText(running and "-" or (i == 4 and L.sales == 0) and "-" or count(n[i]))
-    local fs = b:GetFontString()
-    local w = fs:GetStringWidth() + 6 + b.count:GetStringWidth()
-    fs:ClearAllPoints()
-    fs:SetPoint("LEFT", math.floor((b:GetWidth() - w) / 2), 0)
-  end
-  P.views:set(V.view == "under" and 2 or V.view == "gaps" and 3 or V.view == "sells" and 4 or 1)
-end
-
-local function filterWords()
-  local t = TYPES[F.type]
-  local p = { F.sfx == nil and "any suffix" or F.sfx == "0" and "no suffix" or F.sfx }
-  if t[2] then p[#p + 1] = t[1] end
-  if F.inv then p[#p + 1] = Core.SLOT_NAMES[F.inv] or ("slot " .. F.inv) end
-  for _, q in ipairs(QUALS) do if q[2] == F.qmin then p[#p + 1] = q[1] end end
-  if F.reqLo or F.reqHi then p[#p + 1] = "req. " .. (F.reqLo or 1) .. "-" .. (F.reqHi or 60) end
-  p[#p + 1] = F.minProfit > 0 and ("min profit " .. Core.goldText(F.minProfit)) or "any profit"
-  return "Other filters: " .. table.concat(p, " · ")
-end
-
-local function paintFilters()
-  local fb = P.filters
-  local likeText = "None"
-  if F.like == "flipped" then likeText = "Flipped" elseif F.like then
-    local i = tonumber(F.like:match("%d+"))
-    likeText = QF.db.searches[i] and QF.db.searches[i].name or "None"
-  end
-  fb.like:set(likeText)
-  local t = TYPES[F.type]
-  fb.type:set(t[4] or t[1])
-  local armor = t[2] == nil or t[2] == 4
-  fb.slot:SetEnabled(armor)
-  fb.slot.why = "Only armor has slots."
-  fb.slot:set(F.inv and Core.SLOT_NAMES[F.inv] or "Any")
-  for _, q in ipairs(QUALS) do if q[2] == F.qmin then fb.quality:set(q[1], ITEM_QUALITY_COLORS[q[2]] and ITEM_QUALITY_COLORS[q[2]].hex:sub(5)) end end
-  fb.sfx:set(F.sfx == nil and "Any" or F.sfx == "0" and "No suffix" or F.sfx)
-  fb.reqLo:sync(); fb.reqHi:sync(); P.minProfit:sync(); P.atMost:sync()
-  local pctOn = V.view ~= "gaps" and V.view ~= "sells"
-  P.atMost:SetEnabled(pctOn)
-  P.atMost:SetAlpha(pctOn and 1 or 0.5)
-end
-
--- Groups view (8.5) and its preview
-local function paintPreview(gr)
-  local pv = P.preview
-  pv:SetShown(gr ~= nil)
-  if not gr then return end
-  local title = titleOf(gr.g) .. " · top " .. math.min(3, gr.n) .. " of " .. gr.n
-  ui.relabel(pv.open, "Open all " .. gr.n .. " >")
-  fitText(pv.title, title, 736 - 20 - pv.open:GetWidth() - 8 - 96 - 16)
-  local e = selected("preview", pv.items)
-  pv.rows.refresh()
-  pv.snipe:SetEnabled(QF.ahOpen == true and e ~= nil)
-end
-
-local function paintGroups()
-  local gr = selected("groups", L.groups)
-  P.groups.refresh()
-  P.preview.items = {}
-  if gr then for i = 1, math.min(3, #gr.ideas) do P.preview.items[i] = gr.ideas[i] end end
-  if gr and P.preview.group ~= gr.g then V.sel.preview, P.preview.group = nil, gr.g end
-  paintPreview(gr)
-end
-
--- Underpriced (8.6) and its detail strip
-local function paintDetail(e)
-  local d = P.detail
-  d:SetShown(e ~= nil)
+-- The detail strip (9.1): a selected steal, a left-out row, or the steal just bought.
+local function paintStrip(e)
+  local s = P.strip
+  s:SetShown(e ~= nil)
   if not e then return end
-  local lf = e.live or liveFair(e)
-  local f, c, fx = lf.f, lf.c, lf.fx
-  d.ruler:set(e.p, f)
-  local v = QF.verdict(e.p, f, ruleNow(), c, fx.vendor)
-  local cut = math.floor(QF.cut() * 100 + 0.5)
-  local tail = ""
-  if hasSearches() then
-    local i = tonumber(findsOf(e, searchQs()):match("^,(%d+),")) -- the current searches: e.fs can be a search behind (5.4)
-    tail = i and (" Your " .. QF.db.searches[i].name .. " search finds it too.") or " None of your saved searches would find it."
+  local left = V.showLeft
+  local bought = V.bought and V.bought.e == e
+  s.name:SetTextColor(qcolor(e.q))
+  cut(s.name, ideaName(e), 428)
+  cut(s.meta, metaOf(e), 428)
+  local jd = judgedOf(e)
+  local live = not left and V.d and V.d.ekey == e.key and QF.snipe.opened == V.d and QF.snipe.status == "target" and jd and jd.r
+  local r, p, profit = e.r, e.p, e.profit
+  if live then r, p, profit = jd.r, jd.unit, jd.profit end
+  local cutPct = math.floor((QF.db.opt.cut[X.house] or 0.05) * 100 + 0.5)
+  if live then
+    s.resale:SetText("Live price " .. m(p, "price") .. (p ~= e.p and (" (was " .. m(e.p, "price") .. ")") or "") .. " · resale " .. m(r, "price"))
+    s.pips:Hide(); s.ev:SetText("")
+  elseif r then
+    s.resale:SetText("Resale " .. m(r, "price"))
+    s.pips:Show(); s.pips:set(EVN[e.rEv]); s.ev:SetText((e.rEv or "") .. " evidence")
+  else
+    s.resale:SetText("Resale -"); s.pips:Hide(); s.ev:SetText("")
   end
-  d.verdict:SetText(f.v and (v.pct .. "% of fair value, about " .. ui.signed(v.profit) .. " profit after the " .. cut .. "% cut"
-    .. ((v.lost or 0) > 0 and (" and a " .. QF.money(v.lost, "signed"):gsub("^%+", "") .. " deposit") or "") .. "." .. tail)
-    or ("No fair value now: " .. QF.fairWhy(f) .. "."))
-  d.fair:SetText(f.v and ("Fair value " .. m(f.v)) or "No fair value yet")
-  d.pips:SetShown(f.v ~= nil)
-  d.ev:SetShown(f.v ~= nil)
-  if f.v then d.pips:set(({ Thin = 1, Some = 2, Solid = 3 })[f.ev]); d.ev:SetText(f.ev .. " evidence") end
-  local long = f.v and QF.fairSources(f, true) or QF.fairWhy(f)
-  d.src:SetText(#long * 6.6 <= 270 * 3 and long or QF.fairSources(f))
-  d.snipe:SetEnabled(QF.ahOpen == true)
-  d.save:SetEnabled(QF.ahOpen == true)
+  s.why:SetText(cap1((live and termWords(jd.term, jd.t, e.sfx)) or reasonOf(e)) .. ". Fair value from listings: " .. m(e.v, "price") .. ".")
+  s.profit:SetText(r and ("About " .. QF.money(profit, "signed") .. " profit after the " .. cutPct .. "% cut, at "
+    .. (Core.band(p, r)) .. "% of resale.") or "")
+  cut(s.sat, satOf(e), 428)
+  local act = not left and not bought
+  s.check:SetShown(act)
+  P.buy:SetShown(act)
+  s.note:SetShown(act)
+  s.check:SetEnabled(QF.ahOpen == true)
+  s.status:SetText(left and ("Left out: " .. gateWords(e, e.gate, true) .. ".") or statusOf(e))
+  ui.paintBuy(P.buy)
 end
 
--- Price gaps (8.7)
-local function gapStory(e, g)
-  local ps = { e.p, e.p2, e.p3 }
-  local list = {}
-  for i = 1, g.k do list[i] = m(ps[i], "price") end
-  local of = e.sfx or "without a suffix"
-  return g.k .. " of this item " .. of .. (g.k == 1 and " sits at " or " sit at ") .. Core.andList(list) .. "; the next one is "
-    .. m(g.next, "price") .. ", " .. (g.next > e.v and "just over" or "under") .. " fair value " .. m(e.v, "price") .. "."
+local function paintSection(running)
+  P.sections:set(V.section == "steals" and 1 or 2)
+  local counts = { running and "-" or tostring(#L.steals), running and "-" or tostring(#L.cards) }
+  for i, b in ipairs(P.sections.parts) do b.count:SetText(counts[i]) end
+  P.atMost:sync(); P.minProfit:sync()
 end
-local function paintGapDetail(x)
-  local d = P.gapDetail
-  d:SetShown(x ~= nil)
-  if not x then return end
-  local e, g = x.e, x.gap
-  fitText(d.name, ideaName(e), 712)
-  d.story:SetText(gapStory(e, g))
-  local ps, lines = { e.p, e.p2, e.p3 }, {}
-  if g.k <= 2 then
-    for i = 1, g.k do lines[#lines + 1] = { "Buy " .. i, m(ps[i], "price"), pctOf(ps[i], e.v) .. "% of fair value" } end
+
+local function footnote()
+  local f = P.footnote
+  f:ClearAllPoints()
+  f:SetPoint("TOPLEFT", 12, -574)
+  if V.note then
+    f:SetText("|cff" .. C.warn .. V.note .. "|r")
+  elseif V.section == "steals" then
+    f:SetText("From your last scan, " .. scanAgo() .. ": some may have sold. Check now looks one up (1 search); Buy buys it.")
   else
-    local t = {}
-    for i = 1, g.k do t[i] = m(ps[i], "price") end
-    lines[1] = { "Buy " .. g.k, table.concat(t, ", "), "" }
+    f:SetText("Built from your flips of the last 14 days and the steals now. Add to Snipe saves a search; it sends nothing.")
   end
-  lines[#lines + 1] = { "Next listing", m(g.next, "price"), pctOf(g.next, e.v) .. "% of fair value: the price the gap closes at" }
-  lines[#lines + 1] = { "Relist at", m(g.relist, "price"), "1s under the next listing" }
-  for i, l in ipairs(d.ladder) do
-    local x2 = lines[i]
-    l.tag:SetShown(x2 ~= nil); l.money:SetShown(x2 ~= nil); l.note:SetShown(x2 ~= nil)
-    if x2 then
-      l.tag:set(x2[1])
-      l.money:SetText(x2[2])
-      l.note:SetText(x2[3])
+  f:Show()
+end
+
+local function paintCards()
+  for i, c in ipairs(P.cards) do
+    local cd = L.cards[i]
+    c:SetShown(cd ~= nil)
+    c.cd = cd
+    if cd then
+      local flooded, covered = cd.parts.flood >= 0.4, cd.cover ~= nil or V.saved[cd.key] ~= nil
+      c.badges[1].on, c.badges[2].on = flooded, covered
+      if flooded then
+        c.badges[1]:set("Flooded", math.floor(cd.parts.flood * 100 + 0.5) .. "% of this group's listings are on items with at least 1.5x "
+          .. "their usual supply. Steals there are left out; expect slower resale.")
+      end
+      if covered then c.badges[2]:set("In your searches", nil) end
+      local w = fitLine(c.name, cardName(cd.key), c.badges, 468, { "cover", "flooded" }, 200)
+      placeBadges(c, c.badges, 12 + w + 6, -6)
+      cut(c.sat, cardSat(cd), 468)
+      cut(c.reason, cardReason(cd), 468)
+      cut(c.sfx, cardSuffixes(cd), 468)
+      local saved = V.saved[cd.key]
+      ui.relabel(c.add, saved and "Saved" or "Add to Snipe")
+      c.add:SetEnabled(not saved)
+      c.edit:SetEnabled(QF.ahOpen == true)
+      c.note:SetText(saved and ('Saved "' .. saved .. '" to Snipe. Sent nothing.') or "")
     end
   end
-  local cut = math.floor(QF.cut() * 100 + 0.5)
-  d.sum:SetText("Buy " .. g.k .. " for " .. m(g.buy, "price") .. ", relist " .. (g.k == 1 and "it" or "each") .. " at "
-    .. m(g.relist, "price") .. ": about " .. ui.signed(g.profit) .. " after the " .. cut .. "% cut and one lost deposit"
-    .. (g.k == 1 and "." or " each."))
-  d.snipe:SetEnabled(QF.ahOpen == true)
 end
 
--- Sells fast (8.8)
-local function cheapestOf(g)
-  local lo
-  for id in pairs(X.byGroup[g] or NONE) do
-    for name, p in pairs(X.cheap[id] or NONE) do
-      if not F.sfx or F.sfx == name then lo = math.min(lo or p, p) end
-    end
-  end
-  return lo
-end
-
--- The footnote line of the view (8.5-8.8), or the Busy / commodity words in its place.
-local function footnote(view, gr)
-  local fn = P.footnote
-  fn:ClearAllPoints()
-  local y = view == "groups" and 582 or view == "under" and 572 or view == "gaps" and 554 or 532
-  fn:SetPoint("TOPLEFT", P.page, "TOPLEFT", view == "groups" and 22 or view == "sells" and 22 or 12, -y)
-  local t
-  if view == "groups" then
-    t = "Underpriced = at most " .. math.floor(F.maxPct * 100 + 0.5) .. "% of fair, "
-      .. (F.minProfit > 0 and (Core.goldText(F.minProfit) .. "+ profit") or "any profit") .. ", Some+ evidence"
-      .. (hasSearches() and " · may have sold: Snipe it checks live." or " · no saved searches yet: Save as search makes one.")
-  elseif view == "under" then
-    t = "Ideas come from your last scan, " .. scanAgo() .. ", so some may have sold. Snipe it checks the live price with 1 search and gets Buy ready."
-  elseif view == "gaps" then
-    t = "A gap: the cheapest 1-3 listings of one item and suffix at most 60% of the next one, which is within 110% of fair value."
-  else
-    t = "Sales are listings that disappeared between two of your scans, plus your own sales, over the last 14 days."
-  end
-  fn:SetText(V.note and ("|cff" .. C.warn .. V.note .. "|r") or t)
-  fn:SetShown(gr ~= false)
-end
-
-local function hideViews()
-  for _, k in ipairs({ "groups", "preview", "under", "detail", "gaps", "gapDetail", "sells", "sellsBar", "card", "footnote" }) do
-    P[k]:Hide()
-  end
-end
-
-local function suggestions()
-  local s = {}
-  if F.maxPct < 0.9 then s[#s + 1] = "At most " .. math.floor(F.maxPct * 100 + 0.5) + 10 .. "% of fair" end
-  if F.minProfit > 0 then s[#s + 1] = "Min profit 0g" end
-  if F.like then s[#s + 1] = "Like: None" end
-  return #s > 0 and ("Try " .. Core.andList(s, "or") .. ".") or "Try other filters."
+local function hideSections()
+  for _, k in ipairs({ "steals", "leftLink", "strip", "card", "footnote" }) do P[k]:Hide() end
+  for _, c in ipairs(P.cards) do c:Hide() end
 end
 
 refresh = function(fresh)
   if not shown() then return end
   if fresh then refilter() end
   local snap = snapNow()
-  local today = QF.today()
-  hideViews()
+  hideSections()
   local label, on = scanState()
   ui.relabel(P.card.scan, label)
   P.card.scan:SetEnabled(on)
-  local noRows = not snap or not Core.snapFresh(snap, today)
-  for _, k in ipairs({ "views", "atMost", "atMostL", "atMostR", "filterRow", "groupBar" }) do P[k]:SetShown(not noRows) end
+  local noRows = not snap or not Core.snapFresh(snap, QF.today())
+  for _, k in ipairs({ "sections", "atMost", "atMostL", "atMostR" }) do P[k]:SetShown(not noRows) end
   if not snap then
-    P.explainer:SetText("No scan yet: Explore lists the flips in your last full scan.")
+    P.explainer:SetText("No scan yet: Explore finds steals and search ideas in your last full scan.")
     return showCard("Explore needs a scan", "QuickFlips finds flips in a full scan of the Auction House, and you haven't scanned "
-      .. "yet. Scan now: about a minute, and it can run once every 15 minutes.", nil, true)
+      .. "yet. Scan now: about a minute, and it can run once every 15 minutes.", true, 94, 566)
   end
   if noRows then
-    local n = staleDays(snap)
+    local n = QF.today() - Core.day(snap.t)
     P.explainer:SetText("Your last scan is from " .. n .. " days ago: Explore needs one from the last 3 days.")
     return showCard("Your last scan is too old", "Your last scan is from " .. n .. " days ago. Gear prices need a scan from today "
-      .. "or the 2 days before, so Explore waits for a new one. Scan now: about a minute.", nil, true)
+      .. "or the 2 days before, so Explore waits for a new one. Scan now: about a minute.", true, 94, 566)
   end
   local running = X.state ~= "done"
-  paintSeg(running)
-  P.filterRow:SetShown(V.open == nil)
-  P.groupBar:SetShown(V.open ~= nil)
-  paintFilters()
+  paintSection(running)
   if running then
-    P.explainer:SetText("")
-    if X.state == "running" then progress() else P.explainer:SetText("Reading your last scan. Sends nothing.") end
-    if X.state ~= "running" then showCard("Reading your last scan", "It sends nothing; ideas show when it ends.") end
-    return
+    if X.state == "running" then return progress() end
+    P.explainer:SetText("Reading your last scan. Sends nothing.")
+    return showCard("Reading your last scan", "It sends nothing; steals and ideas show when it ends.", false, 128, 566)
   end
-  fitText(P.explainer, "Ideas found in your last scan of " .. ui.num(X.n or 0) .. " listings: items listed well under fair value.", 590)
-  if V.open then
-    local title = titleOf(V.open)
-    P.groupBar.chip:set(title .. "  ×", false)
-    fitText(P.groupBar.words, filterWords(), 736 - P.groupBar.chip:GetWidth() - 120)
-  end
-  local view = V.view
-  if view == "groups" then
-    if #L.groups == 0 then return showCard("No underpriced listings match these filters", suggestions()) end
-    P.groups:Show(); paintGroups(); footnote("groups")
-  elseif view == "under" then
-    if #L.under == 0 then return showCard("No underpriced listings match these filters", suggestions()) end
-    P.under:Show()
-    local e = selected("under", L.under)
-    if e and not e.live then liveFair(e) end -- the row repaints to the fresh value at once
-    P.under.refresh()
-    paintDetail(e); footnote("under")
-  elseif view == "gaps" then
-    if #L.gaps == 0 then
-      return showCard("No price gaps with these filters",
-        "A gap needs 2 or more listings of one item and suffix, the cheapest at most 60% of the next.")
+  fitText(P.explainer, "Steals and search ideas from your last scan of " .. ui.num(X.n or 0) .. " listings, " .. scanAgo() .. ".", 590)
+  footnote()
+  if V.section == "ideas" then
+    if #L.cards == 0 then
+      local rl = rareLine()
+      return showCard("No search ideas yet", "An idea needs 10 of your own flips in one group within 14 days, or 2 steals in it now. "
+        .. "Your flips in 14 days: " .. L.flips .. "." .. (rl and ("\n" .. rl) or ""), false, 128, 560)
     end
-    local x = selected("gaps", L.gaps)
-    P.gaps:Show(); P.gaps.refresh()
-    paintGapDetail(x); footnote("gaps")
-  else
-    if #L.sells == 0 then
-      if L.sales > 0 then return showCard("No sales seen with these filters", nil, nil, false, 548) end
-      return showCard("Sells fast needs sales data", "QuickFlips sees a sale when a listing disappears between two scans a few "
-        .. "hours apart. Scan again later this session.", "Once sales are seen, this lists the groups that sell most each day "
-        .. "(type · slot · quality · 5-level band), with their typical sale price and their cheapest listing now, plus Search "
-        .. "in Snipe and Save as search.", false, 548)
-    end
-    local gr = selected("sells", L.sells)
-    P.sells:Show(); P.sells.refresh()
-    local bar = P.sellsBar
-    bar:SetShown(gr ~= nil)
-    if gr then fitText(bar.title, (titleOf(gr.g)), 712) end
-    bar.search:SetEnabled(QF.ahOpen == true)
-    bar.save:SetEnabled(QF.ahOpen == true)
-    footnote("sells")
+    return paintCards()
   end
+  P.leftLink:SetShown(#L.left > 0 or V.showLeft == true)
+  ui.relabel(P.leftLink, V.showLeft and ("Back to the steals (" .. #L.steals .. ")") or ("Show the ones left out (" .. #L.left .. ")"))
+  if not V.showLeft and #L.steals == 0 then
+    local rl = rareLine()
+    if L.under > 0 then
+      showCard("No steals in your last scan right now", "All " .. L.under .. " underpriced listings were left out: " .. gateCounts()
+        .. ". Show the ones left out to see why." .. (rl and ("\n" .. rl) or ""), false, 128, 382)
+    else
+      showCard("No steals in your last scan right now", "Nothing in it is under its fair value with enough data. Scan again later.",
+        false, 128, 382)
+    end
+    return paintStrip(V.bought and V.bought.e.key == V.sel.steals and V.bought.e or nil)
+  end
+  P.steals:Show()
+  local e = current()
+  P.steals.refresh()
+  paintStrip(e)
 end
 
--- Pick lists (7.6) ---------------------------------------------------------------------------------------------------
-local function pickAnd(apply) return function(v) V.note = nil; apply(v); closePick(); refilter(); refresh() end end
-
-local function likeItems()
-  local items = { { text = "None", value = false } }
-  for i, s in ipairs(QF.db.searches) do items[#items + 1] = { text = s.name, value = i } end
-  local any = next(flippedSet()) ~= nil
-  items[#items + 1] = { text = any and "Items you've flipped" or "Items you've flipped (none yet)", value = "flipped", off = not any }
-  return items
-end
-local function setLike(v)
-  if v == false then unlike(); return end
-  if v == "flipped" then unlike(); F.like = "flipped"; return end
-  local s = QF.db.searches[v]
-  if not (F.like and F.like ~= "flipped") then F.prev = { maxPct = F.maxPct, minProfit = F.minProfit } end
-  local pct = (s.maxPct or 0) > 0 and math.max(1, math.min(100, math.floor(s.maxPct * 100 + 0.5))) or 100
-  F.like, F.maxPct, F.minProfit = "," .. v .. ",", pct / 100, math.floor((s.minProfit or 0) / 10000) * 10000
-  F.likeSet = { maxPct = F.maxPct, minProfit = F.minProfit }
-  F.prev = F.prev or { maxPct = F.maxPct, minProfit = F.minProfit }
-end
-
--- Building (8) -------------------------------------------------------------------------------------------------------
-local function views(i)
-  closePick()
-  V.note, V.view = nil, VIEWS[i]
-  if V.view ~= "under" then V.open = nil end
-  refilter()
-  refresh()
-end
-
+-- Building (13) -------------------------------------------------------------------------------------------------------
 local function cardOf(p)
   local c = ui.inset(p)
   c.bar = c:CreateTexture(nil, "ARTWORK")
@@ -1072,37 +1094,133 @@ local function cardOf(p)
   c.body:SetWidth(688)
   c.body:SetJustifyH("LEFT")
   c.body:SetWordWrap(true)
-  c.body2 = ui.text(c, 12, "sec")
-  c.body2:SetPoint("TOPLEFT", c.body, "BOTTOMLEFT", 0, -10)
-  c.body2:SetWidth(688)
-  c.body2:SetJustifyH("LEFT")
-  c.body2:SetWordWrap(true)
   c.scan = ui.btn(c, "primary", 200, 44, "Scan now", function() QF.startScan(); refresh() end)
   c.scan:SetPoint("TOPLEFT", c.body, "BOTTOMLEFT", 0, -20)
   ui.tip(c.scan, ahTip("Full scan of the Auction House. Sends 1 scan (once every 15 min)."))
   return c
 end
 
-local tipBusy -- the repaint below re-opens this same tooltip (UI.lua box.refresh), which must not repaint again
-local function idleTip(e, r) -- the Underpriced row's own tooltip (8.6)
-  local lf = (V.sel.under == e.key and e.live) or liveFair(e)
-  local f = lf.f
+local function rowTip(e)
   GameTooltip:SetText(ideaName(e), qcolor(e.q))
   GameTooltip:AddLine(m(e.p, "price") .. " at your last scan, " .. scanAgo(), 1, 1, 1, true)
-  if f.v then GameTooltip:AddLine("Fair value " .. m(f.v) .. " · " .. f.ev .. " evidence", 1, 1, 1, true) end
-  GameTooltip:AddLine(f.v and QF.fairSources(f) or QF.fairWhy(f), 0.76, 0.74, 0.7, true)
-  if e.n >= 2 then GameTooltip:AddLine(e.n .. " listed by other sellers", 1, 1, 1, true) end
-  if hasSearches() and e.fs == "," then GameTooltip:AddLine(notInWhy(e), 1, 1, 1, true) end
-  GameTooltip:AddLine("Click to see it below. Sends nothing.", 0.76, 0.74, 0.7, true)
-  if r and not tipBusy and V.sel.under ~= e.key then -- its cells at the fresh value
-    tipBusy = true; P.under.refresh(); tipBusy = false
+  if e.r then GameTooltip:AddLine("Resale " .. m(e.r, "price") .. " · " .. tostring(e.rEv) .. " evidence", 1, 1, 1, true) end
+  if V.showLeft then GameTooltip:AddLine("Left out: " .. gateWords(e, e.gate, true), 1, 1, 1, true)
+  else GameTooltip:AddLine("Resale: " .. reasonOf(e), 1, 1, 1, true) end
+  GameTooltip:AddLine("Fair value (from listings) " .. m(e.v, "price"), 0.76, 0.74, 0.7, true)
+  if e.cls == "mid" then
+    GameTooltip:AddLine("An average suffix for " .. poolWord(poolOf(e)) .. ": it passes, but sells for less than the good ones.", 1, 1, 1, true)
   end
+  local on, _, tips = badgeTips(e)
+  for _, k in ipairs({ "good", "crowd", "supply" }) do if on[k] and tips[k] then GameTooltip:AddLine(tips[k], 1, 1, 1, true) end end
+  GameTooltip:AddLine("Click to see it below. Sends nothing.", 0.76, 0.74, 0.7, true)
   return true
+end
+
+local function buildStrip(p)
+  local s = ui.inset(p)
+  P.strip = s
+  s:SetPoint("TOPLEFT", 12, -410)
+  s:SetSize(736, 156)
+  s.name = ui.line(s, FONTS[14][2], 428)
+  s.name:SetPoint("TOPLEFT", 12, -8)
+  s.meta = ui.line(s, FONTS[12][2], 428)
+  s.meta:SetTextColor(ui.rgb(C.sec))
+  s.meta:SetPoint("TOPLEFT", 12, -28)
+  s.resale = ui.text(s, 14, "body")
+  s.resale:SetPoint("TOPLEFT", 12, -46)
+  s.pips = ui.pips(s)
+  s.pips:SetPoint("LEFT", s.resale, "RIGHT", 8, 0)
+  s.ev = ui.text(s, 12, "sec")
+  s.ev:SetPoint("LEFT", s.pips, "RIGHT", 6, 0)
+  s.why = ui.text(s, 12, "body")
+  s.why:SetPoint("TOPLEFT", 12, -66)
+  s.why:SetWidth(428)
+  s.why:SetJustifyH("LEFT")
+  s.why:SetWordWrap(true)
+  s.why:SetMaxLines(2)
+  s.profit = ui.line(s, FONTS[12][2], 428)
+  s.profit:SetPoint("TOPLEFT", 12, -100)
+  s.sat = ui.line(s, FONTS[12][2], 428)
+  s.sat:SetTextColor(ui.rgb(C.sec))
+  s.sat:SetPoint("TOPLEFT", 12, -118)
+  s.status = ui.text(s, 12, "white")
+  s.status:SetPoint("TOPLEFT", 458, -6)
+  s.status:SetWidth(270)
+  s.status:SetJustifyH("LEFT")
+  s.status:SetWordWrap(true)
+  s.status:SetMaxLines(2)
+  s.check = ui.btn(s, "secondary", 270, 28, "Check now", function() checkNow(current()); refresh() end)
+  s.check:SetPoint("TOPLEFT", 458, -36)
+  ui.tip(s.check, ahTip("Looks up this listing's live price with its item search; Buy is ready if it is still a steal. Sends 1 search."))
+  P.buy = ui.buyButton(s, 270, 44, { mine = mine, idle = "Check now first", after = function() V.buying = V.d end })
+  P.buy:SetPoint("TOPLEFT", 458, -68)
+  s.note = ui.text(s, 12, "sec")
+  s.note:SetPoint("TOPLEFT", 458, -118)
+  s.note:SetText("Buy buys this one listing from another seller.")
+end
+
+local function buildCards(p)
+  P.cards = {}
+  for i = 1, 5 do
+    local c = ui.inset(p)
+    c:SetPoint("TOPLEFT", 12, -(128 + 88 * (i - 1)))
+    c:SetSize(736, 80)
+    c.name = ui.line(c, FONTS[14][1])
+    c.name:SetPoint("TOPLEFT", 12, -6)
+    c.badges = {}
+    for k, x in ipairs({ { "flooded", "risky" }, { "cover", "notin" } }) do
+      local b = ui.badge(c, x[2], 20)
+      b.kind = x[1]
+      c.badges[k] = b
+    end
+    local y = { -26, -42, -58 }
+    for k, f in ipairs({ "sat", "reason", "sfx" }) do
+      c[f] = ui.line(c, FONTS[12][2])
+      c[f]:SetPoint("TOPLEFT", 12, y[k])
+      c[f]:SetTextColor(ui.rgb(f == "sfx" and C.sec or C.body))
+    end
+    c.add = ui.btn(c, "secondary", 120, 28, "Add to Snipe", function() addToSnipe(c.cd) end)
+    c.add:SetPoint("TOPLEFT", 492, -8)
+    ui.tip(c.add, function()
+      return c.cd and ("Saves this idea as a Snipe search: " .. searchOf(c.cd).name .. ". Snipe judges by fair value for now, so it "
+        .. "may star some listings Explore leaves out. Sends nothing.")
+    end)
+    c.edit = ui.btn(c, "quiet", 104, 28, "Edit first", function() editFirst(c.cd) end)
+    c.edit:SetPoint("TOPLEFT", 620, -8)
+    ui.tip(c.edit, function()
+      return QF.ahOpen and "Opens the search editor with this idea filled in. Nothing is saved until you press Save. Sends nothing."
+        or "Open the Auction House: the editor lives on the Snipe tab."
+    end)
+    c.note = ui.text(c, 12, "sec")
+    c.note:SetPoint("TOPLEFT", 492, -42)
+    c.note:SetWidth(232)
+    c.note:SetJustifyH("LEFT")
+    c.note:SetWordWrap(true)
+    c.note:SetMaxLines(2)
+    ui.tip(c, function()
+      local cd = c.cd
+      if not cd then return nil end
+      local lines = { cardSat(cd), cardReason(cd), cardSuffixes(cd) }
+      local _, days = trend(cd.items)
+      if days then
+        local t = {}
+        for k, x in ipairs(days) do t[k] = ("%.1f"):format(x) end
+        lines[#lines + 1] = "Supply by day (1.0 = usual): " .. table.concat(t, " ")
+      end
+      if cd.cover then
+        lines[#lines + 1] = "Your " .. cd.cover.s.name .. " search already finds " .. math.floor(cd.cover.share * 100 + 0.5)
+          .. "% of what this idea is built on. Add to Snipe saves this one as its own search."
+      end
+      lines[#lines + 1] = "Snipe judges by fair value for now, so it may star some listings Explore leaves out. Sends nothing."
+      return cardName(cd.key), lines
+    end)
+    P.cards[i] = c
+  end
 end
 
 function ui.buildExplore(p)
   pg, P.page = p, p
-  resetFilters()
+  resetRule()
   -- row 70-90: the explainer and Min profit
   P.explainer = ui.line(p, FONTS[12][2], 590)
   P.explainer:SetTextColor(ui.rgb(C.body))
@@ -1111,10 +1229,11 @@ function ui.buildExplore(p)
   exTip:SetAllPoints(P.explainer)
   ui.tip(exTip, function()
     if X.state ~= "done" then return nil end
+    local rl = rareLine()
     return "From your last scan at " .. date("%H:%M", X.snapT) .. ": " .. ui.num(X.n or 0) .. " listings in " .. ui.num(X.keys or 0)
       .. " item + suffix groups; " .. ui.num(#X.entries) .. " are at or under fair value with Some evidence or better. Left out: your "
       .. "own listings, pets, " .. plural(X.noName or 0, "listing") .. " whose suffix isn't known yet and " .. plural(X.noFacts or 0, "item")
-      .. " with no item data. Sends nothing."
+      .. " with no item data." .. (rl and (" " .. rl) or "") .. " Sends nothing."
   end)
   local coin = p:CreateTexture(nil, "ARTWORK")
   coin:SetAtlas("coin-gold")
@@ -1125,485 +1244,158 @@ function ui.buildExplore(p)
   local mpl = ui.text(p, 12, "body")
   mpl:SetText("Min profit")
   mpl:SetPoint("RIGHT", P.minProfit, "LEFT", -8, 0)
-  ui.tip(P.minProfit, function() return "The least profit an idea must make, after the AH cut and about one lost deposit. Sends nothing." end)
+  ui.tip(P.minProfit, function() return "The least profit a steal must make against its resale value, after the AH cut and about one "
+    .. "lost deposit. Sends nothing." end)
 
-  -- row 94-124: the view switch and At most
-  P.views = ui.seg(p, VIEW_LABELS, 30, views, { 196, 128, 122, 116 })
-  P.views:SetPoint("TOPLEFT", 12, -94)
-  local VT = { "Groups of underpriced listings across your whole last scan.", "Every underpriced listing, best profit first.",
-    "Cheap listings of one item and suffix with the next one well above them.",
-    "Groups that sell most each day, from sales seen between your scans and your own." }
-  for i, b in ipairs(P.views.parts) do
+  -- row 94-124: the section switch and At most
+  P.sections = ui.seg(p, { "Steals", "Search ideas" }, 30, function(i)
+    V.note, V.section = nil, i == 1 and "steals" or "ideas"
+    refresh()
+  end, { 150, 170 })
+  P.sections:SetPoint("TOPLEFT", 12, -94)
+  local ST = { "Listings in your last scan worth buying now to relist, best profit first.",
+    "Searches worth adding to Snipe, from your flips and the steals now." }
+  for i, b in ipairs(P.sections.parts) do
     b.count = ui.text(b, 12, "sec")
     b.count:SetPoint("LEFT", b:GetFontString(), "RIGHT", 6, 0)
-    P.views.tips[i] = sendsNothing(VT[i])
+    P.sections.tips[i] = sendsNothing(ST[i])
   end
   P.atMostR = ui.text(p, 12, "body")
-  P.atMostR:SetText("% of fair")
+  P.atMostR:SetText("% of resale")
   P.atMostR:SetPoint("TOPRIGHT", -12, -103)
   P.atMost = numBox(p, 36, 1, 100, function() return math.floor(F.maxPct * 100 + 0.5) end, function(v) F.maxPct = v / 100 end)
   P.atMost:SetPoint("RIGHT", P.atMostR, "LEFT", -6, 0)
   P.atMostL = ui.text(p, 12, "body")
   P.atMostL:SetText("At most")
   P.atMostL:SetPoint("RIGHT", P.atMost, "LEFT", -8, 0)
-  ui.tip(P.atMost, function()
-    if not P.atMost:IsEnabled() then return "Price gaps and Sells fast don't use this limit." end
-    return "Underpriced means at most this share of fair value. Like: a saved search sets its own limit. Sends nothing."
-  end)
+  ui.tip(P.atMost, function() return "A steal costs at most this share of its resale value. Sends nothing." end)
 
-  -- row 128-156: the filter bar, or an opened group's bar
-  local fr = CreateFrame("Frame", nil, p)
-  fr:SetPoint("TOPLEFT", 0, -128)
-  fr:SetSize(760, 28)
-  P.filterRow = fr
-  local function lab(t, x) local fs = ui.text(fr, 12, "body"); fs:SetText(t); fs:SetPoint("LEFT", fr, "LEFT", x, 0); return fs end
-  local fb = {}
-  P.filters = fb
-  lab("Like", 12)
-  fb.like = filterBtn(fr, 80, "Ideas a saved search would find, or items you've flipped", function(self)
-    openPick(self, likeItems(), pickAnd(setLike))
-  end)
-  fb.like:SetPoint("LEFT", fr, "LEFT", 42, 0)
-  lab("Type", 130)
-  fb.type = filterBtn(fr, 70, "The item type", function(self)
-    local items = {}
-    for i, t in ipairs(TYPES) do items[i] = { text = t[1], value = i } end
-    openPick(self, items, pickAnd(function(v)
-      F.type = v
-      local t = TYPES[v]
-      if t[2] and t[2] ~= 4 then F.inv = nil end
-      if F.inv and t[3] then -- a slot this type can't have goes
-        local okSlot = false
-        for _, i in ipairs(Core.editorSlots({ t[3] })) do if i == F.inv then okSlot = true end end
-        if not okSlot then F.inv = nil end
-      end
-    end))
-  end)
-  fb.type:SetPoint("LEFT", fr, "LEFT", 160, 0)
-  lab("Slot", 238)
-  fb.slot = filterBtn(fr, 76, "The armor slot", function(self)
-    local t = TYPES[F.type]
-    local items = { { text = "Any", value = false } }
-    for _, i in ipairs(Core.editorSlots(t[3] and { t[3] } or Core.TYPE_ORDER)) do items[#items + 1] = { text = Core.SLOT_NAMES[i], value = i } end
-    openPick(self, items, pickAnd(function(v) F.inv = v or nil end))
-  end)
-  fb.slot:SetPoint("LEFT", fr, "LEFT", 268, 0)
-  fb.quality = filterBtn(fr, 84, "Quality", function(self)
-    local items = {}
-    for i, q in ipairs(QUALS) do items[i] = { text = q[1], value = q[2], q = q[2] } end
-    openPick(self, items, pickAnd(function(v) F.qmin = v end))
-  end)
-  fb.quality:SetPoint("LEFT", fr, "LEFT", 352, 0)
-  lab("Req.", 444)
-  fb.reqLo = numBox(fr, 26, 1, 60, function() return F.reqLo end, function(v) F.reqLo = v end, true, 12)
-  fb.reqLo:SetPoint("LEFT", fr, "LEFT", 474, 0)
-  local dash = ui.text(fr, 12, "body")
-  dash:SetText("-")
-  dash:SetPoint("LEFT", fr, "LEFT", 504, 0)
-  fb.reqHi = numBox(fr, 26, 1, 60, function() return F.reqHi end, function(v) F.reqHi = v end, true, 12)
-  fb.reqHi:SetPoint("LEFT", fr, "LEFT", 514, 0)
-  ui.tip(fb.reqLo, function() return "Required level from. Empty: any. Sends nothing." end)
-  ui.tip(fb.reqHi, function() return "Required level up to. Empty: any. Sends nothing." end)
-  lab("Suffix", 548)
-  fb.sfx = filterBtn(fr, 140, "The suffix", function(self)
-    local items = { { text = "Any", value = false }, { text = "No suffix", value = "0" } }
-    for _, s in ipairs(QF.suffixes()) do items[#items + 1] = { text = s, value = s } end
-    openPick(self, items, pickAnd(function(v) F.sfx = v or nil end))
-  end)
-  fb.sfx:SetPoint("LEFT", fr, "LEFT", 592, 0)
-
-  local gb = CreateFrame("Frame", nil, p)
-  gb:SetPoint("TOPLEFT", 0, -128)
-  gb:SetSize(760, 28)
-  P.groupBar = gb
-  gb.back = ui.btn(gb, "link", nil, 16, "< All groups", function() V.open, V.view, V.note = nil, "groups", nil; refilter(); refresh() end)
-  gb.back:SetPoint("LEFT", gb, "LEFT", 12, 0)
-  ui.tip(gb.back, function() return "Back to the groups. Sends nothing." end)
-  gb.chip = ui.chip(gb, 26, 12, 8)
-  gb.chip:SetPoint("LEFT", gb.back, "RIGHT", 10, 0)
-  gb.chip:SetScript("OnClick", function() V.open, V.view, V.note = nil, "groups", nil; refilter(); refresh() end)
-  ui.tip(gb.chip, function() return "Clears this group: back to every group. Sends nothing." end)
-  gb.words = ui.text(gb, 12, "sec")
-  gb.words:SetPoint("LEFT", gb.chip, "RIGHT", 10, 0)
-
-  -- Where the flips are: the groups table and the preview
-  P.groups = ui.makeTable(p, { cols = { { "Where the flips are: type · slot · quality · required level" }, { "Underpriced", 96 },
-      { "Total profit", 112 }, { "", 28 } }, rows = 6, h = 44, icon = 30, head = 24, headFont = FONTS[12][1], hl = "hover",
-    items = function() return L.groups end,
-    make = function(r)
-      selFill(r)
-      r.name:ClearAllPoints()
-      r.name:SetPoint("TOPLEFT", 48, -6)
-      r.name:SetFontObject(FONTS[14][2])
-      r.name:SetTextColor(ui.rgb(C.body))
-      r.best = ui.line(r, FONTS[12][2])
-      r.best:SetTextColor(ui.rgb(C.sec))
-      r.best:SetPoint("TOPLEFT", 48, -25)
-      r.n = ui.text(r, 16, "white")
-      r.n:SetPoint("TOP", r, "TOPRIGHT", -200, -4)
-      r.nSub = ui.text(r, 12, "sec")
-      r.nSub:SetText("underpriced")
-      r.nSub:SetPoint("TOP", r, "TOPRIGHT", -200, -24)
-      r.total = ui.text(r, 14, "white")
-      r.total:SetPoint("TOPRIGHT", r, "TOPRIGHT", -36, -6)
-      r.totalSub = ui.text(r, 12, "sec")
-      r.totalSub:SetText("about, in total")
-      r.totalSub:SetPoint("TOPRIGHT", r, "TOPRIGHT", -36, -25)
-      r.arrow = ui.text(r, 14, "gold")
-      r.arrow:SetText(">")
-      r.arrow:SetPoint("RIGHT", r, "RIGHT", -12, 0)
-      r.badge = ui.badge(r, "notin", 20)
-      r.badge.kind = "notin"
-      r.badges = { r.badge }
-    end,
-    fill = function(r, gr)
-      local e = gr.best
-      r.icon:SetTexture(C_Item.GetItemIconByID(e.id) or "Interface\\Icons\\INV_Misc_QuestionMark")
-      r.border:SetVertexColor(qcolor(e.q))
-      local title = titleOf(gr.g)
-      r.badge.on = hasSearches() and gr.notIn > 0
-      if r.badge.on then
-        local x
-        for _, i in ipairs(gr.ideas) do if i.fs == "," then x = x or i end end
-        r.badge:set(gr.notIn == gr.n and "Not in your searches" or (gr.notIn .. " not in your searches"), notInWhy(x))
-      end
-      local w = fitLine(r.name, title, r.badges, 426, { "notin" })
-      placeBadges(r, 48 + w + 6, -3)
-      fitText(r.best, "Best: " .. ideaName(e) .. " at " .. pctOf(e.p, e.v) .. "% of fair, " .. QF.money(e.gain - e.p, "signed"), 426)
-      r.n:SetText(count(gr.n))
-      r.total:SetText(ui.signed(gr.total))
-      setSel(r, V.sel.groups == gr.g)
-    end,
-    click = function(gr) V.note = nil; V.sel.groups = gr.g; refresh() end,
-    tip = function(gr)
-      GameTooltip:SetText(titleOf(gr.g) .. ": " .. gr.n .. " underpriced, about " .. QF.money(gr.total, "signed")
-        .. " in total. Click to preview; Open all lists them. Sends nothing.", 1, 1, 1, 1, true)
-      return true
-    end })
-  P.groups:SetPoint("TOPLEFT", 12, -160)
-  P.groups:SetWidth(736)
-  scrollTrack(P.groups, 24, 6, 44, function() return L.groups end)
-
-  local pv = ui.inset(p)
-  P.preview = pv
-  pv:SetPoint("TOPLEFT", 12, -454)
-  pv:SetSize(736, 152)
-  pv.items = {}
-  pv.title = ui.text(pv, 14, "gold")
-  pv.title:SetPoint("TOPLEFT", 10, -12)
-  pv.snipe = ui.btn(pv, "secondary", 96, 28, "Snipe it", function() local e = selected("preview", pv.items); if e then snipeIt(e) end end)
-  pv.snipe:SetPoint("TOPRIGHT", -8, -5)
-  ui.tip(pv.snipe, ahTip("Checks the selected idea's live price with its item search and gets Buy ready in Snipe. Sends 1 search."))
-  pv.open = ui.btn(pv, "link", nil, 16, "Open all >", function()
-    V.note, V.open, V.view, V.sel.under = nil, V.sel.groups, "under", nil
-    refilter(); refresh()
-  end)
-  pv.open:SetPoint("RIGHT", pv.snipe, "LEFT", -10, 0)
-  ui.tip(pv.open, function() return "Lists every idea of this group. Sends nothing." end)
-  pv.rows = ui.makeTable(pv, { cols = { {}, { nil, 96 }, { nil, 76 }, { nil, 92 } }, rows = 3, h = 28, icon = 20, hl = "hover",
-    items = function() return pv.items end,
-    make = function(r)
-      selFill(r)
-      r.name:ClearAllPoints()
-      r.name:SetPoint("LEFT", r, "LEFT", 32, 0)
-      r.name:SetFontObject(FONTS[14][2])
-      r.cells[2]:SetWidth(96)
-      r.cells[2]:SetFontObject(FONTS[14][2])
-      r.cells[4]:SetFontObject(FONTS[14][2])
-      r.vchip = ui.vchip(r)
-      r.vchip:SetPoint("CENTER", r, "RIGHT", -(4 + 92 + 4 + 38), 0)
-      makeBadges(r, 20)
-    end,
-    fill = function(r, e)
-      r.icon:SetTexture(C_Item.GetItemIconByID(e.id) or "Interface\\Icons\\INV_Misc_QuestionMark")
-      r.border:SetVertexColor(qcolor(e.q))
-      r.name:SetTextColor(qcolor(e.q))
-      setBadges(r, e)
-      local w = fitLine(r.name, ideaName(e), r.badges, 440, DROP)
-      placeBadges(r, 32 + w + 6, -4)
-      r.cells[2]:SetText(m(e.p, "price"))
-      r.vchip:set(Core.band(e.p, e.v))
-      r.cells[4]:SetText(ui.signed(e.gain - e.p))
-      setSel(r, V.sel.preview == e.key)
-    end,
-    click = function(e) V.note = nil; V.sel.preview = e.key; liveFair(e); refresh() end,
-    tip = function(e)
-      GameTooltip:SetText(ideaName(e) .. " · " .. m(e.p, "price") .. " at your last scan · " .. pctOf(e.p, e.v) .. "% of fair value. "
-        .. "Select it, then Snipe it checks it live (1 search).", 1, 1, 1, 1, true)
-      return true
-    end })
-  pv.rows:SetPoint("TOPLEFT", 0, -37)
-  pv.rows:SetWidth(736)
-
-  -- Underpriced: Snipe's table and the detail strip
-  local HT = { "Every underpriced idea in your last scan, best profit first.", "The cheapest listing of this item and suffix at your last scan.",
-    "What this item usually sells for: the same fair value Sell, Snipe and the tooltip show.",
-    "The price as a share of fair value.", "What you'd keep if it sells at fair value, after the AH cut and about one lost deposit." }
-  P.under = ui.makeTable(p, { cols = { { "Item", nil, HT[1] }, { "Price", 106, HT[2] }, { "Fair value", 104, HT[3] },
-      { "% of fair", 70, HT[4] }, { "Profit", 88, HT[5] } }, gap = 0, pad = 16, rows = 6, h = 38, icon = 30, head = 26,
-    headFont = FONTS[12][1], nameFont = FONTS[14][2], cellFont = FONTS[14][2], hl = "hover", items = function() return L.under end,
+  -- rows 128-382: Steals (Snipe's table look)
+  local HT = { "Steals in your last scan, best profit first: under their resale value, not flooded, a suffix that sells.",
+    "The cheapest listing of this item and suffix at your last scan.",
+    "What a copy bought now relists and sells for: its sales, else the cheapest copy a buyer has instead. Never over fair value.",
+    "The price as a share of its resale value.", "What you'd keep if it sells at its resale value, after the AH cut and about one lost deposit." }
+  P.steals = ui.makeTable(p, { cols = { { "Item", nil, HT[1] }, { "Price", 106, HT[2] }, { "Resale", 104, HT[3] },
+      { "% of resale", 80, HT[4] }, { "Profit", 88, HT[5] } }, gap = 0, pad = 16, rows = 6, h = 38, icon = 30, head = 26,
+    headFont = FONTS[12][1], nameFont = FONTS[14][2], cellFont = FONTS[14][2], hl = "hover",
+    items = function() return V.showLeft and L.leftSorted or L.steals end,
     make = function(r)
       selFill(r)
       r.icon:SetPoint("LEFT", r, "TOPLEFT", 5, -19)
       r.name:ClearAllPoints()
       r.name:SetPoint("TOPLEFT", 42, -4)
-      makeBadges(r, 20)
-      r.meta = ui.line(r, FONTS[12][2])
-      r.meta:SetTextColor(ui.rgb(C.sec))
-      r.cells[3]:SetPoint("RIGHT", r, "TOPLEFT", 522, -19)
+      r.badges = {}
+      for _, x in ipairs(BADGE) do
+        local b = ui.badge(r, x[2], 20)
+        b.kind = x[1]
+        r.badges[#r.badges + 1] = b
+      end
+      r.line2 = ui.line(r, FONTS[12][2])
+      r.line2:SetTextColor(ui.rgb(C.sec))
+      r.line2:SetPoint("TOPLEFT", 42, -21)
+      r.cells[3]:SetPoint("RIGHT", r, "TOPLEFT", 512, -19)
       r.cells[3]:SetWidth(64)
       r.cells[3]:SetTextColor(ui.rgb(C.body))
       r.pips = ui.pips(r)
-      r.pips:SetPoint("LEFT", r, "TOPLEFT", 528, -19)
+      r.pips:SetPoint("LEFT", r, "TOPLEFT", 518, -19)
       r.vchip = ui.vchip(r)
-      r.vchip:SetPoint("CENTER", r, "TOPLEFT", 597, -19)
+      r.vchip:SetPoint("CENTER", r, "TOPLEFT", 586, -19)
     end,
     fill = function(r, e)
       r.icon:SetTexture(C_Item.GetItemIconByID(e.id) or "Interface\\Icons\\INV_Misc_QuestionMark")
       r.border:SetVertexColor(qcolor(e.q))
       r.name:SetTextColor(qcolor(e.q))
-      fitText(r.name, ideaName(e), 296)
-      r.name:SetWidth(math.min(296, r.name:GetStringWidth()))
-      setBadges(r, e)
-      local bw = 0
-      for _, b in ipairs(r.badges) do if b.on then bw = bw + 6 + b:GetWidth() end end
-      local low = bw > 0 and 42 + r.name:GetWidth() + bw > 344 -- past x 344 the badges move to line 2 (Snipe's rule)
-      local x = placeBadges(r, low and 42 or 42 + r.name:GetWidth() + 6, low and -20 or -2, low and 18 or 20)
-      local mx = low and x or 42
-      fitText(r.meta, metaOf(e), 344 - mx)
-      r.meta:ClearAllPoints()
-      r.meta:SetPoint("TOPLEFT", mx, -21)
-      r.meta:SetWidth(math.max(1, math.min(r.meta:GetStringWidth(), 344 - mx)))
+      local on, words, tips = badgeTips(e)
+      for _, b in ipairs(r.badges) do
+        b.on = on[b.kind] == true
+        if b.on then b:set(words[b.kind], tips[b.kind]) end
+      end
+      local w = fitLine(r.name, ideaName(e), r.badges, 292, DROP)
+      placeBadges(r, r.badges, 42 + w + 6, -2)
+      cut(r.line2, V.showLeft and ("Left out: " .. gateWords(e, e.gate)) or ("Resale: " .. reasonOf(e)), 292)
       r.cells[2]:SetText(m(e.p, "price"))
-      r.cells[3]:SetText(m(e.v))
-      r.pips:set(({ Thin = 1, Some = 2, Solid = 3 })[e.ev])
-      r.vchip:set(Core.band(e.p, e.v))
-      r.cells[4]:SetText("")
-      r.cells[5]:SetText(ui.signed(e.gain - e.p))
-      setSel(r, V.sel.under == e.key)
+      r.pips:SetShown(e.r ~= nil)
+      r.vchip:SetShown(e.r ~= nil)
+      if e.r then
+        r.cells[3]:SetText(m(e.r))
+        r.pips:set(EVN[e.rEv])
+        r.vchip:set(Core.band(e.p, e.r))
+        r.cells[4]:SetText("")
+        r.cells[5]:SetText(ui.signed(e.profit))
+      else -- only a left-out row: no resale, so no share and no profit
+        r.cells[3]:SetText("-"); r.cells[4]:SetText("-"); r.cells[5]:SetText("-")
+      end
+      setSel(r, V.sel[V.showLeft and "left" or "steals"] == e.key)
     end,
-    click = function(e) V.note = nil; V.sel.under = e.key; liveFair(e); refresh() end,
-    tip = function(e, r) return idleTip(e, r) end })
-  P.under:SetPoint("TOPLEFT", 12, -160)
-  P.under:SetWidth(736)
-  P.under.heads[1]:SetPoint("LEFT", P.under, "TOPLEFT", 43, -14)
-  P.under.heads[4]:ClearAllPoints()
-  P.under.heads[4]:SetPoint("CENTER", P.under, "TOPLEFT", 3 + 597, -14)
-  scrollTrack(P.under, 26, 6, 38, function() return L.under end)
+    click = function(e) V.note = nil; V.sel[V.showLeft and "left" or "steals"] = e.key; refresh() end,
+    tip = function(e) return rowTip(e) end })
+  P.steals:SetPoint("TOPLEFT", 12, -128)
+  P.steals:SetWidth(736)
+  P.steals.heads[1]:SetPoint("LEFT", P.steals, "TOPLEFT", 43, -14)
+  P.steals.heads[4]:ClearAllPoints()
+  P.steals.heads[4]:SetPoint("CENTER", P.steals, "TOPLEFT", 3 + 586, -14)
+  scrollTrack(P.steals, 26, 6, 38, function() return V.showLeft and L.leftSorted or L.steals end)
 
-  local d = ui.inset(p)
-  P.detail = d
-  d:SetPoint("TOPLEFT", 12, -422)
-  d:SetSize(736, 144)
-  d.ruler = ui.ruler(d, 440)
-  d.ruler:SetPoint("TOPLEFT", 6, 0)
-  d.verdict = ui.text(d, 12, "white")
-  d.verdict:SetPoint("TOPLEFT", 6, -80)
-  d.verdict:SetWidth(440)
-  d.verdict:SetJustifyH("LEFT")
-  d.verdict:SetWordWrap(true)
-  d.verdict:SetMaxLines(2)
-  d.fair = ui.text(d, 14, "body")
-  d.fair:SetPoint("TOPLEFT", 458, -4)
-  d.pips = ui.pips(d)
-  d.pips:SetPoint("LEFT", d.fair, "RIGHT", 6, 0)
-  d.ev = ui.text(d, 12, "sec")
-  d.ev:SetPoint("LEFT", d.pips, "RIGHT", 6, 0)
-  d.src = ui.text(d, 12, "sec")
-  d.src:SetPoint("TOPLEFT", 458, -24)
-  d.src:SetWidth(270)
-  d.src:SetJustifyH("LEFT")
-  d.src:SetWordWrap(true)
-  d.src:SetMaxLines(3)
-  d.snipe = ui.btn(d, "primary", 130, 44, "Snipe it", function() local e = selected("under", L.under); if e then snipeIt(e) end end)
-  d.snipe:SetPoint("TOPLEFT", 458, -86)
-  ui.tip(d.snipe, ahTip("Checks this idea's live price with its item search and gets Buy ready in Snipe. Sends 1 search."))
-  d.save = ui.btn(d, "secondary", 132, 30, "Save as search", function() local e = selected("under", L.under); if e then saveAs(e, e.sfx) end end)
-  d.save:SetPoint("TOPLEFT", 598, -93)
-  ui.tip(d.save, function()
-    return QF.ahOpen and "Opens the search editor with this idea's type, slot, quality, levels and suffix filled in. Nothing is saved until you press Save. Sends nothing."
-      or "Open the Auction House: the editor lives on the Snipe tab."
+  -- row 388-404: the left-out link
+  P.leftLink = ui.btn(p, "link", nil, 16, "Show the ones left out (0)", function()
+    V.note, V.showLeft = nil, not V.showLeft
+    if V.showLeft then sortLeft() end
+    P.steals.offset = 0
+    refresh()
+  end)
+  P.leftLink:SetPoint("TOPLEFT", 12, -388)
+  ui.tip(P.leftLink, function()
+    return "Left out: " .. #L.left .. " of " .. L.under .. " underpriced listings: " .. gateCounts() .. ". Sends nothing."
   end)
 
-  -- Price gaps: the table and the detail
-  P.gaps = ui.makeTable(p, { cols = { { "Item" }, { "Buy all for", 98 }, { "Relist at", 104 }, { "Listings", 70 }, { "Profit", 96 } },
-    gap = 0, pad = 16, rows = 3, h = 38, icon = 30, head = 26, headFont = FONTS[12][1], nameFont = FONTS[14][2],
-    cellFont = FONTS[14][2], hl = "hover", items = function() return L.gaps end,
-    make = function(r)
-      selFill(r)
-      r.icon:SetPoint("LEFT", r, "TOPLEFT", 5, -19)
-      r.name:ClearAllPoints()
-      r.name:SetPoint("TOPLEFT", 42, -4)
-      r.meta = ui.line(r, FONTS[12][2])
-      r.meta:SetTextColor(ui.rgb(C.sec))
-      r.meta:SetPoint("TOPLEFT", 42, -21)
-      r.cells[3]:SetTextColor(ui.rgb(C.body))
-    end,
-    fill = function(r, x)
-      local e, g = x.e, x.gap
-      r.icon:SetTexture(C_Item.GetItemIconByID(e.id) or "Interface\\Icons\\INV_Misc_QuestionMark")
-      r.border:SetVertexColor(qcolor(e.q))
-      r.name:SetTextColor(qcolor(e.q))
-      fitText(r.name, ideaName(e), 296)
-      r.name:SetWidth(math.min(296, r.name:GetStringWidth()))
-      local ps = { e.p, e.p2, e.p3 }
-      local slot = e.inv and e.inv > 0 and C_Item.GetItemInventorySlotInfo(e.inv)
-      local p2 = {}
-      if slot and slot ~= "" then p2[#p2 + 1] = slot end
-      if e.req then p2[#p2 + 1] = "Req. " .. e.req elseif e.ilvl then p2[#p2 + 1] = "ilvl " .. e.ilvl end
-      p2[#p2 + 1] = g.k .. " at " .. m(ps[1], "price") .. (g.k > 1 and ("-" .. m(ps[g.k], "price")) or "") .. ", next " .. m(g.next, "price")
-      fitText(r.meta, table.concat(p2, " · "), 330)
-      r.meta:SetWidth(math.max(1, math.min(r.meta:GetStringWidth(), 330)))
-      r.cells[2]:SetText(m(g.buy, "price"))
-      r.cells[3]:SetText(m(g.relist, "price"))
-      r.cells[4]:SetText("×" .. g.k)
-      r.cells[5]:SetText(ui.signed(g.profit))
-      setSel(r, V.sel.gaps == x.key)
-    end,
-    click = function(x) V.note = nil; V.sel.gaps = x.key; refresh() end,
-    tip = function(x)
-      GameTooltip:SetText(ideaName(x.e) .. ": " .. gapStory(x.e, x.gap) .. " Click to see it below. Sends nothing.", 1, 1, 1, 1, true)
-      return true
-    end })
-  P.gaps:SetPoint("TOPLEFT", 12, -160)
-  P.gaps:SetWidth(736)
-
-  local gd = ui.inset(p)
-  P.gapDetail = gd
-  gd:SetPoint("TOPLEFT", 12, -308)
-  gd:SetSize(736, 240)
-  gd.name = ui.text(gd, 14, "gold")
-  gd.name:SetPoint("TOPLEFT", 12, -10)
-  gd.story = ui.text(gd, 12, "body")
-  gd.story:SetPoint("TOPLEFT", 12, -34)
-  gd.story:SetWidth(712)
-  gd.story:SetJustifyH("LEFT")
-  gd.story:SetWordWrap(true)
-  gd.story:SetMaxLines(2)
-  gd.ladder = {}
-  for i = 1, 4 do
-    local l = {}
-    l.tag = ui.badge(gd, "yours", 18)
-    l.tag:SetPoint("TOPLEFT", 12, -(72 + (i - 1) * 20 + 1))
-    l.money = ui.text(gd, 14, "white")
-    l.money:SetPoint("TOPLEFT", 110, -(72 + (i - 1) * 20 + 2))
-    l.note = ui.text(gd, 12, "sec")
-    l.note:SetPoint("LEFT", l.money, "RIGHT", 10, 0)
-    gd.ladder[i] = l
-  end
-  gd.sum = ui.text(gd, 12, "sec")
-  gd.sum:SetPoint("TOPLEFT", 12, -158)
-  gd.sum:SetWidth(712)
-  gd.sum:SetJustifyH("LEFT")
-  gd.snipe = ui.btn(gd, "primary", 130, 44, "Snipe it", function() local x = selected("gaps", L.gaps); if x then snipeIt(x.e, x.gap) end end)
-  gd.snipe:SetPoint("TOPLEFT", 12, -184)
-  ui.tip(gd.snipe, ahTip("Checks this item's live listings with its item search and gets Buy ready for the cheapest. Sends 1 search."))
-  gd.note = ui.text(gd, 12, "sec")
-  gd.note:SetText("Snipe it gets Buy ready for the cheapest; press it again after each buy.")
-  gd.note:SetPoint("LEFT", gd.snipe, "RIGHT", 12, 0)
-
-  -- Sells fast: the table and its bar
-  P.sells = ui.makeTable(p, { cols = { { "Sells fast: type · slot · quality · required level" }, { "Typical sale", 104 },
-      { "Cheapest at last scan", 140 } }, rows = 6, h = 44, icon = 30, head = 24, headFont = FONTS[12][1], cellFont = FONTS[14][2],
-    hl = "hover", items = function() return L.sells end,
-    make = function(r)
-      selFill(r)
-      r.icon:Hide(); r.border:Hide()
-      r.name:ClearAllPoints()
-      r.name:SetPoint("TOPLEFT", 12, -6)
-      r.name:SetFontObject(FONTS[14][2])
-      r.name:SetTextColor(ui.rgb(C.body))
-      r.words = ui.line(r, FONTS[12][2])
-      r.words:SetTextColor(ui.rgb(C.sec))
-      r.words:SetPoint("TOPLEFT", 12, -25)
-      r.cells[2]:SetWidth(104)
-    end,
-    fill = function(r, gr)
-      fitText(r.name, (titleOf(gr.g)), 480)
-      r.name:SetWidth(math.max(1, math.min(480, r.name:GetStringWidth())))
-      fitText(r.words, gr.words, 480)
-      r.cells[2]:SetText(m(gr.typical, "price"))
-      local lo = cheapestOf(gr.g)
-      r.cells[3]:SetText(lo and m(lo, "price") or "-")
-      setSel(r, V.sel.sells == gr.g)
-    end,
-    click = function(gr) V.note = nil; V.sel.sells = gr.g; refresh() end,
-    tip = function(gr)
-      GameTooltip:SetText(titleOf(gr.g) .. ": " .. gr.words .. ". Click to see it below. Sends nothing.", 1, 1, 1, 1, true)
-      return true
-    end })
-  P.sells:SetPoint("TOPLEFT", 12, -160)
-  P.sells:SetWidth(736)
-  local sb = ui.inset(p)
-  P.sellsBar = sb
-  sb:SetPoint("TOPLEFT", 12, -454)
-  sb:SetSize(736, 94)
-  sb.title = ui.text(sb, 14, "gold")
-  sb.title:SetPoint("TOPLEFT", 10, -8)
-  sb.search = ui.btn(sb, "secondary", 150, 30, "Search in Snipe", function() local gr = selected("sells", L.sells); if gr then searchIn(gr) end end)
-  sb.search:SetPoint("TOPLEFT", 10, -40)
-  ui.tip(sb.search, function()
-    local gr = selected("sells", L.sells)
-    if not QF.ahOpen then return ui.AH_ONLY end
-    return "Runs a Snipe search for " .. (gr and (titleOf(gr.g)) or "this group") .. " (not saved). Sends 1 search."
-  end)
-  sb.save = ui.btn(sb, "quiet", 130, 28, "Save as search", function()
-    local gr = selected("sells", L.sells)
-    if gr then saveAs(parseGroup(gr.g), F.sfx ~= "0" and F.sfx or nil) end
-  end)
-  sb.save:SetPoint("LEFT", sb.search, "RIGHT", 10, 0)
-  ui.tip(sb.save, function()
-    return QF.ahOpen and "Opens the search editor with this group's type, slot, quality and levels filled in. Nothing is saved until you press Save. Sends nothing."
-      or "Open the Auction House: the editor lives on the Snipe tab."
-  end)
-
+  buildStrip(p) -- rows 410-566
+  buildCards(p) -- rows 128-560 on Search ideas
   P.card = cardOf(p)
   P.footnote = ui.text(p, 12, "sec")
   P.footnote:SetWidth(716)
   P.footnote:SetJustifyH("LEFT")
   P.footnote:SetWordWrap(true)
 
-  -- the shared pick list (8.3)
-  pick = ui.makeTable(p, { cols = { {} }, rows = 8, h = 26, hl = "hover", nameFont = FONTS[12][2],
-    items = function() return pickItems end,
-    make = function(r) r.name:SetPoint("LEFT", r, "TOPLEFT", 10, -13); r.name:SetWidth(180) end,
-    fill = function(r, it)
-      r.name:SetText(it.text)
-      if it.q then r.name:SetTextColor(qcolor(it.q)) else r.name:SetTextColor(ui.rgb(it.off and C.dim or C.body)) end
-    end,
-    click = function(it) if not it.off then pick.apply(it.value) end end })
-  pick:SetFrameStrata("DIALOG")
-  pick:Hide()
-  P.pick = pick
-
-  p:SetScript("OnShow", function() closePick(); ensure(); refresh(true) end)
-  p:SetScript("OnHide", function() closePick() end)
+  p:SetScript("OnShow", function() ensure(); refresh(true) end)
   -- the page's parts by name (the layout preview's paths and the tests read them)
-  p.explainer, p.minProfit, p.views, p.atMost, p.filters, p.groupBar, p.pick = P.explainer, P.minProfit, P.views, P.atMost, fb, gb, pick
-  p.groups, p.preview, p.under, p.detail, p.gaps, p.gapDetail = P.groups, P.preview, P.under, P.detail, P.gaps, P.gapDetail
-  p.sells, p.sellsBar, p.card, p.footnote, p.filterRow = P.sells, P.sellsBar, P.card, P.footnote, P.filterRow
+  p.explainer, p.minProfit, p.sections, p.atMost, p.steals, p.leftLink = P.explainer, P.minProfit, P.sections, P.atMost, P.steals, P.leftLink
+  p.strip, p.buy, p.cards, p.card, p.footnote = P.strip, P.buy, P.cards, P.card, P.footnote
 end
 
+-- A buy logged (9.6): the steal it was leaves Steals; the strip says so. Asks: their items again.
+QF.onLog(function(r)
+  if ASKS[r.e] then return markDirty(r.key and Core.itemIDFromKey(r.key)) end
+  if r.e ~= "buy" or not r.key then return end
+  local id, name = Core.itemIDFromKey(r.key), QF.sfxOfKey(r.key) or "0"
+  for _, e in ipairs(X.byId[id] or NONE) do
+    if e.name == name then
+      e.bought, X.bought[e.key] = true, true
+      V.bought, V.buying, V.failed = { e = e, amt = r.amt }, nil, nil
+    end
+  end
+  if shown() then refresh(true) end
+end)
+
 -- Base names arrive (for an item the scan saved no name of, GetItemInfo asked the client): the rows that showed
--- "Item 12345" fill in, and a saved search's Name text is tested on them again. A burst of names repaints once, in
--- the next frame.
+-- "Item 12345" fill in. A burst of names repaints once, in the next frame.
 local ev = CreateFrame("Frame")
 local function repaint() ev:SetScript("OnUpdate", nil); if shown() then refresh(true) end end
 ev:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 ev:SetScript("OnEvent", function(_, _, id, ok)
-  if ok == false or not id or not X.groupOf[id] or X.names[id] then return end
+  if ok == false or not id or not X.byId[id] or X.names[id] then return end
   X.names[id] = C_Item.GetItemInfo(id)
-  if not X.names[id] then return end
-  local qs = searchQs()
-  for _, e in ipairs(X.byId[id] or NONE) do e.fs = findsOf(e, qs) end
-  for _, e in ipairs(J and J.ids and J.byId[id] or NONE) do e.fs = findsOf(e, qs) end -- a dirty run's new entries (UNIT.show)
-  if shown() then ev:SetScript("OnUpdate", repaint) end
+  if X.names[id] and shown() then ev:SetScript("OnUpdate", repaint) end
 end)
 QF.onAH(function() if shown() then refresh() end end)
+QF.onTarget[#QF.onTarget + 1] = function() if shown() then refresh() end end
+-- Each second: a purchase that did not go through (an error or the 10 s timeout cleared it), Scan now's label.
 ui.onTick[#ui.onTick + 1] = function()
-  if shown() and P.card and P.card:IsShown() and P.card.scan:IsShown() then
+  if V.buying and not ui.pending() then V.failed, V.buying = V.buying, nil end
+  if not shown() then return end
+  if P.card and P.card:IsShown() and P.card.scan:IsShown() then
     local label, on = scanState()
     ui.relabel(P.card.scan, label)
     P.card.scan:SetEnabled(on)
   end
+  if P.strip and P.strip:IsShown() then paintStrip(current()) end
 end

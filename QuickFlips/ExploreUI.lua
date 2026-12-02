@@ -126,19 +126,30 @@ local function decode(j, hk)
   if sim then mark(X.bySim, sim, id) end
   if j.full and (fx.class == 2 or fx.class == 4) then -- listings and seen sales per bucket and for the market
     local keys, _, fl = QF.itemKeys(id, j.c), flood(id)
-    for _, r in ipairs(order) do
+    local function at(k)
+      local b = X.b[k] or { L = 0, S = 0, flL = 0, items = {} }
+      X.b[k] = b
+      return b
+    end
+    for _, r in ipairs(order) do -- listings: the names listed now
       local n = #r.others
       if n > 0 then
-        local seen = 0
-        for _, o in ipairs((keys[r.name] or NONE).outs or NONE) do if o.out == "seen" then seen = seen + 1 end end
-        X.mL, X.mS = X.mL + n, X.mS + seen
+        X.mL = X.mL + n
         local k = bucketOf(fx, r.name)
         if k then
-          local b = X.b[k] or { L = 0, S = 0, flL = 0, items = {} }
-          X.b[k] = b
-          b.L, b.S, b.flL = b.L + n, b.S + seen, b.flL + (fl and n or 0)
+          local b = at(k)
+          b.L, b.flL = b.L + n, b.flL + (fl and n or 0)
           b.items[id] = true
         end
+      end
+    end
+    for name, key in pairs(keys) do -- seen sales: every name, a sold-out one too (sales empty a name's listings)
+      local seen = 0
+      for _, o in ipairs(key.outs or NONE) do if o.out == "seen" then seen = seen + 1 end end
+      if seen > 0 then
+        X.mS = X.mS + seen
+        local k = bucketOf(fx, name)
+        if k then local b = at(k); b.S = b.S + seen end
       end
     end
   end

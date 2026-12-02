@@ -1199,14 +1199,14 @@ T("explore_ideas_cards: the bucket cards, their lines and badges; never padded; 
   ok(X.L.cards[2].score > X.L.cards[1].score, "scores")
   local c = cardBy("Leather 30-39 · good suffixes")
   eq(plain(c.sat.__text), "supply 0.9x usual · prices as usual")
-  ok(fits(c.reason.__text, "12 flips in 12 days · 1 steal now · " .. m(20000, "price") .. " typical profit · sells 12.5 per 100 listed"), plain(c.reason.__text))
-  ok(tipOf(c):find("12 flips in 12 days · 1 steal now · " .. m(20000, "price") .. " typical profit · sells 12.5 per 100 listed", 1, true), "in full in the tooltip")
+  ok(fits(c.reason.__text, "12 flips in 12 days · 1 steal now · " .. m(20000, "price") .. " typical profit · sells 137.5 per 100 listed"), plain(c.reason.__text))
+  ok(tipOf(c):find("12 flips in 12 days · 1 steal now · " .. m(20000, "price") .. " typical profit · sells 137.5 per 100 listed", 1, true), "in full in the tooltip")
   eq(plain(c.sfx.__text), "Suffixes: Bear, Monkey")
   eq(c.badges[1].on, false, "not flooded"); eq(c.badges[2].on, false, "not in a search")
   eq(X.L.cards[1].flips, 12, "house G's 2 flips not counted"); eq(X.L.flips, FLIPS_F)
   local p = cardBy("Plate 50-60 · good suffixes")
   eq(p.badges[2].on, true, "In your searches"); eq(p.badges[2].__shown, true)
-  ok(tipOf(p):find("10 flips in 12 days · 1 steal now · " .. m(46500, "price") .. " typical profit · sells 100.0 per 100 listed", 1, true),
+  ok(tipOf(p):find("10 flips in 12 days · 1 steal now · " .. m(46500, "price") .. " typical profit · sells 350.0 per 100 listed", 1, true),
     "days: one value for the house")
   ok(tipOf(p):find("Your Plate search already finds 100% of what this idea is built on.", 1, true), "the cover tooltip")
   eq(page().cards[3].__shown, false, "never padded")
@@ -1221,7 +1221,7 @@ T("explore_ideas_cards: the bucket cards, their lines and badges; never padded; 
   log[n + 2] = { e = "post", t = NOW - 3000, name = nameOf(9019), amt = 40000, qty = 1, dur = 3, key = "9019", house = "F" }
   log[n + 3] = { e = "sold", t = NOW - 2900, name = nameOf(9019), amt = 38000, key = "9019", house = "F" }
   setBox(page().atMost, "60")
-  eq(shownCards(), "Rare weapons 50-60 / Leather 30-39 · good suffixes / Plate 50-60 · good suffixes", "10 flips")
+  eq(shownCards(), "Leather 30-39 · good suffixes / Rare weapons 50-60 / Plate 50-60 · good suffixes", "10 flips")
   eq(plain(cardBy("Rare weapons 50-60").sfx.__text), "Any suffix")
   for _ = 1, 3 do table.remove(log) end
   setBox(page().atMost, "60")

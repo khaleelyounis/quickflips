@@ -1133,9 +1133,9 @@ refresh = function(fresh)
     if L.under > 0 then
       showCard("No steals in your last scan right now", "All " .. L.under .. " underpriced listings were left out: " .. gateCounts()
         .. ". Show the ones left out to see why." .. (rl and ("\n" .. rl) or ""), false, 128, 382)
-    elseif (L.ruleOnly or 0) > 0 then -- the boxes keep them out: lowering them helps, scanning doesn't
+    elseif (L.ruleOnly or 0) > 0 then -- the boxes keep them out: loosening them helps, scanning doesn't
       showCard("No steals in your last scan right now", plural(L.ruleOnly, "listing") .. " under fair value, none at At most "
-        .. math.floor(F.maxPct * 100 + 0.5) .. "% and Min profit " .. math.floor(F.minProfit / 10000) .. "g: lower them to see more.",
+        .. math.floor(F.maxPct * 100 + 0.5) .. "% and Min profit " .. math.floor(F.minProfit / 10000) .. "g: raise At most or lower Min profit to see more.",
         false, 128, 382)
     else
       showCard("No steals in your last scan right now", "Nothing in it is under its fair value with enough data. Scan again later.",

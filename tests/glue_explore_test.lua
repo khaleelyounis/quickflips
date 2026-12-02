@@ -1440,8 +1440,8 @@ T("explore_states: stale at 3 days, running, no steals (both bodies, the Rare an
   X.bought = {}
   -- nothing underpriced
   setBox(page().minProfit, "9999")
-  eq(page().card.body.__text, plural(X.L.ruleOnly, "listing") .. " under fair value, none at At most 25% and Min profit 9999g: lower "
-    .. "them to see more.", "the boxes, not the scan")
+  eq(page().card.body.__text, plural(X.L.ruleOnly, "listing") .. " under fair value, none at At most 25% and Min profit 9999g: raise At "
+    .. "most or lower Min profit to see more.", "the boxes, not the scan")
   ok(X.L.ruleOnly > 0)
   setBox(page().minProfit, "1"); setBox(page().atMost, "60")
   -- no ideas: no flips
@@ -1531,6 +1531,111 @@ T("explore_invalidate: scan done, a live answer (its group only), a post, a buy,
   W.time = NOW; fresh()
   ok(not whole(function() end), "nothing changed: the same pass")
   W.time = NOW; fresh()
+end)
+
+local function jobFrame() -- a pass just started from a tab switch, one unit per frame; nothing else runs an OnUpdate
+  X.stale = true
+  click(tab("Snipe")); click(tab("Explore"))
+  local job
+  for _, f in ipairs(frames) do if f.__scripts.OnUpdate then job = f end end
+  return job, function() within("onupdate", job, job.__scripts.OnUpdate, job, 0.016) end
+end
+local function slowClock() -- one unit per frame
+  local clock, dps = 0, G.debugprofilestop
+  G.debugprofilestop = function() clock = clock + 2.5; return clock end
+  return function() G.debugprofilestop = dps end
+end
+local function judged() -- every entry's key, price, resale and rule-free gate, sorted
+  local t = {}
+  for _, e in ipairs(X.entries) do t[#t + 1] = e.key .. "=" .. e.p .. "," .. tostring(e.r) .. "," .. tostring(e.gate0) end
+  table.sort(t)
+  return table.concat(t, "\n")
+end
+
+T("explore_fresh_c_on_ledger: a unit after the ledger moved mid-pass takes a fresh c and memo; the same ledger keeps it", function()
+  fresh()
+  local undo = slowClock()
+  local _, frame = jobFrame()
+  frame(); frame()
+  local c = X.c
+  frame()
+  eq(X.c, c, "the same ledger: the same c")
+  local realLed = QF.ledger
+  local moved = setmetatable({}, { __index = realLed() })
+  QF.ledger = function() return moved end
+  frame()
+  eq(X.state, "running", "still mid-pass")
+  ok(X.c ~= c, "a fresh c"); ok(X.c.memo ~= c.memo, "and a fresh memo"); eq(X.c.led, moved)
+  local c2 = X.c
+  frame()
+  eq(X.c, c2, "kept while the ledger stays")
+  QF.ledger = realLed
+  undo(); pump()
+  eq(X.state, "done")
+end)
+
+T("explore_event_mid_pass: a live answer during a pass: the pass ends, then its group; the old rows stay; no key twice; a whole pass's entries", function()
+  fresh()
+  local undo = slowClock()
+  local job, frame = jobFrame()
+  frame() -- the start unit: new tables
+  for _ = 1, 20000 do if entry("9001|of the Monkey") then break end frame() end -- judged by this pass
+  eq(X.state, "running")
+  QF.recordLive(9001, "of the Monkey", { 50000, 52000 }, 2) -- the next copy up: a higher resale
+  eq(X.state, "running"); ok(next(X.dirty) ~= nil, "only marked")
+  for _ = 1, 20000 do if X.state ~= "running" then break end frame() end
+  eq(X.state, "done", "the pass ended")
+  local atEnd, rows = judged(), keysShown()
+  ok(rows ~= "", "its steals shown")
+  ok(job.__scripts.OnUpdate ~= nil, "then the dirty run")
+  frame()
+  ok(job.__scripts.OnUpdate ~= nil, "the dirty run still running")
+  eq(page().card.__shown, false, "no progress card"); eq(keysShown(), rows, "the old rows stay")
+  for _ = 1, 20000 do if not job.__scripts.OnUpdate then break end frame() end
+  undo()
+  local seen, twice = {}, nil
+  for _, e in ipairs(X.entries) do if seen[e.key] then twice = e.key end; seen[e.key] = true end
+  eq(twice, nil, "no key twice")
+  local after = judged()
+  ok(after ~= atEnd, "the dirty run judged the answer the pass had missed")
+  X.stale = true; show()
+  eq(judged(), after, "the same entries as a whole pass")
+  QF.db.live.F = {}; QF.fairChanged()
+  fresh()
+end)
+
+T("explore_late_name: an uncached item's row reads Item N, then its name one frame after GET_ITEM_INFO_RECEIVED; a burst repaints once", function()
+  fresh()
+  local keys = {}
+  for k in keysShown():gmatch("[^,]+") do keys[#keys + 1] = k end
+  local k1, k2
+  for _, k in ipairs(keys) do
+    if not k1 then k1 = k elseif Core.itemIDFromKey(k) ~= Core.itemIDFromKey(k1) then k2 = k; break end
+  end
+  ok(k1 and k2, "two steals of two items")
+  local ids = { tonumber(k1:match("^%d+")), tonumber(k2:match("^%d+")) }
+  local saved = {}
+  for i, id in ipairs(ids) do saved[i] = { W.items[id].name, QF.db.names[id] }; W.items[id].name, QF.db.names[id] = nil, nil end
+  X.stale = true; show()
+  local function nameOfRow(k) return plain(rowOf(k).name.__text) end
+  local sfx1 = rowOf(k1).item.sfx
+  eq(nameOfRow(k1), "Item " .. ids[1] .. (sfx1 and (" " .. sfx1) or ""), "nameless")
+  for i, id in ipairs(ids) do W.items[id].name = saved[i][1] end
+  local P, n = page(), 0
+  local real = P.steals.refresh
+  P.steals.refresh = function(...) n = n + 1; return real(...) end
+  fire("GET_ITEM_INFO_RECEIVED", ids[1], false); pump(1)
+  eq(n, 0, "a failed load: nothing"); eq(X.names[ids[1]], nil)
+  fire("GET_ITEM_INFO_RECEIVED", ids[1], true); fire("GET_ITEM_INFO_RECEIVED", ids[2], true)
+  eq(n, 0, "not in the event")
+  ok(nameOfRow(k1):find("^Item "), "still Item N before the frame")
+  pump(1)
+  P.steals.refresh = real
+  eq(n, 1, "a burst repaints once")
+  eq(nameOfRow(k1), saved[1][1] .. (sfx1 and (" " .. sfx1) or ""), "named in the next frame")
+  eq(X.names[ids[2]], saved[2][1], "the other name kept")
+  for i, id in ipairs(ids) do QF.db.names[id] = saved[i][2] end
+  fresh()
 end)
 
 T("explore_sends_nothing: the section switch, rows, the link, the boxes, hovers, the cards' hovers", function()

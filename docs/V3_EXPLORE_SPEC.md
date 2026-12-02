@@ -414,7 +414,7 @@ Badges (display order; dropped when short of room in this order: quality, N list
 | `Good suffix` | `vendor` (green) | `cls == "good"` | "of the Knight sells well on plate: 1.3x the item's usual price (11 sales)." (or "... asks run 1.2x the item's usual price (40 listings)" when classed by factor) |
 | `Rare` / `Epic` | **new** `rare` (`0a1830`, `1f4a80`, `5aa8ff`) / **new** `epic` (`1e0a2e`, `5e2a8a`, `c88cff`) | q 3 / 4 | "A Rare item: judged on its price; any suffix but a bad one." |
 | `3 listed` | `crowd` | `n >= 2` | "3 listed by other sellers at your last scan, from 4g 00s. More copies at once can be slow to resell." |
-| `Supply up` / `Supply 1.8x` | **new** `supply` (`2a1200`, `7a3600`, `ff9a40`, a deeper amber than `crowd`) | `ratio >= 1.25` ("Supply 1.8x" from 1.5x: a Rare or Epic is not left out as flooded) | "This item has 1.3x its usual share of listings: it may resell slower." |
+| `Supply up` / `Supply 1.8x` | **new** `supply` (`2a1200`, `7a3600`, `ff9a40`, a deeper amber than `crowd`) | `ratio >= 1.25` ("Supply 1.8x" from 1.5x; an item with under 10 listed is not flooded, so a steal can carry it) | "This item has 1.3x its usual share of listings: it may resell slower." |
 `uncollected` keeps its Snipe meaning only. Strip saturation line (fits the 428 px column): "2 listed · supply 1.1x usual · prices 5% under usual" (each part only when known; "supply: too few days of data").
 
 ### 12.2 Search ideas
@@ -446,7 +446,7 @@ The first steal is selected automatically (no request). Room checks: strip right
 | Scan older than 2 days (`Core.snapFresh` false) | "Your last scan is too old" / as 0.3 | Scan now |
 | Pass running | "Reading your last scan" / "41%. It sends nothing; steals and ideas show when it ends." | none |
 | No steals, some left out | "No steals in your last scan right now" / "All 521 underpriced listings were left out: 154 at the vendor price, 116 with a bad or average suffix, ... Show the ones left out to see why." plus the Rare and Epic line when any were underpriced (counts as the left-out tooltip, 8.5) (card y 128-382; the link stays) | none |
-| No steals, only your boxes keep them out | "No steals in your last scan right now" / "12 listings under fair value, none at At most 60% and Min profit 1g: lower them to see more." | none |
+| No steals, only your boxes keep them out | "No steals in your last scan right now" / "12 listings under fair value, none at At most 60% and Min profit 1g: raise At most or lower Min profit to see more." | none |
 | No steals, nothing underpriced | "No steals in your last scan right now" / "Nothing in it is under its fair value with enough data. Scan again later." | none |
 | No search ideas | "No search ideas yet" / "An idea needs 10 of your own flips in one group within 14 days, or steals in it now (3, or 2 where it sells as fast as the market). It also needs sales seen in the group, and a flooded group needs the 10 flips. Your flips in 14 days: 12." plus the Rare and Epic line ("Rare and Epic: 35 underpriced in this scan, 0 steals (left out: ...)." ) | none |
 | AH closed (floating panel) | not a card: everything reads; Check now, Buy and Edit first disabled ("Open the Auction House"); Add to Snipe works | - |
@@ -525,6 +525,9 @@ Fixture: the 0.3 Plate mockup items plus a 2H weapon with a horrible suffix at t
 | `explore_edges` | AH closed Check now; left-out gate words; meta and why lines; exactly 3 prior days: no price ratio, the cards' supply "too few days of data" (4 days: a number) |
 | `explore_ideas_edges` | the steals-only bar, the score's caps and the card pick edges |
 | `explore_invalidate` | scan done, live answer (dirty group only), post log, new day, 3 h, house, opt.sim (kept 0.3 tests, adapted) |
+| `explore_fresh_c_on_ledger` | the ledger moving mid-pass gives the next unit a fresh `c` and memo; the same ledger keeps it (kept 0.3 test, adapted) |
+| `explore_event_mid_pass` | a live answer after its item was judged in a pass: the pass ends, then its group's dirty run; the old rows stay shown (no progress card); no key twice; the final entries equal a fresh whole pass (kept 0.3 test, adapted) |
+| `explore_late_name` | an uncached item's row reads "Item N ..."; a failed load changes nothing; its name shows one frame after `GET_ITEM_INFO_RECEIVED`, and a burst of names repaints once |
 | `explore frames are made once`, `audit` | kept: no frame created on refresh; no rule 1/2 violation, AuctionHouseFrame untouched, only allowed globals |
 | `snipe_rows_unchanged`, `snipe_it_same_suffix_only`, `snipe_explore_card` | kept: Snipe rows and Price check arm as before (no `judge`); the suffix filter; the From Explore card |
 | `caps_still_work` | adapted to Explore's Buy; the Ledger card's Spent today line |
@@ -545,6 +548,7 @@ Fixture: the 0.3 Plate mockup items plus a 2H weapon with a horrible suffix at t
 | Card pick | the steals-only bar dropped (3 -> 2, `w >= 1` dropped); seen sales not required | `explore_ideas_edges` |
 | Bought | `X.bought` wiped every pass; the auction-id match dropped (event or log); the purchase event ignored | `explore_bought_lasts` |
 | Check now | the last answer's `e.judged` kept on a new Check now | `explore_check_again` |
+| Job (7.1, 11) | no fresh `c` when the ledger moves; events during a pass never re-run; a dirty run keeps its items' old entries; the late name not stored, not repainted, repainted per name, or `ok == false` read as loaded | `explore_fresh_c_on_ledger`, `explore_event_mid_pass`, `explore_late_name` |
 | Supply | 4 -> 3 prior days for the cards' trend or the price ratio; Supply up at `> 1.25`; its number at `> 1.5` | `explore_edges`, `explore_steals_gates` |
 | Words | the `sim` term with the full suffix name; mid called bad; the "it passes" line on a left-out mid | `explore_left_out_toggle`, `explore_steals_gates` |
 | Live re-judge (2) | re-judged only while armed; 120 s dropped from the strip's money | `explore_live_gates` |
@@ -666,7 +670,7 @@ Version 0.4.0 is set by `release.ps1 -Version 0.4.0` (TOC and README.txt) only a
 | Id | Result | Where / why |
 |---|---|---|
 | realdata-B1 | fixed | 5.5: same-or-better by class only; 3 steals on the real file |
-| realdata-M1 | open | mid suffixes still pass (18.9); good only for Uncommon is put to the owner |
+| realdata-M1 | fixed | 8.2: an Uncommon steal needs a good suffix (ledger 251, 18.9); 15.5 shows 2 good steals |
 | realdata-M2 | fixed | 10.3 steals-only bar; 10.4 "(market N)" |
 | realdata-M3 | kept | 10.3's order (uncovered first) stays; on the real file both cards are covered |
 | realdata-m1 | rejected | the band merge is 18.5, the owner's |

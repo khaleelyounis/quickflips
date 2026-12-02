@@ -1735,6 +1735,8 @@ T("price check: Any suffix arms nothing; no suffix comes back as No suffix", fun
   eq(QF.snipe.target, nil, "nothing armed")
   eq(pc().status.__text, "Checked. Nothing at a price that passes your rule.")
   pprice("1", "50", "00", true)
+  eq(PS().f.name, "?", "the real Data path: no suffix picked"); eq(PS().v.why, "nosfx"); eq(PS().v.rank, 4); eq(PS().v.star, nil)
+  ok(pc().head.line.__text:find("for any suffix: pick one.$"), "with a price too, never too little data: " .. pc().head.line.__text)
   click(pc().check)
   eq(PS().deal.row.min, 0, "a typed price for any suffix arms nothing")
   answer({ res(LOFTY, "of the Beast", 15000) })
@@ -2107,6 +2109,73 @@ T("one_judge_tooltip: the Resale line from goodBuy's x; Good buy up to none with
   QF.fair = inner
   QF.fairChanged()
   W.tipOwner, r.item, QF.snipe.tip = owner, item, nil
+end)
+
+local function g3(c) return tostring(math.floor(c / 10000)), tostring(math.floor(c % 10000 / 100)), tostring(c % 100), true end
+T("one_judge_agree: Snipe and Price check give one listing one judgement, by the resale under fair value; minev; the price gate", function()
+  clearLive()
+  local inner, searches, all0 = QF.fair, QF.db.searches, nil
+  QF.fair = function(...)
+    local f = inner(...)
+    if f.j and f.v then f.j.r, f.j.newest = f.v - 6100, f.v + 10000 end -- a resale under fair value; the newest sale above both
+    return f
+  end
+  local fine, err = pcall(function()
+    local d, st = LOFTY_D, QF.snipe
+    all0, st.all, d.queued, d.dead = st.all, { d }, nil, nil
+    QF.fairChanged()
+    QF.fire(QF.onMarket) -- Snipe judges its rows again through Sniper.judge
+    settle()
+    QF.db.searches = { d.search }
+    penter("Lofty Legguards of the Defender") -- by name: Price check's own QF.fair and QF.verdict
+    pprice(g3(d.row.min))
+    local P = PS()
+    eq(P.reused, false); eq(P.search, d.search)
+    for _, k in ipairs({ "gate", "star", "V", "profit", "pct", "rank" }) do eq(P.v[k], d.v[k], k .. " as Snipe's row") end
+    ok(P.v.V < P.f.v, "judged by the resale, under fair value"); eq(P.v.V, P.v.x.r)
+    pprice(g3(math.floor(0.75 * P.v.V)))
+    eq(PS().v.gate, "price"); eq(pc().head.line.__text, "Not a deal: over your 70% limit.")
+    ok(pc().head.lineTip:find("Not a deal: 75% of resale, over your 70% limit.", 1, true), pc().head.lineTip)
+    local solid = {}
+    for k, v in pairs(d.search) do solid[k] = v end
+    solid.minEv = "Solid"
+    QF.db.searches = { solid }
+    pprice(g3(d.row.min))
+    eq(PS().v.why, "minev"); eq(pc().head.line.__text, "Some evidence: this rule asks for Solid.")
+  end)
+  QF.fair, QF.db.searches = inner, searches
+  if all0 then QF.snipe.all = all0 end
+  pprice("", "", "")
+  QF.fairChanged()
+  clearLive()
+  if not fine then error(err, 0) end
+end)
+
+T("one_judge_tooltip: no price, the cheapest copy is left out of its own next copy: the same Good buy up to as Price check at that price", function()
+  clearLive()
+  local searches = QF.db.searches
+  QF.db.searches = {} -- the default rule in both
+  local fine, err = pcall(function()
+    QF.recordLive(LOFTY, "of the Defender", { 26969, 50000 }, 2) -- two Defenders listed: the cheap one binds the next-copy term
+    local fx = QF.factsFor(LOFTY)
+    fx.sfx = "of the Defender"
+    local lo = QF.fair(tostring(LOFTY), LOFTY, QF.ctx(), nil, fx).rIn.next
+    eq(lo, 26969)
+    local bare = QF.fair(tostring(LOFTY), LOFTY, QF.ctx(), lo, fx)
+    ok(bare.r > lo, "the next copy without the cheapest one is dearer")
+    local tip = tooltip(resultLink(LOFTY, SFX_ID["of the Defender"], "x"))
+    penter("Lofty Legguards of the Defender")
+    pprice("", "", "")
+    local none = PS().good
+    pprice(g3(lo))
+    ok(PS().good, "a Good buy up to at the cheapest copy")
+    eq(none, PS().good, "Price check with no price: as with the cheapest copy typed")
+    ok(tip:find("Good buy up to=" .. QF.money(PS().good, "table"), 1, true), "the tooltip: the same number: " .. tip)
+  end)
+  QF.db.searches = searches
+  pprice("", "", "")
+  clearLive()
+  if not fine then error(err, 0) end
 end)
 
 T("price check: refreshes create no frames; the Plate world restored", function()

@@ -4023,6 +4023,39 @@ T("23: the Fair card on the suffix model: the long words over 2 lines give the s
   reset()
 end)
 
+T("259: Sell prices by fair value, never the resale: a resale under fair value changes no price and no word", function()
+  reset()
+  local stub, real, fairs = QF.market, Core.sellPrice, {}
+  Core.sellPrice = function(o) fairs[#fairs + 1] = o.fair; return real(o) end
+  local function look()
+    fairs = {}
+    QF.fairChanged(); QF.showSell(JADE); advance(1)
+    local t = { why = plain(P.why.__text), fairs = table.concat(fairs, ",") }
+    for i = 1, 3 do t[i] = plain(P.cards[i].price.__text) .. "|" .. tostring(P.cards[i].tipText) end
+    return t
+  end
+  local fine, err = pcall(function()
+    local before = look()
+    QF.market = function(...)
+      local v, ev, w, h, f = stub(...)
+      if f and f.v then f.r, f.rTerm, f.rIn = math.floor(f.v / 2), "next", { fair = f.v, next = math.floor(f.v / 2) } end
+      return v, ev, w, h, f
+    end
+    local after = look()
+    local f = select(5, QF.market(QF.keyFromLink(SIX[1].link), SIX[1].id))
+    ok(f.r < f.v, "the resale is under fair value here"); ok(#fairs > 0, "Sell priced its rows")
+    eq(after.fairs, before.fairs, "Core.sellPrice gets fair value, row by row")
+    for i = 1, 3 do eq(after[i], before[i], "card " .. i .. ": the same price and words") end
+    eq(after.why, before.why, "the same reason")
+    for i = 1, 3 do ok(not after[i]:find("resale", 1, true), "no resale on card " .. i) end
+    ok(not after.why:find("resale", 1, true), "no resale in the reason")
+  end)
+  QF.market, Core.sellPrice = stub, real
+  QF.fairChanged()
+  reset()
+  if not fine then error(err, 0) end
+end)
+
 T("217: the reason's Your usual (a last sale with copper), the cap and the 'above you' tail in exact money", function()
   reset()
   local real, last, tweak = Core.sellPrice, nil, nil

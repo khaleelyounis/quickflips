@@ -2448,6 +2448,12 @@ T("state messages: before any search, A no listings, B none match, C no scan, D 
   gated.v.why, gated.v.gate = "listed", "listed" -- no base, a gate: the card counts the gates
   st.rows = { gated, gated }; st.n = counts({ found = 2, match = 2, priced = 0 }); refresh()
   eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. 2 with too many listed.", "no base: the gate counts")
+  local ev = entry(10174, 20000, { v = 40000, r = false }, { name = "Bare Boots", search = s70 })
+  local kn = entry(10175, 20000, { v = 40000, r = false }, { name = "Bare Belt", search = s70 })
+  ev.v.why, ev.v.gate, kn.v.why, kn.v.gate = "evidence", "evidence", "known", "known"
+  st.rows = { ev, kn, gated }; st.n = counts({ found = 3, match = 3, priced = 0 }); refresh()
+  eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. 2 with too little data, 1 with too many listed.",
+    "evidence and known count under one word")
   -- under the message, scrolling to the end still shows the last row whole
   local nine, list = {}, snipeTable()
   for i = 1, 9 do nine[i] = entry(10180 + i, 30000 + i * 100, 40000, { name = "Helm " .. i, search = s70 }) end
@@ -2602,14 +2608,26 @@ T("one_judge_snipe: a row failing listed stays listed with no star; a grouped ro
   draw({ page = 0 })
 end)
 
-T("snipe_sort_loading: a loading row with a base sorts by % among the gated rows; one without a base is rank 4", function()
-  local a = entry(130, 40000, { v = 100000, copies = 3 }, { search = PLATE }) -- gated, 40%
-  local b = entry(131, 30000, 100000, { search = PLATE, loading = true }) -- loading, a base: 30%
-  local c = entry(132, 20000, { v = 100000, r = false, newest = false }, { search = PLATE, loading = true }) -- no base
-  eq(b.v.rank, 3); eq(b.v.why, "loading"); eq(c.v.rank, 4)
-  local list = { c, a, b }
-  table.sort(list, Core.rowOrder)
-  eq(list[1].id .. "," .. list[2].id .. "," .. list[3].id, "131,130,132", "by % of the base, then no base")
+T("snipe_sort_loading: through Sniper.judge, a loading row with a base sorts by % among the gated rows; one without a base is rank 4; priced counts rows with a base", function()
+  db.searches = { search { name = "L", maxPct = 0.7, suffixes = { "of the Defender" } } }
+  MARKET["150"] = { v = 100000, copies = 3 } -- named, gated (listed), 40%
+  MARKET["151"] = 100000 -- name loading, a base: 30%
+  MARKET["152"] = { v = 100000, r = false, newest = false } -- name loading, a fair value but no base
+  S.keyInfo[150] = { itemName = "Item 150 of the Defender", quality = 2 }
+  S.browse = { browseRow(150, 40000), browseRow(151, 30000, { sfx = 9001 }), browseRow(152, 20000, { sfx = 9002 }) }
+  setAH(true)
+  QF.snipe.current, QF.snipe.i, QF.snipe.waiting = nil, 0, nil
+  G.QuickFlips_Next()
+  browse()
+  judge()
+  local st = QF.snipe
+  eq(rowIDs(), "151,150,152", "by % of the base among rank 3, then the row with no base")
+  local by = {}
+  for _, d in ipairs(st.rows) do by[d.id] = d end
+  eq(by[151].v.why, "loading"); eq(by[151].v.rank, 3); eq(by[150].v.gate, "listed"); eq(by[150].v.rank, 3)
+  eq(by[152].v.why, "loading"); eq(by[152].v.rank, 4, "a fair value is not a base")
+  eq(st.n.priced, 2, "rows with a base only")
+  S.keyInfo[150] = nil
 end)
 
 T("snipe_rejudge_market: rows judged before the market is ready say so, then star once QF.onMarket fires", function()

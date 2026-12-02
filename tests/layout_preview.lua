@@ -14,6 +14,7 @@ local W, H = 1600, 800 -- viewport = UIParent
 -- the screen's height for the addon's reads (GetTop, UIParent:GetHeight): the user's UI scale 0.64 on 1080p gives
 -- about 1200 units; the viewport shows its top 800 (options_small sets 768)
 local SCREEN_H = 1200
+local ROOM = { l = 0, t = 0, r = W, b = SCREEN_H } -- UIParent for the Sizes over 100%: the whole screen (16:9)
 local AH_RECT = { l = 20, t = 104, r = 820, b = 642 } -- Blizzard's AuctionHouseFrame, 800 x 538 (the forever size)
 
 local notes = {}
@@ -119,7 +120,8 @@ function M.GetRegions(o)
   for _, k in ipairs(o.__kids) do if isRegion(k) then t[#t + 1] = k end end
   return unpack(t)
 end
-function M.GetEffectiveScale() return 1 end -- the preview renders Size 100% only
+local function scaleOf(o) local s = 1; while o do s = s * (o.__scale or 1); o = o.__parent end return s end
+function M.GetEffectiveScale(o) return scaleOf(o) end -- UIParent's scale is 1
 function M.SetScale(o, s) o.__scale = s end
 function M.GetScale(o) return o.__scale or 1 end
 
@@ -432,7 +434,7 @@ local function rectOf(o, C)
   local pts = o.__points
   if #pts == 0 and o.__scrollParent then pts = { { "TOPLEFT", o.__scrollParent, "TOPLEFT", 0, 0 } } end
   if #pts == 0 then C.err[o] = "no anchors"; return nil end
-  local h, v = {}, {}
+  local h, v, sc = {}, {}, scaleOf(o) -- offsets and sizes are in o's own units: on screen they scale with it
   for _, p in ipairs(pts) do
     local t = p[2] and rectOf(p[2], C)
     if not t then
@@ -442,22 +444,22 @@ local function rectOf(o, C)
     local rp, pt = p[3], p[1]
     local ax = rp:find("LEFT") and t.l or rp:find("RIGHT") and t.r or (t.l + t.r) / 2
     local ay = rp:find("TOP") and t.t or rp:find("BOTTOM") and t.b or (t.t + t.b) / 2
-    h[pt:find("LEFT") and "l" or pt:find("RIGHT") and "r" or "c"] = ax + p[4]
-    v[pt:find("TOP") and "t" or pt:find("BOTTOM") and "b" or "c"] = ay - p[5]
+    h[pt:find("LEFT") and "l" or pt:find("RIGHT") and "r" or "c"] = ax + p[4] * sc
+    v[pt:find("TOP") and "t" or pt:find("BOTTOM") and "b" or "c"] = ay - p[5] * sc
   end
   local fs = o.__type == "FontString"
   local size, us, est
   if fs then
-    size = fontOf(o)
+    size = fontOf(o) * sc
     us = units(o.__text, baseColor(o))
     est = 0
     for _, l in ipairs((layout(us, size))) do est = math.max(est, lineW(l, size)) end
   end
-  local l, r, two = span(h.l, h.r, h.c, o.__w or est or 0)
+  local l, r, two = span(h.l, h.r, h.c, o.__w and o.__w * sc or est or 0)
   local cw = (two or (fs and o.__w)) and r - l or nil
   local lines, cut, lh
   if fs then
-    lh = size + 2
+    lh = size + 2 * sc
     lines, cut = layout(us, size, cw, o.__wrap ~= false)
     if o.__maxLines and #lines > o.__maxLines then
       for k = #lines, o.__maxLines + 1, -1 do lines[k] = nil end
@@ -465,7 +467,7 @@ local function rectOf(o, C)
     end
     if cut then cut = ("est. %d px wide, room for %d"):format(est, cw) end
   end
-  local t, b, twoV = span(v.t, v.b, v.c, o.__h or (fs and #lines * lh) or 0)
+  local t, b, twoV = span(v.t, v.b, v.c, o.__h and o.__h * sc or (fs and #lines * lh) or 0)
   local rect = { l = l, t = t, r = r, b = b }
   if fs then
     if (twoV or o.__h) and #lines * lh > b - t + 1 then
@@ -486,25 +488,29 @@ local function rectOf(o, C)
   return rect
 end
 local function measure(o) return rectOf(o, { err = {} }) end
-function M.GetWidth(o) local r = measure(o); return r and r.r - r.l or o.__w or 0 end
+-- the reads are in the frame's own units, as in the game: screen pixels over its effective scale
+function M.GetWidth(o) local r = measure(o); return r and (r.r - r.l) / scaleOf(o) or o.__w or 0 end
 function M.GetHeight(o)
   if o == G.UIParent then return SCREEN_H end
   local r = measure(o)
-  return r and r.b - r.t or o.__h or 0
+  return r and (r.b - r.t) / scaleOf(o) or o.__h or 0
 end
 function M.GetSize(o) return M.GetWidth(o), M.GetHeight(o) end
-function M.GetLeft(o) local r = measure(o); return r and r.l end
-function M.GetRight(o) local r = measure(o); return r and r.r end
-function M.GetTop(o) local r = measure(o); return r and SCREEN_H - r.t end
-function M.GetBottom(o) local r = measure(o); return r and SCREEN_H - r.b end
-function M.GetCenter(o) local r = measure(o); if r then return (r.l + r.r) / 2, SCREEN_H - (r.t + r.b) / 2 end end
+function M.GetLeft(o) local r = measure(o); return r and r.l / scaleOf(o) end
+function M.GetRight(o) local r = measure(o); return r and r.r / scaleOf(o) end
+function M.GetTop(o) local r = measure(o); return r and (SCREEN_H - r.t) / scaleOf(o) end
+function M.GetBottom(o) local r = measure(o); return r and (SCREEN_H - r.b) / scaleOf(o) end
+function M.GetCenter(o)
+  local r, s = measure(o), scaleOf(o)
+  if r then return (r.l + r.r) / 2 / s, (SCREEN_H - (r.t + r.b) / 2) / s end
+end
 function M.GetStringWidth(o)
   local size, w = fontOf(o), 0
   for _, l in ipairs((layout(units(o.__text, "ffffff"), size))) do w = math.max(w, lineW(l, size)) end
   return w
 end
 M.GetUnboundedStringWidth = M.GetStringWidth
-function M.GetStringHeight(o) local r = measure(o); return r and r.ink and r.ink.b - r.ink.t or fontOf(o) end
+function M.GetStringHeight(o) local r = measure(o); return r and r.ink and (r.ink.b - r.ink.t) / scaleOf(o) or fontOf(o) end
 
 -- templates: the children Blizzard's templates bring that addon code may reach for
 local function applyTemplate(o, tpl)
@@ -904,8 +910,9 @@ end
 local function esc(s) return (s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")) end
 local function solid(file) return type(file) == "string" and (file:lower():find("white8x8") or file:find("ChatFrameBackground")) end
 
-local function render(state)
+local function render(state, sized) -- sized: a Size over 100%: placement and room only (fit is the same at every Size)
   local C, out, gid = { err = {} }, {}, 0
+  local W, H = sized and ROOM.r or W, sized and SCREEN_H or H
   local function add(s) out[#out + 1] = s end
   local function box(l, t, w, h, fill, stroke, extra)
     add(('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="%s" stroke="%s" %s/>'):format(l, t, math.max(w, 0), math.max(h, 0), fill, stroke, extra or ""))
@@ -1063,9 +1070,12 @@ local function render(state)
       issue("4 unplaced", o, C.err[o])
     elseif o.__type ~= "FontString" or hasText then
       local area = r.ink or r
-      if r.cut then issue("2 truncated", o, r.cut, area) end
+      if r.cut and not sized then issue("2 truncated", o, r.cut, area) end
       local p = o.__parent
-      if o.__type == "FontString" and p.__fs == o then
+      if area.r > area.l and (area.l < 0 or area.t < 0 or area.r > W or area.b > SCREEN_H) then -- W: the room's
+        issue("6 outside room", o, ("%d,%d-%d,%d outside the screen's %dx%d"):format(area.l, area.t, area.r, area.b, W, SCREEN_H), area)
+      end
+      if o.__type == "FontString" and p.__fs == o and not sized then
         local pr = rectOf(p, C)
         if pr and area.r - area.l > pr.r - pr.l - 4 then
           issue("2 truncated", o, ("button text est. %d px, button %d px"):format(area.r - area.l, pr.r - pr.l), area)
@@ -1130,7 +1140,31 @@ end
 
 -- states -----------------------------------------------------------------------------------------
 local report = {}
+-- the gate states set the one judge's facts over Data's: JOVER's fields go over f.j (false: none); each state starts
+-- without them and with no item's supply counted
+local JOVER
+do
+  local fair = QF.fair
+  QF.fair = function(...)
+    local f = fair(...)
+    if not (JOVER and f and f.j) then return f end
+    local g, j = {}, {}
+    for k, v in pairs(f) do g[k] = v end
+    for k, v in pairs(f.j) do j[k] = v end
+    for k, v in pairs(JOVER) do if v == false then j[k] = nil else j[k] = v end end
+    g.j = j
+    return g
+  end
+end
+local VIEW = UI.__fixed
+local function sizeSeg(o) -- Options' Size control: 100% / 115% / 130%
+  local p = rawget(o, "parts")
+  if p and #p == 3 and p[2].__fs and p[2].__fs.__text == "115%" then return o end
+  for _, k in ipairs(o.__kids or {}) do local s = sizeSeg(k); if s then return s end end
+end
 local function state(name, drive)
+  JOVER = nil
+  if QF.sup.F then QF.sup.F.s, QF.sup.F.memo = {}, {} end
   local ok, skip = pcall(drive)
   if not ok then
     report[#report + 1] = "== " .. name .. ": SKIPPED, driving it raised an error: " .. tostring(skip)
@@ -1138,13 +1172,34 @@ local function state(name, drive)
     report[#report + 1] = "== " .. name .. ": SKIPPED, " .. skip
   else
     learnNames(ns)
-    local ok2, issues = pcall(render, name)
-    if not ok2 then
-      report[#report + 1] = "== " .. name .. ": render failed: " .. tostring(issues)
-    else
-      report[#report + 1] = ("== %s: %d issue(s)"):format(name, #issues)
-      for _, s in ipairs(issues) do report[#report + 1] = s end
-      print(("%s: %d lint issue(s)"):format(name, #issues))
+    local seg, size0
+    for _, k in ipairs(tops()) do if path(k):match("^panel") then seg = sizeSeg(k) end end
+    -- every Size: Options' own Size control (SetScale on the panel and the addon's placing) in a UIParent the size of
+    -- the room (16:9); a Size it greys there is not offered; no panel: 100% only
+    for i, s in ipairs(ns.Core.SIZES) do
+      local nm = s == 1 and name or ("%s@%d"):format(name, s * 100 + 0.5)
+      if s ~= 1 and seg and not size0 then
+        size0, ROOM.r, ROOM.b, UI.__fixed = QF.db.opt.size, math.max(W, math.floor(SCREEN_H * 16 / 9)), SCREEN_H, ROOM
+        seg.parts[1].__scripts.OnClick(seg.parts[1], "LeftButton") -- placed and the control refreshed in the room
+      end
+      if s ~= 1 and seg and not seg.parts[i].__enabled then
+        report[#report + 1] = "== " .. nm .. ": not offered (Options greys it: too tall for this room)"
+      elseif s == 1 or seg then
+        if s ~= 1 then seg.parts[i].__scripts.OnClick(seg.parts[i], "LeftButton") end
+        local ok2, issues = pcall(render, nm, s ~= 1)
+        if not ok2 then
+          report[#report + 1] = "== " .. nm .. ": render failed: " .. tostring(issues)
+        else
+          report[#report + 1] = ("== %s: %d issue(s)"):format(nm, #issues)
+          for _, x in ipairs(issues) do report[#report + 1] = x end
+          print(("%s: %d lint issue(s)"):format(nm, #issues))
+        end
+      end
+    end
+    if size0 then -- back to 100% in the viewport, the saved Size as it was
+      UI.__fixed = VIEW
+      seg.parts[1].__scripts.OnClick(seg.parts[1], "LeftButton")
+      QF.db.opt.size = size0
     end
   end
   report[#report + 1] = ""
@@ -1162,7 +1217,8 @@ M.Show(AH)
 fire("AUCTION_HOUSE_SHOW")
 local st = QF.snipe
 -- Snipe row entries as Sniper.lua builds them; f: a fair value (Some unless ev says) with its layers (wm / wo / ns
--- and the detail strip's vm / vo / vs / lo / hi / p25 / p75 / range); x: the row's facts
+-- and the detail strip's vm / vo / vs / lo / hi / p25 / p75 / range) and the judge's (r, newest, copies, depth, ratio:
+-- the d0 supply); x: the row's facts (grouped, reading: before the market memo)
 local function row(id, price, f, x)
   x = x or {}
   local it = ITEMS[id]
@@ -1180,7 +1236,7 @@ local function row(id, price, f, x)
     -- in the suffix model's words (Data.lua's QF.fairSources, section 23): this item's listings drive it when it has any;
     -- its suffix as Snipe learns it (by its id, else from its name), never "without a suffix" for a suffixed name
     local df, sx = d.f, d.sfx or (x.sfx and x.sfx > 0 and "of the Defender") or ns.Core.suffixOf(d.name, nil, true) or "0"
-    df.name = sx
+    df.name = x.grouped and "?" or sx -- grouped: a browse row of an item with suffixes, itemSuffix 0
     if f.v then
       local wo, wm = df.wo, df.wm
       df.layer = wo > 0 and "item" or wm > 0 and "similar" or "other"
@@ -1191,19 +1247,21 @@ local function row(id, price, f, x)
       df.key = wo > 0 and { prices = { f.vo or f.v }, n = wo, t = NOW - 35 * 60, scan = true } or nil
       -- the one judge's facts (Data.lua's f.j): the resale is the fair value with a sale at it, one copy listed and a
       -- known market, unless f says otherwise (f.r false: no resale; f.newest false: no sale; f.copies)
-      df.r, df.rEv = f.r == nil and f.v or f.r or nil, f.rEv or df.ev
+      df.rIn = { fair = f.v }
+      local r, term = ns.Core.resale(df.rIn)
+      df.r, df.rTerm, df.rEv = f.r == nil and r or f.r or nil, term, f.rEv or df.ev
       df.j = { r = df.r, rEv = df.rEv, newest = f.newest ~= false and (f.newest or df.r) or nil, q = it[2], cls = "good",
         depth = f.depth or 1, copies = f.copies or 1, hk = tostring(id) }
     end
     d.v = ns.Core.verdict(price, d.f, QF.ruleOf(d.search), { cut = 0.05, deposit = x.deposit or 100, str = 0.5, vendor = x.vendor,
-      nosfx = d.f.name == "?", m = { ready = true, fresh = true, s0 = { known = true }, s1 = {} } })
+      nosfx = d.f.name == "?", m = { ready = not x.reading, fresh = true, s0 = { known = true, ratio = f.ratio }, s1 = {} } })
     d.st = d.f.st
     if d.left then d.v.star = nil end
   end
   return d
 end
 local function counts(t)
-  local n = { found = 0, match = 0, priced = 0, deals = 0, thin = 0, left = { suffix = 0, nosuffix = 0, own = 0, ilvl = 0, commodity = 0, nobuy = 0 } }
+  local n = { found = 0, match = 0, priced = 0, deals = 0, left = { suffix = 0, nosuffix = 0, own = 0, ilvl = 0, commodity = 0, nobuy = 0 } }
   for k, v in pairs(t or {}) do if type(v) == "table" then for r, x in pairs(v) do n.left[r] = x end else n[k] = v end end
   return n
 end
@@ -1230,7 +1288,7 @@ local LEFT = {
   row(9102, 31000, nil, { left = "nosuffix" }),
   row(9104, 900000, nil, { left = "ilvl", search = search("Ilvl", { ilvlMin = 60 }) }), row(9108, 25, nil, { left = "commodity" }),
 }
-local PAGE1 = counts({ found = 500, match = 63, priced = 59, deals = 4, thin = 1, left = { suffix = 398, nosuffix = 33, own = 6 } })
+local PAGE1 = counts({ found = 500, match = 63, priced = 59, deals = 4, left = { suffix = 398, nosuffix = 33, own = 6 } })
 local ARMED = { auctionID = 101, buyout = 26969, link = link(9202), name = ITEMS[9202][1], key = "9202:55:14333:0", t = 5000, uncollected = false }
 local function redraw()
   for _, fn in ipairs(QF.onDeals or {}) do fn() end
@@ -1247,7 +1305,17 @@ end
 local function stateFrom(t) return function() snipe(t) end end
 local function rowOf(id) for _, d in ipairs(ROWS) do if d.id == id then return d end end end
 QF.db.snap = { F = { t = NOW - 35 * 60, n = 87605, u = "", i = {} } } -- the board's "Last scan 21:59 · 35 min ago"
-state("snipe", function() -- the board: deals, a thin one, non-deals, no price; Lofty selected and Buy armed
+-- Data.lua's market memo for the scan (its login job's, docs/V31_SPEC.md 5): every item known with no supply counted
+-- that day or the day before, every suffix a good one
+local function marketMemo()
+  local t = QF.db.snap.F.t
+  local d0 = ns.Core.day(t)
+  local good = setmetatable({}, { __index = function() return "good" end })
+  QF.sup.F = { t = t, d0 = d0, d1 = d0 - 1, s = {}, tot = { [d0] = 87605, [d0 - 1] = 87605 }, memo = {} }
+  QF.sfc.F = { t = t, cls = setmetatable({}, { __index = function() return good end }), why = {} }
+end
+marketMemo()
+state("snipe", function() -- the board: deals, a Thin one (too little data), non-deals, no price; Lofty selected and Buy armed
   if not QF.panel or not QF.panel.__shown then return "no panel shown after AUCTION_HOUSE_SHOW" end
   if not st then return "QF.snipe missing" end
   snipe()
@@ -1279,13 +1347,13 @@ QF.db.snap, QF.db.lastScan = { F = { t = NOW - 35 * 60, n = 87605, u = "", i = {
 state("snipe_stateD", function()
   local thin = row(9206, 33600, { v = 67200, ev = "Thin", wm = 4 }, { slot = "Legs", req = 49, inv = 7 })
   local close = row(9207, 34500, { v = 39900, wm = 5, wo = 4 }, { slot = "Head", req = 51, inv = 1 })
-  snipe({ rows = { thin, close }, left = {}, n = counts({ found = 500, match = 2, priced = 2, thin = 1 }), target = false, opened = thin,
+  snipe({ rows = { thin, close }, left = {}, n = counts({ found = 500, match = 2, priced = 2 }), target = false, opened = thin,
     status = "done" })
 end)
 state("snipe_replaced", function() snipe({ owned = false, replaced = true, status = "replaced", target = false, opened = rowOf(9207) }) end)
 state("snipe_allpages", function()
   snipe({ page = 3, full = true, status = "done", opened = rowOf(9205), target = false,
-    n = counts({ found = 1183, match = 63, priced = 59, deals = 4, thin = 1, left = { suffix = 1100, nosuffix = 14, own = 6 } }) })
+    n = counts({ found = 1183, match = 63, priced = 59, deals = 4, left = { suffix = 1100, nosuffix = 14, own = 6 } }) })
 end)
 state("snipe_saturated", function() -- docs/V2_SELL_FOCUS_SPEC.md 24: deals with 2 or more listed; the widest row's badges on line 2
   local sat = row(9203, 9000, { v = 50000, wm = 5, wo = 3 }, { slot = "Hands", req = 45, ilvl = 50, inv = 10, qty = 4 })
@@ -1307,6 +1375,36 @@ state("snipe_more", function()
   end
   if not b then return "no More (N) chip" end
   click(b)
+end)
+-- the one judge (docs/V31_SPEC.md 15): a star, a grouped row and rows failing evidence, listed, flooded and price
+local GATED = {
+  row(9203, 9000, { v = 50000, wm = 5, wo = 3 }, { slot = "Hands", req = 45, ilvl = 50, inv = 10 }),
+  row(9204, 9500, { v = 48100, wm = 6, wo = 3 }, { slot = "Shoulder", req = 45, ilvl = 50, inv = 3, grouped = true }),
+  row(9206, 20000, { v = 67200, wm = 4, newest = false }, { slot = "Legs", req = 49, inv = 7 }),
+  row(9201, 30000, { v = 117900, wm = 4, wo = 4, copies = 3, depth = 5 }, { slot = "Legs", req = 57, ilvl = 62, inv = 7 }),
+  row(9207, 20000, { v = 39900, wm = 5, wo = 4, ratio = 1.5 }, { slot = "Head", req = 51, inv = 1 }),
+  row(9208, 40000, { v = 47100, wm = 5, wo = 3 }, { slot = "Shoulder", req = 56, inv = 3 }),
+}
+table.sort(GATED, ns.Core.rowOrder)
+local function gated(t)
+  local n = counts({ found = 500, match = #GATED, priced = #GATED, deals = 1 })
+  local o = { rows = GATED, left = {}, n = n, target = false, opened = GATED[1], lastDeals = { Plate = 1 } }
+  for k, v in pairs(t or {}) do o[k] = v end
+  snipe(o)
+end
+state("snipe_gate_rows", function() gated() end)
+state("snipe_gate_long", function() -- the longest long forms in the verdict line: too many listed, then no sale
+  gated({ opened = row(9201, 30000, { v = 117900, wm = 4, wo = 4, copies = 99, depth = 999 }, { slot = "Legs", req = 57, ilvl = 62, inv = 7 }) })
+end)
+state("snipe_gate_long_evidence", function()
+  gated({ opened = row(9206, 20000, { v = 67200, wm = 4, newest = false }, { slot = "Legs", req = 49, inv = 7 }) })
+end)
+state("snipe_reading", function() -- rows judged before the market memo is ready
+  local rows = {}
+  for i, d in ipairs(ROWS) do
+    if d.f and d.f.v then rows[#rows + 1] = row(d.id, d.row.min, { v = d.f.v, wm = d.f.wm, wo = d.f.wo }, { slot = d.slot, req = d.req, inv = d.inv, reading = true }) end
+  end
+  snipe({ rows = rows, target = false, opened = rows[1] })
 end)
 snipe()
 -- the editor: the user's Plate search (its old impossible slots), the picker, the details, all armor, a new search
@@ -1410,6 +1508,7 @@ for i, a in ipairs(SELL.owned) do
 end
 QF.loadItems()
 QF.db.snap.F = { t = NB.scanAt, n = 997, u = "", i = NB.snap(Core) }
+marketMemo()
 for id, s in pairs(NB.h) do QF.db.h.F[tostring(id)] = s end
 for name, part in pairs(NB.SFX) do QF.learnSuffix("X " .. name, "X", nil, "1:" .. part) end
 local FAIR = {}
@@ -1780,6 +1879,34 @@ state("price_lofty", function() -- the board: an item with suffixes, its suffix,
   pcPrice(40000)
 end)
 state("price_noprice", function() pcPrice(nil) end)
+-- the one judge in Price check (docs/V31_SPEC.md 15): the Revenant Chestplate of the Defender with these facts; pct: a
+-- price at that share of its base, typed
+local SOLD = 100000000 -- a sale over any resale: the base is the resale (4g 89s, as in the spec's words)
+local function pcFacts(j, pct)
+  JOVER = j
+  pcEnter("Revenant Chestplate of the Defender")
+  pcPrice(nil)
+  local x = pcPage().P.goodX
+  if pct and x and x.base then pcPrice(math.floor(x.base * pct / 100) * 100) end
+end
+local GOOD = { r = 48900, newest = SOLD, copies = 1, depth = 1, cls = "good", yoursBad = false }
+local function with(t) local j = {}; for k, v in pairs(GOOD) do j[k] = v end; for k, v in pairs(t) do j[k] = v end; return j end
+state("price_good_resale", function() pcFacts(GOOD, 0.5) end)
+state("price_gate", function() pcFacts(with({ copies = 3, depth = 3 }), 0.5) end)
+state("price_noprice_gate", function() -- prices sliding: its low now half its usual low
+  local m, hk = QF.sup.F, tostring(REV)
+  m.s[hk] = {}
+  for d = m.d0 - 7, m.d0 do m.tot[d], m.s[hk][d] = 87605, { n = 5, min = 100000 } end
+  pcFacts(with({ lo1 = 50000 }))
+end)
+state("price_gate_longest", function() -- the longest word-form line: it fits 386 px at 14 px, or is cut with its text in H.lineTip
+  pcFacts(with({ cls = "unknown", q = 2, r = 9999900 }))
+  local H -- the header strip: the frame holding the verdict line
+  for _, k in ipairs(pcPage().__kids) do if rawget(k, "line") and rawget(k, "good") then H = k end end
+  local t = plain(H.line.__text or "")
+  note("price_gate_longest: " .. (t:find("%.%.%.$") and ("cut to \"" .. t .. "\", its whole text in H.lineTip: \"" .. tostring(H.lineTip) .. "\"")
+    or ("\"" .. t .. "\" fits 386 px at 14 px")))
+end)
 state("price_suggest", function() pcPrice(40000); pcType("rev") end)
 state("price_suffixes", function()
   pcPage().suggest:Hide()
@@ -1950,10 +2077,21 @@ do
     e.rIn = e.rIn or { fair = e.v, next = e.p2 }
     e.r, e.rTerm = Core.resale(e.rIn)
     e.rEv = e.rEv or (e.rIn.sale and "Solid" or "Some")
-    local o = { cut = 0.05, deposit = e.dep, str = 0.5 }
-    e.gain, e.profit = Core.profit(0, e.v, o), e.r and Core.profit(e.p, e.r, o)
-    e.gate0 = Core.stealGate({ p = e.p, r = e.r, profit = e.profit, rEv = e.rEv, cls = e.cls, q = e.q, vendor = e.vendor,
-      flooded = e.flooded, maxPct = math.huge, minProfit = -math.huge })
+    -- the one judge, as judgeName runs it: a sale at the resale unless t.newest says (false: none), one copy listed
+    -- unless t.copies, the market known and the item's supply ratio as its d0 flood measure
+    local j = { r = e.r, rEv = e.rEv, newest = t.newest ~= false and (t.newest or e.r) or nil, q = e.q, cls = e.cls,
+      depth = e.n, copies = t.copies or 1, lo1 = e.p, lo2 = e.p2 }
+    local o = { cut = 0.05, deposit = e.dep, str = 0.5, vendor = e.vendor,
+      m = { ready = true, fresh = true, s0 = { known = true, ratio = e.ratio }, s1 = {} } }
+    e.gain = Core.profit(0, e.v, o)
+    e.vd = Core.verdict(e.p, { v = e.v, ev = e.ev, r = e.r, rEv = e.rEv, j = j }, { maxPct = 0.6, minProfit = 10000, minEv = "Some",
+      src = "explore" }, o)
+    local x = e.vd.x
+    e.x, e.V, e.base, e.profit = x, x.V, x.base, e.vd.profit
+    local mp, mn = x.maxPct, x.minProfit
+    x.maxPct, x.minProfit = nil, nil
+    e.gate0 = Core.stealGate(x) -- without the boxes
+    x.maxPct, x.minProfit = mp, mn
     entries[#entries + 1] = e
     return e
   end
@@ -1962,7 +2100,7 @@ do
   add(9301, "of the Monkey", { p = 19500, p2 = 50000, v = 81300, n = 5, ratio = 0.9, priceRatio = 0.95, bucket = "U.4.2.30",
     rIn = { fair = 81300, sale = 80000, ns = 8, salesFrom = "item", next = 50000 } })
   add(9306, nil, { p = 30000, p2 = 90000, v = 95000, bucket = "R.4.50" })
-  add(9309, "of the Quickblade", { p = 12000, p2 = 50500, v = 52000, n = 4, ratio = 1.3, bucket = "R.2.50",
+  add(9309, "of the Quickblade", { p = 12000, p2 = 50500, v = 52000, n = 4, ratio = 1.1, bucket = "R.2.50",
     rIn = { fair = 52000, next = 50500, better = 50500, betterName = "of the Tiger" } })
   add(9302, "of the Bear", { p = 21000, p2 = 66000, v = 67600, n = 3, cls = "mid", rIn = { fair = 67600, sale = 68000, ns = 7, salesFrom = "item", next = 50000, mine = 50000 } })
   add(9308, "of the Tiger", { p = 25500, p2 = 62000, v = 61000, bucket = "U.4.2.30", rIn = { fair = 61000, next = 62000, sim = 60000 } })
@@ -1973,6 +2111,8 @@ do
   add(9311, "of the Owl", { p = 10000, p2 = 40000, v = 29200, n = 4, cls = "unknown", rIn = { fair = 29200, next = 40000 } })
   add(9312, "of the Monkey", { p = 20000, p2 = 35000, v = 34900, n = 12, ratio = 2.1, flooded = true })
   add(9313, nil, { p = 100, p2 = 150, v = 40400, n = 5 })
+  add(9315, "of the Defender", { p = 15000, p2 = 60000, v = 61000, n = 3, copies = 3 })
+  add(9316, "of Frost Protection", { p = 9000, p2 = 40000, v = 41000, n = 2, newest = false })
   add(9314, "of the Elder", { p = 700000, p2 = 1200000, v = 2000000, rIn = { fair = 2000000, next = 1200000, better = 999999, betterName = "of Nature's Wrath" } })
   -- your flips by bucket (14 days): plate 50-60 flooded and covered, plate 40-49, cloth, leather, Rare armor
   local FLIPS = {}
@@ -1984,16 +2124,21 @@ do
   local BUCKETS = { -- L, S, flL, items
     ["U.4.4.50"] = { 900, 68, 459, { 9304, 9303 } }, ["U.4.4.40"] = { 300, 12, 30, { 9315 } }, ["U.4.1.40"] = { 120, 6, 0, { 9310 } },
     ["U.4.2.30"] = { 200, 8, 20, { 9301, 9308 } }, ["R.4.50"] = { 80, 1, 0, { 9306 } }, ["R.2.50"] = { 40, 1, 0, { 9309 } } }
+  -- an idea group (docs/V31_SPEC.md 12.2) from { L, S, flL, items }: sales on 10 items over 8 days, bargains on 2 days
+  local function group(b, o)
+    local g = { L = b[1], S = b[2], flL = b[3], skeys = 10, sdays = {}, crowdL = 0, items = {}, floors = {},
+      deals = { { d = d0 - 1, profit = 20000 }, { d = d0 - 2, profit = 25000 } } }
+    for _, id in ipairs(b[4]) do g.items[tostring(id)] = true end
+    for i = 1, 8 do g.sdays[d0 - i] = true end
+    for k, v in pairs(o or {}) do g[k] = v end
+    return g
+  end
   local function reset()
     X.state, X.house, X.snapT, X.n, X.simX, X.today, X.at, X.stale, X.d0 = "done", "F", snapT, 87776, QF.db.opt.sim, QF.today(), NOW, nil, d0
     X.entries, X.names, X.bySim, X.byId, X.dirty, X.bought = entries, NAMES, {}, {}, {}, {}
     X.total, X.done, X.keys, X.noName, X.noFacts = 3800, 3800, 22392, 41, 3
-    X.b, X.tot, X.sup, X.fl, X.mL, X.mS = {}, {}, {}, {}, 87776, 1914
-    for k, b in pairs(BUCKETS) do
-      local items = {}
-      for _, id in ipairs(b[4]) do items[id] = true end
-      X.b[k] = { L = b[1], S = b[2], flL = b[3], items = items }
-    end
+    X.b, X.tot, X.sup, X.fl, X.mL, X.mS, X.held = {}, {}, {}, {}, 87776, 1914, {}
+    for k, b in pairs(BUCKETS) do X.b[k] = group(b) end
     for d = d0 - 7, d0 do X.tot[d] = 10000 end -- supply by day: 0.9 .. 1.2 of usual; prices 11% under usual
     for id in pairs(FACTS) do
       X.sup[id] = {}
@@ -2118,11 +2263,20 @@ do
     cd.key, cd.parts.flood, cd.cover = "U.4.0.50", 0.64, { s = SEARCHES[1], share = 0.93 }
     redraw()
   end))
-  state("explore_idea_flooded_reason", explore(function(p) -- a flooded, covered card: all four lines at their longest
+  state("explore_ideas_v31", explore(function(p) -- 5 cards, each passing every bar (docs/V31_SPEC.md 12.3)
+    X.b = {}
+    for _, k in ipairs({ "U.4.4.50", "U.4.4.40", "U.4.1.40", "U.4.2.30", "R.4.50" }) do X.b[k] = group(BUCKETS[k], { flL = 0, S = 40 }) end
+    box(p.atMost, "60") -- judged again with these groups
     ideas(p)
-    local cd = X.L.cards[1]
-    cd.key, cd.parts.flood, cd.parts.profit, cd.parts.st, cd.flips, cd.U, cd.days = "U.4.0.50", 0.64, 999900, 0.075, 164, 12, 14
-    cd.cover = { s = SEARCHES[1], share = 0.93 }
+  end))
+  state("explore_ideas_none_near", explore(function(p) -- 3 near-miss groups; the first fails every bar, its line 2 cut
+    X.b = { ["U.4.4.50"] = group(BUCKETS["U.4.4.50"], { skeys = 1 }), ["U.4.2.30"] = group(BUCKETS["U.4.2.30"], { deals = {} }),
+      ["U.4.1.40"] = group(BUCKETS["U.4.1.40"], { flL = 100 }) }
+    box(p.atMost, "60")
+    ideas(p)
+    local cd = X.L.nearCards[1]
+    cd.fails, cd.ratio0, cd.growth0, cd.floorMed = { "sales", "sellthrough", "deals", "flooded", "supply", "growing", "sliding", "listed" },
+      1.4, 0.4, 0.8
     redraw()
   end))
   state("explore_idea_saved", explore(function(p)
@@ -2137,6 +2291,16 @@ do
     redraw()
   end))
   state("explore_steals_none_empty", explore(function(p) box(p.minProfit, "999") end))
+  state("explore_steals_none_near", explore(function(p) -- every steal with 3 of its suffix listed: the near misses
+    local was = {}
+    for i, e in ipairs(entries) do was[i] = e.x.copies; e.x.copies = 3 end
+    box(p.atMost, "60")
+    for i, e in ipairs(entries) do e.x.copies = was[i] end
+  end))
+  state("explore_left_v31", explore(function(p) -- each new word form; the longest ("too little suffix data") fits 292 px
+    click(p.leftLink)
+    rowOfKey("9311|of the Owl")
+  end))
   noFlips = true
   state("explore_ideas_none", explore(function(p)
     X.mS = 0 -- no seen sales: no idea scores
@@ -2247,7 +2411,9 @@ end)
 local f = assert(io.open(OUT .. "/lint.txt", "wb"))
 f:write("QuickFlips layout preview lint (mock render; text widths are estimates: chars x 0.55 x font size)\n")
 f:write("Kinds: 1 overlap (visible siblings/text >4 px both axes), 2 truncated, 3 outside top-level frame, 4 unplaced,\n"
-  .. "5 outside inset (passes its InsetFrameTemplate frame by >2 px).\n"
+  .. "5 outside inset (passes its InsetFrameTemplate frame by >2 px), 6 outside room (past the screen the addon fits\n"
+  .. "Sizes against: " .. W .. " x " .. SCREEN_H .. ").\n"
+  .. "Each state at every Size: name (100%), name@115, name@130 (SetScale on the panel); text fit is checked at 100%.\n"
   .. "Accepted: kind-3 lines whose path starts with panel>tabBar (the tab bar hangs under the panel by design).\n\n")
 f:write("Mock notes:\n")
 for _, s in ipairs(notes) do f:write("  - " .. s .. "\n") end

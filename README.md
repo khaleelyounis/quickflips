@@ -1,6 +1,6 @@
 # QuickFlips
 
-QuickFlips is an auction house add-on for flipping gear in **World of Warcraft: Forever** (client 1.60, TOC Interface 16001; it does not load on any other WoW version). One full scan teaches it what items usually sell for. From that it adds a fair value to every item tooltip, runs your saved searches one key press at a time and stars the bargains, lists the flips hiding in the whole last scan, judges any price you type, suggests a sell price for what is in your bags, and books your buys and sales from your auction mail into a profit ledger. It was made and tested on an English client; other languages work, but items with a suffix ("... of the Bear") are handled less well (see [Limits](#limits-and-known-issues)).
+QuickFlips is an auction house add-on for flipping gear in **World of Warcraft: Forever** (client 1.60, TOC Interface 16001; it does not load on any other WoW version). One full scan teaches it what items usually sell for. From that it adds a fair value to every item tooltip, runs your saved searches one key press at a time and stars the bargains, lists the flips hiding in the whole last scan, judges any price you type, suggests a sell price for what is in your bags, and books your buys as you make them and your sales from your auction mail into a profit ledger. It was made and tested on an English client; other languages work, but items with a suffix ("... of the Bear") are handled less well (see [Limits](#limits-and-known-issues)).
 
 **Download:** [QuickFlips.zip](https://github.com/khaleelyounis/quickflips/releases/latest/download/QuickFlips.zip) (always the newest) - all versions: [Releases](https://github.com/khaleelyounis/quickflips/releases)
 
@@ -8,12 +8,15 @@ Contents: [Install](#download-and-install) - [Updating](#updating) - [First ten 
 
 ## Download and install
 
+These are Windows steps. On a Mac, double-click the zip and put the `QuickFlips` folder in `World of Warcraft/_forever_/Interface/AddOns`.
+
 1. Close World of Warcraft completely.
 2. Download [QuickFlips.zip](https://github.com/khaleelyounis/quickflips/releases/latest/download/QuickFlips.zip).
-3. Right-click the zip > **Extract All** > Extract. You get a folder `QuickFlips` with another `QuickFlips` folder inside it.
-4. Drag that **inner** `QuickFlips` folder into `World of Warcraft\_forever_\Interface\AddOns` (create `AddOns` if it is missing). Check: `AddOns\QuickFlips\QuickFlips.toc` must exist. If you see `AddOns\QuickFlips\QuickFlips\QuickFlips.toc`, the folder is doubled and the game will not find it: move the inner folder up one level.
-5. Start the game fully (a `/reload` does not pick up a new add-on folder).
-6. On the character screen click **AddOns** and make sure **QuickFlips** is ticked.
+3. Find your AddOns folder. In the Battle.net app pick World of Warcraft, click the gear next to Play, then **Show in Explorer**; open `_forever_`, then `Interface`, then `AddOns` (create `AddOns` if it is missing). Usually it is `C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns`.
+4. Right-click the zip > **Extract All** > **Browse**, pick that AddOns folder, then **Extract**. If Windows says "Destination Folder Access Denied", click Continue.
+   Or extract anywhere: you get a folder named after the zip (for example `QuickFlips`) with a `QuickFlips` folder inside; move the **inner** one into AddOns.
+5. Check: `AddOns\QuickFlips\QuickFlips.toc` must exist. If you see `AddOns\QuickFlips\QuickFlips\QuickFlips.toc`, the folder is doubled and the game will not find it: move the inner folder up one level. Delete any extra copy such as `AddOns\QuickFlips (1)`.
+6. Start the game fully (a `/reload` does not pick up a new add-on folder). On the character screen click **AddOns** and make sure **QuickFlips** is ticked.
 
 ## Updating
 
@@ -22,7 +25,7 @@ Close the game, delete `Interface\AddOns\QuickFlips`, and install the new zip th
 ## First ten minutes
 
 1. **Scan.** Open the Auction House: the QuickFlips panel opens beside it (a small **QuickFlips** button above the AH's top-right corner shows or hides it). Press **Scan** in the header and wait for `Scan done: N listings, N items, ...` in chat. Data starts arriving after about 15 s; the UI calls it "about a minute".
-2. **Bind the Next key.** Esc > Options > Key Bindings > section **QuickFlips** > **Next saved search**. There is no default key. The **Next search** button at the bottom of Snipe does the same.
+2. **Bind the Next key.** Esc > Options > Keybindings > **AddOns** > QuickFlips > **Next saved search** (or type `Next saved search` in the Options search box). There is no default key. The **Next search** button at the bottom of Snipe does the same.
 3. **First saved search.** Snipe tab > **+ New search**. Give it a name, pick a Type (for example Plate), a Req. level range and qualities, keep the deal rule (60% of fair, 1g profit, Some evidence) and press **Save and search**.
 4. **First buy.** Starred rows are deals. Click one: QuickFlips checks it live (1 search). When the Buy button shows the price, click it to buy that one auction.
 5. **First sale.** Sell tab > **In your bags**: the item in view gets a suggested price. Pick a card or type a price, choose 2/8/24 h and click **Post**.
@@ -32,16 +35,16 @@ Close the game, delete `Interface\AddOns\QuickFlips`, and install the new zip th
 
 ## The tabs
 
-The panel has five tabs: **Snipe, Explore, Price check, Sell, Ledger**. The header shows which auction house is in use and its cut ("Faction AH, 5% cut" or "Goblin AH, 15% cut"), the last scan's time and size (amber "Prices are from ..." once it is over 3 h old) and the **Scan** button (`Scanning...` or `Next scan in M:SS` while unavailable). The title bar has Options (gear), Dock/Float and Close.
+The panel has five tabs: **Snipe, Explore, Price check, Sell, Ledger**. The header shows which auction house is in use and its cut ("Faction AH · 5% cut" or "Goblin AH · 15% cut"), the last scan's time and size (amber "Prices are from ..." once it is over 3 h old) and the **Scan** button (`Scanning...` or `Next scan in M:SS` while unavailable). The title bar has Options (gear), Dock/Float and Close.
 
 ### Snipe: your saved searches, one key press at a time
 
-- **Search chips** (8 shown, the rest under `More (N)`): a filled dot = in the Next rotation; the gold pill = deals at its last run. Clicking a chip runs that search now (1 search). **+ New search** and **Edit "name"** open the editor.
+- **Search chips** (up to 8 that fit, the rest under `More (N)`): a filled dot = in the Next rotation; the gold pill = deals at its last run. Clicking a chip runs that search now (1 search). **+ New search** and **Edit "name"** open the editor.
 - **Next** (key or button) sends exactly one request per press, in this order: the next page of the current results if the server has more, the current search again if its results were replaced, else the next saved search in the rotation. A page asked less than 5 s ago means wait; a busy server says `Busy: press again`. Nothing is queued.
-- **Results** come back cheapest first and are judged locally: a **full star** passes your rule, a **hollow star** passes everything but has Thin evidence when the search asks for more. Columns: Item, Price, Fair value, % of fair, Profit. Badges: `NEW` (first seen this session, cheaper, or more of them), `N listed` (saturation), `Risky`. **Show left-out (N)** lists rows that cannot be deals, with the reason (other suffix, your own listing, outside your item levels, stackable, no buyout).
+- **Results** come back cheapest first and are judged locally: a **full star** passes your rule, a **hollow star** passes everything but has Thin evidence when the search asks for more. Columns: Item, Price, Fair value, % of fair, Profit. Badges: `NEW` (first seen this session, cheaper, or more of them), `N listed` (saturation), `Risky`. **Show left-out (N)** lists rows that cannot be deals, with the reason (other suffix, no suffix, your own listing, outside your item levels, stackable, no buyout).
 - **Clicking a row** sends 1 item search for it and arms Buy on the cheapest listing by another seller if it is still a deal. Statuses: `Ready to buy`, `Sold out: someone bought it`, `Sold out: next one isn't a deal`, `Only other suffixes listed now`.
 - **Buy** = one purchase of that one auction. It is enabled only for 120 s after the check, with the AH open, enough gold and no spending cap broken. **Load more** = the next page (1 search). The detail strip shows where the price sits on a ruler, the fair value, its evidence and sources, and **Price check >**.
-- A new full-star deal prints one chat line (`New deal: ... Press <key> at the auction house.`) once per item and price per session, and the search's sound plays if both its own "Sound on new deals" and Options sound are on.
+- A new full-star deal prints one chat line (`New deal: ... Press <key> at the auction house.`) once per item and price per session (not on a search's first run this session, when every row is new; Options can turn the line off), and the search's sound plays if both its own "Sound on new deals" and Options sound are on.
 - **Search editor**: (1) what the AH is asked for: Req. level, Quality (Uncommon, Rare, Epic), "Only appearances I haven't collected", Type (Cloth, Leather, Mail, Plate, Shields, Jewelry & other, Weapons, Recipes, Other), armor slots, Name has. (2) what counts as a deal: Price at most N% of fair (0 = anything under fair), Profit at least, Evidence at least, Similar items within N required levels, also flag vendor flips, Item level range (checked after results arrive). (3) Only these suffixes (empty = any). Plus "In Next rotation" and "Sound on new deals". Buttons: Delete (click twice), Cancel, Save, Save and search (1 search).
 
 ### Explore: the flips in your whole last scan
@@ -59,7 +62,7 @@ Filters (local, instant): Like (a saved search, which also takes its % and profi
 
 ### Price check: is this price a good deal?
 
-Type any item seen in your scans (2+ characters; up to 8 suggestions), pick its suffix (Any suffix, No suffix, each listed suffix, other suffixes), optionally type a price in the gold/silver/copper boxes and press Enter. Everything is judged from saved data and sends nothing. It shows a `NN%` chip and a verdict line (`Good buy: +X at fair value.`, `Over the 60% limit: ...`, `Above fair value: ...`), **Good buy up to**, the fair value with evidence and sources, **How much it moves** (last two scan days, spread, trend once 7+ scan days exist), **How fast it sells** and crowding, **Listed at your last scan** (this item's suffixes and similar items), and **Your history** with it. The rule used is the first saved search that would find the item, else the default rule. **Check listings now** sends 1 item search (all suffixes) and arms Buy in Snipe on the cheapest listing of your suffix only while it still passes; **Buy it in Snipe >** just switches tab.
+Type any item seen in your scans (2+ characters; up to 8 suggestions), pick its suffix (Any suffix, No suffix, each listed suffix, other suffixes), optionally type a price in the gold/silver/copper boxes and press Enter. Everything is judged from saved data and sends nothing. It shows a `NN%` chip and a verdict line (`Good buy: +X at fair value.`, `Over the 60% limit: ...`, `Above fair value: ...`), **Good buy up to**, the fair value with evidence and sources, **How much it moves** (last two scan days, spread, trend once 7+ scan days exist), **How fast it sells** and crowding, **Listed at your last scan** (this item's suffixes and similar items), and **Your history** with it. The rule used is the first saved search that would find the item, else the default rule. **Check listings now** sends 1 item search (all suffixes) and arms Buy in Snipe on the cheapest listing of the suffix you picked (any suffix with Any suffix) while it still passes the rule; **Buy it in Snipe >** just switches tab.
 
 ### Sell: one item at a time
 
@@ -67,6 +70,7 @@ Type any item seen in your scans (2+ characters; up to 8 suggestions), pick its 
 - **Nearby listings** shows your suffix only: this exact item, then similar items within the Levels range (0-20, display only); your own listings are marked and never counted. **History** shows 7 days of listing prices, your sales and sales seen at scans.
 - **Price cards**: **Suggested**, **Quick** (1s under the cheapest similar same-suffix listing at 80%+ of fair, never above fair or Suggested), **Fair**, **Your usual** (your last sale of it in 14 days, else 1.25 x fair until 10 sales give your own markup). Typing in **List at** overrides them. **You make** = price after the cut minus your cost and deposits; **Deposit X, back if sold**; **Post for** 2/8/24 h (Options "New posts last", default 8 h; Blizzard's own setting is untouched).
 - **Post** = one post of the item in view. If you hold more copies with the same suffix, a `1 | all` switch posts all N in one click at the same price. Post waits 1 s after each click so a double-click cannot post the next item. When Blizzard asks to confirm, a **Confirm post** button appears; it is never pressed for you. An item sitting in Blizzard's own Sell slot cannot be posted here.
+- **Check this item now** (1 item search, every suffix) and **Check nearby now** (1 browse of similar gear within Levels) refresh the prices; answers count for 15 min.
 - **Your auctions**: **Refresh** (1 request), **Check next** (1 item search, one auction at a time), statuses `Lowest`, `Undercut` (with "Relisting pays" or not), `Sold`, `Not checked`, `Cancelled`, and **Cancel <cost>** (one cancel; disabled for 1 s after each).
 
 ### Ledger: your flips and profit
@@ -79,7 +83,7 @@ Range 7 days / 30 days / All time. Cards: **Profit**, **Typical flip** (median),
 
 - **Scan** sends one `ReplicateItems` request: the whole AH in one answer. QuickFlips allows one scan per 15 minutes per account (its own cooldown, counted from the start, so a failed scan uses it too). With no data in 60 s the scan fails; closing the AH while it reads aborts it.
 - It keeps only listings with a buyout of **weapons, armor, recipes, battle pets and miscellaneous items of Uncommon quality or better**. Consumables, trade goods, gems, containers and Common/Poor items are never priced.
-- The work runs in 5 ms slices per frame; nothing is saved until the last step writes everything at once.
+- The work runs in 5 ms slices per frame. Item names and facts are saved as rows are read; prices, the snapshot, sales and suffix factors are written in one last step.
 - Saved per auction house: a daily price history per base item (all suffixes pooled; kept `keepDays`, default 14), the **last scan's listings** (one per house, deleted once its server day is older than the day before yesterday), suffix price factors, and sales seen.
 - **Sales seen**: each scan is compared with the last one. A listing that vanished before it could have expired (its time-left band says so), that is not yours and was not relisted, counts as a sale. Long gaps between scans see fewer sales (after 12 h no Very long listing can count).
 
@@ -95,9 +99,9 @@ One model is used everywhere (tooltip, Snipe, Explore, Price check, Sell, Ledger
 
 Each layer is shrunk toward the next by how much evidence it has, so one listing moves it a little and many move it a lot. The tooltip and detail strips say which layer it mostly came from.
 
-**Evidence**: **Solid** (3+ weight on this item + suffix), **Some** (1+, or 3+ similar items with your suffix), **Thin** otherwise; it drops one step when prices vary a lot (75th percentile over 3x the 25th). No price when there is nothing to go on, when Thin drops away, or under 1 silver. Gear needs a scan from today or the 2 server (UTC) days before.
+**Evidence**: **Solid** (3+ weight on this item + suffix), **Some** (1+, or 3+ similar items with your suffix), **Thin** otherwise; it drops one step when prices vary a lot (75th percentile over 3x the 25th). No price when there is nothing to go on, when Thin drops away, or under 1 silver. Listings count only from a scan of today or the 2 server (UTC) days before (or a live check of the last 3 days); without one, gear is priced only from recent sales and your own posts, usually Thin, and often has no price.
 
-**Everything else** (recipes, pets, miscellaneous) uses its own listings (median of the last 7 days' medians) and sales seen at scans; Solid at weight 15+, Some 6+, Thin 3+.
+**Everything else** (recipes, pets, miscellaneous) uses its own listings (median of the last 7 days' medians), your own sales and sales seen at scans (14 days, the 10 newest); Solid at weight 15+, Some 6+, Thin 3+.
 
 ### Deal maths
 
@@ -109,27 +113,27 @@ Each layer is shrunk toward the next by how much evidence it has, so one listing
 | Profit | fair value after the AH cut (5% faction, 15% goblin) - lost deposit (8 h) - price |
 | Good buy up to | the lower of (your % limit x fair value) and (fair value after the cut - lost deposit - your minimum profit), rounded down to silver; not shown when 0 or less |
 
-A **full star** needs: price at or under fair, at or under the % limit, profit at or over the minimum, and evidence at or over the search's minimum (or a vendor flip, when the search allows them). Stars sort by profit, then the rest by % of fair. The tooltip and Price check use the **default rule**: 60% of fair, 1g profit, Some evidence (change with `/qf opt`).
+A **full star** needs: price at or under fair, at or under the % limit, profit at or over the minimum, and evidence at or over the search's minimum (or a vendor flip, when the search allows them). Stars sort by profit, then the rest by % of fair. The tooltip uses the **default rule**: 60% of fair, 1g profit, Some evidence (change with `/qf opt`); Price check uses it only when no saved search would find the item.
 
-**Saturation**: a starred row where other sellers list 2 or more of that item + suffix gets an `N listed` badge ("may be saturated"). A warning only; the row keeps its star and place. **Risky**: you lost money on 2+ of its flips, or under 20% of its listings sold over 5+ scans.
+**Saturation**: a starred row where other sellers list 2 or more of that item + suffix gets an `N listed` badge ("may be saturated"). A warning only; the row keeps its star and place. **Risky**: 2 or more flips of it and the typical (median) flip lost money, or under 20% of its listings sold (5 or more seen ending).
 
 ### The tooltip
 
-Every item tooltip gets a **QuickFlips** block, each line only when it applies:
+Every item tooltip gets a **QuickFlips** block, each line only when it applies (You, and Your posts for gear, always show):
 
 | Line | Shows |
 |---|---|
 | Fair value | the value and its evidence, or why there is none ("none yet: press Scan at the Auction House") |
-| Typical | the middle half of the same-suffix prices (3+ prices) |
+| Typical | the middle half of your suffix's values: one per similar item plus this item's listings (3+) |
 | Listed / Your posts / Others sold / Mostly | gear: listings at your last scan or newer check, your sold, expired and cancelled posts (14 days), sales seen at your scans, and which layer the value mostly came from |
 | At last scan / Sells | other items: listings at the last scan and sales seen (14 days) |
 | Good buy up to | under the default rule; over a Snipe row, under that search's rule and price |
 | You | what you bought and sold it for, and how many you hold |
 | Suffix | how this suffix usually lists against the item's other suffixes |
-| Risky | in red, when you lost money on it or its listings rarely sell |
+| Risky | in red, when its typical flip lost money or its listings rarely sell |
 ### Sell's suggested price
 
-All prices count only listings with **your suffix**, and none goes below the floor: your break-even (cost + deposits already lost, divided by 1 - cut, rounded up) or vendor price + 1c, whichever is higher.
+All prices count only listings with **your suffix** (for an item without a suffix, only this exact item's listings), and none goes below the floor: your break-even (cost + deposits already lost, divided by 1 - cut, rounded up) or vendor price + 1c, whichever is higher.
 
 1. Start at **Your usual**.
 2. With 3+ similar listings at 50%+ of fair: cap it at 1s under their 75th percentile; this cap never goes below fair value.
@@ -176,7 +180,7 @@ Why: buying, posting and cancelling are protected actions the game only allows f
 | `/qf opt <name> <number>` | Set `defaultMaxPct` (0.6 = 60%), `defaultMinProfit` (copper, 10000 = 1g), `keepDays` (1+), `dailyCap`, `itemCap`, `tiedCap` (gold, 0 = off), `alert`, `dealChat`, `loginSummary` (1 on, 0 off) |
 | `/qf help` | The list (any unknown word prints it too) |
 
-**Key binding**: Key Bindings > QuickFlips > **Next saved search**.
+**Key binding**: Esc > Options > Keybindings > **AddOns** > QuickFlips > **Next saved search** (or type `Next saved search` in the Options search box).
 
 | Options page (gear) | Values | Default |
 |---|---|---|
@@ -193,7 +197,8 @@ Why: buying, posting and cancelling are protected actions the game only allows f
 - File: `World of Warcraft\_forever_\WTF\Account\<your account>\SavedVariables\QuickFlips.lua` (variable `QuickFlipsDB`), written by the game when you log out or `/reload`.
 - **Per account**: every character, realm and faction on the account shares one file. Prices are kept separately for the **faction AH (F)** and the **goblin AH (G)**; the house is chosen automatically by your map (Tanaris, Stranglethorn Vale or Winterspring = goblin: Gadgetzan, Booty Bay, Everlook), or forced with `/qf house`. Both houses share the scan cooldown. The Ledger is one list for the whole account.
 - Not per realm: two realms or both factions mix their prices and Ledger.
-- Size: a few MB at steady state (the design budget is about 3 MB with both houses); the Ledger log is never trimmed and grows with use. `/qf stats` prints the current size.
+- It also keeps the last 20 auction mail headers (with their invoice details, which name the other player) for troubleshooting: don't post the file publicly.
+- Size: a few MB; the Ledger log is never trimmed and grows with use. `/qf stats` prints the current size.
 
 ## Limits and known issues
 
@@ -201,7 +206,7 @@ Why: buying, posting and cancelling are protected actions the game only allows f
 - Only the item kinds listed under [Scans](#scans-and-saved-data) are priced. Stackable goods (commodities) are left to Blizzard's own Buy and Sell tabs, and their buys are not in the Ledger.
 - Sales seen at scans are an estimate: a sale and a relist in the same group between two scans counts as none, and long gaps between scans see fewer sales.
 - The AH cut (5% / 15%), deposit rates (5/20/60%, x5 goblin) and goblin zones are QuickFlips' assumptions, not read from the game.
-- Gear fair values need a scan from today or the 2 server days before; Explore and Price check say so when the scan is too old.
+- Listings only count from a scan of today or the 2 server days before (or a live check of the last 3 days); without one, gear is priced from recent sales and your own posts only, usually Thin or not at all. Explore and Price check say so when the scan is too old.
 - Sales are booked from the money on the mail as the client reports it. Mail emptied before QuickFlips read it (for example on a PC without it) is not booked.
 
 ## Troubleshooting
@@ -209,12 +214,12 @@ Why: buying, posting and cancelling are protected actions the game only allows f
 | Problem | Try |
 |---|---|
 | Panel or AddOns entry missing | Check `AddOns\QuickFlips\QuickFlips.toc` exists (not a doubled folder), restart the game fully, tick QuickFlips under AddOns. The panel only opens with the Auction House; use the **QuickFlips** button above the AH or `/qf`. |
-| "Out of date" in the AddOns list | The game's interface number changed. Tick **Load out of date AddOns** or get the newest zip. |
-| No fair value / "No price" | Press Scan. Gear needs a scan in the last 3 server days. Items outside the scanned kinds never get one. The reason is shown, for example "nothing of the Knight in 3 days". |
+| "Out of date" in the AddOns list | The add-on was built for an older game version. On the character screen click **AddOns** (bottom left), tick **Load out of date AddOns** (top right of that window) and make sure QuickFlips is ticked; it usually still works. Check [Releases](https://github.com/khaleelyounis/quickflips/releases) for a newer zip, and report it if it breaks. |
+| No fair value / "No price" | Press Scan. Without a scan from the last 3 server days gear is priced from sales only, often not at all. Items outside the scanned kinds never get one. The reason is shown, for example "nothing of the Knight in 3 days". |
 | Scan button greyed | It needs the AH open, no scan running and the 15 min cooldown over (`Next scan in M:SS`). |
 | Buy greyed | Check the row again (Buy lasts 120 s), check your gold and your spending caps. |
 | "Interface action failed because of an AddOn" | Blizzard refused a call. QuickFlips does AH actions only from your click, so note what you clicked, `/reload`, and report it. |
-| Lua errors | `/console scriptErrors 1` shows them. Send the error text, your QuickFlips version (first line of `Interface\AddOns\QuickFlips\README.txt`), what you were doing, and the output of `/qf stats`. |
+| Lua errors | In the chat box (Enter, type, Enter) type `/console scriptErrors 1` so errors pop up; `/console scriptErrors 0` turns that off again. Send the error text, your QuickFlips version (first line of `Interface\AddOns\QuickFlips\README.txt`), what you were doing, and the output of `/qf stats` (counts only, no character names) to whoever gave you the add-on, or open an [Issue](https://github.com/khaleelyounis/quickflips/issues). |
 
 ## For developers
 
@@ -222,7 +227,7 @@ Why: buying, posting and cancelling are protected actions the game only allows f
 |---|---|
 | `QuickFlips/` | The add-on: what the zip ships. `Core.lua` and `Ledger.lua` are pure Lua (models, maths); `Data.lua` (saved data, tooltip, `/qf`), `Scan.lua`, `Sniper.lua`, `Mail.lua`, `UI.lua` (panel, Snipe, Options), `ExploreUI.lua`, `PriceUI.lua`, `SellUI.lua`, `LedgerUI.lua`; `README.txt`, `LICENSE.txt`, `Bindings.xml`, `Media/` |
 | `QuickFlipsProbe/` | A dev-only probe add-on for checking client APIs (`/qfp`); never shipped. Checklist in `docs/PROBE.md` |
-| `docs/` | Design specs (`*_SPEC.md`) and in-game test checklists (`*_TEST.md`) per phase |
+| `docs/` | Internal build specs (`*_SPEC.md`) and in-game test checklists (`*_TEST.md`) per phase |
 | `tests/` | `run.lua` (pure Core/Ledger tests), `glue_*_test.lua` (the real add-on files in a mock WoW), `fixtures/`, `tools/`, `layout_preview.lua` |
 | `package.ps1` | Builds `dist/QuickFlips-<version>.zip` from the committed `QuickFlips/` folder |
 | `release.ps1` | Tests, zips, tags, pushes and publishes a GitHub Release |
@@ -249,4 +254,4 @@ Each prints its counts and exits 1 on any failure. In PowerShell: `Get-ChildItem
 
 ## License
 
-MIT. See [QuickFlips/LICENSE.txt](QuickFlips/LICENSE.txt).
+MIT. See [LICENSE](LICENSE) (the zip ships the same text as `QuickFlips/LICENSE.txt`).

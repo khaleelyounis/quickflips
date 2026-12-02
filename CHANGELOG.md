@@ -3,13 +3,15 @@
 ## 0.3.0 - 2026-12-01
 
 - New Price check tab (replaces Market): type any item from your scans, pick its suffix and a price, press Enter, and see the verdict, Good buy up to, the fair value and where it comes from, how much the price moves, how fast it sells, how crowded it is, what is listed and your own history with it.
-- Check listings now in Price check sends one item search and readies Buy in Snipe for your suffix only, never above Good buy up to.
+- Check listings now in Price check sends one item search and readies Buy in Snipe on the cheapest listing of the suffix you picked (any suffix with Any suffix) while it still passes the rule.
 - New Explore tab (replaces Ideas): the flips in your whole last scan, including ones your saved searches miss, in four views (Where the flips are, Underpriced, Price gaps, Sells fast) with filters and a Like shortcut.
 - From Explore, Snipe it checks an idea live and gets Buy ready on its own suffix, Save as search opens the search editor already filled in, and Search in Snipe runs one search for it.
 - Tabs are now Snipe, Explore, Price check, Sell and Ledger. Snipe's detail strip and Ledger rows open the item in Price check.
-- The login summary names lots that have sat unsold too long; the Ledger card's tooltip shows what you spent today.
+- The login summary names lots that have sat unsold too long; the Ledger card's tooltip shows what you spent today against your daily cap.
 - Empty Ledger views say what to do next, and Snipe's start card updates as soon as a scan finishes.
 - Explore stays smooth when many item names load at once: it refreshes once per frame and keeps its saved-search matches up to date.
+- After updating, run one Scan so Price check knows item names.
+- The zip on the Releases page adds the download link to README.txt; the add-on files are the same as the 0.3.0 zip shared before.
 
 ## 0.2.0 - 2026-12-01
 
@@ -25,7 +27,7 @@
 ## 0.1.0 - 2026-11-24
 
 - First version, for World of Warcraft: Forever.
-- Full Auction House scan (the server allows one every 15 minutes) that learns what items usually sell for and keeps a daily price history.
+- Full Auction House scan (one every 15 minutes) that learns what items usually sell for and keeps a daily price history.
 - Market value line on item tooltips.
 - Snipe: saved searches run one key press at a time (with a bindable Next key), listings priced well under market value are marked, and Buy is one click.
 - The QuickFlips panel docks beside the Auction House.

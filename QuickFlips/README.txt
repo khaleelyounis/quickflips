@@ -30,9 +30,12 @@ the item name get no suffix prices at all. The addon's own text is English.
 Install
 -------
 1. Close the game.
-2. Unzip so the folder ends up as
-   World of Warcraft\_forever_\Interface\AddOns\QuickFlips
-   (inside it you should see QuickFlips.toc, not another QuickFlips folder).
+2. Right-click the zip > Extract All, and when asked where, pick your AddOns
+   folder. Check that AddOns\QuickFlips\QuickFlips.toc exists (not another
+   QuickFlips folder inside QuickFlips).
+   Where is it? In the Battle.net app pick World of Warcraft, click the gear
+   next to Play, then Show in Explorer; open _forever_, Interface, AddOns.
+   Usually: C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns
 3. Start the game fully (not just /reload) the first time.
 4. On the character screen, under AddOns, check that QuickFlips is enabled.
 
@@ -40,9 +43,11 @@ First steps
 -----------
 1. Open the Auction House. The QuickFlips panel opens beside it.
 2. Press Scan and wait for "Scan done" in chat. QuickFlips allows one scan
-   every 15 minutes. Gear prices need a scan from today or the 2 days before
-   (server days), so scan again now and then.
-3. Bind a key: Esc > Options > Key Bindings > QuickFlips > "Next saved search".
+   every 15 minutes. Listings only count from a scan of today or the 2 days
+   before (server days); without one, gear is priced from recent sales only
+   and often has no price, so scan again now and then.
+3. Bind a key: Esc > Options > Keybindings > AddOns > QuickFlips >
+   "Next saved search" (or type Next saved search in the Options search box).
 4. Snipe: make a saved search with "+ New search", then press your key (or
    Next). Click a starred row to check it, then click Buy.
 5. Explore: open it after a scan to see the underpriced listings in that scan;

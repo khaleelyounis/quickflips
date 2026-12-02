@@ -864,8 +864,10 @@ function C.judgeX(j, p, rule, o)
   x.profit = p and V and C.profit(p, V, o) or nil
   x.vendor, x.maxPct, x.minProfit = o.vendor, rule.maxPct, rule.minProfit
   x.ready, x.fresh, x.s0, x.s1 = m.ready, m.fresh, m.s0 or {}, m.s1 or {}
-  -- the item's low now without this copy; on d1 its own low, unless this copy may be it
-  x.slide0 = C.floorRatio((p and p == j.lo1) and j.lo2 or j.lo1, x.s0.lows or {})
+  -- the item's low now without this copy (a lone copy: none, so it passes); on d1 its own low, unless this copy may be it
+  local low = j.lo1
+  if p and p == j.lo1 then low = j.lo2 end
+  x.slide0 = C.floorRatio(low, x.s0.lows or {})
   if not (p and x.s1.min and p <= x.s1.min) then x.slide1 = x.s1.floorR end
   return x
 end

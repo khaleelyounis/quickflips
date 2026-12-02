@@ -1198,7 +1198,7 @@ end
 -- too many listed".
 local gateCounts
 do
-local COUNTW = { { { "vendor" }, "at the vendor price" }, { { "suffix" }, "with a bad or average suffix" },
+local COUNTW = { { { "vendor" }, "at the vendor price" }, { { "suffix" }, "with a bad, average or no suffix" },
   { { "unknown" }, "with too little suffix data" }, { { "evidence", "known" }, "with too little data" },
   { { "price", "profit" }, "not cheap against resale" }, { { "listed" }, "with too many listed" }, { { "flooded" }, "flooded" },
   { { "growing" }, "with supply growing" }, { { "sliding" }, "with prices sliding" }, { { "yours" }, "where yours did not sell" },

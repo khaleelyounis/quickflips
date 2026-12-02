@@ -409,8 +409,8 @@ T("tooltip block (12.1): plain-words label / value lines; the retired lines gone
   local sfx = "|cnIQ2:|Hitem:15420:0:0:0:0:0:1017:12345:30:0:0:0:0|h[Thing of the Owl]|h|r"
   s = tooltipLines(A, sfx)
   eq(s, " \nQuickFlips\nFair value=35s 00c · Thin evidence\nResale=35s 00c · fair value 35s 00c\nSells=not seen yet\n"
-    .. "Good buy up to=none: too little data\nYou=no trades yet",
-    "fair value (table money) and its evidence in words, no trend; the resale; no Good buy up to on thin data, with its word")
+    .. "Good buy up to=none: no recent scan\nYou=no trades yet",
+    "fair value (table money) and its evidence in words, no trend; the resale; no Good buy up to without a scan in 3 days, with its word")
   for _, old in ipairs({ "Based on", "sell-through", "Listed", "TRAP", "Your flips", "Open lots", "Last buy", "Market value", "Max buy" }) do
     eq(s:find(old, 1, true), nil, old .. " is retired")
   end
@@ -419,8 +419,8 @@ T("tooltip block (12.1): plain-words label / value lines; the retired lines gone
   A.QF.db.h.F["15420"] = A.Core.encode({ { d = today, min = 90000, med = 100000, n = 12, s = 0, early = 0, late = 0, new = 0 } })
   s = tooltipLines(A, sfx)
   ok(s:find("Fair value=10g 00s · Some evidence", 1, true), s)
-  -- no sale in 14 days and no fresh scan: no Good buy up to, with its word (glue_integration_test's one_judge_tooltip has one)
-  ok(s:find("Good buy up to=none: too little data", 1, true), "good buy up to: " .. s)
+  -- no fresh scan: no Good buy up to, and the missing scan is the word (glue_integration_test's one_judge_tooltip has one)
+  ok(s:find("Good buy up to=none: no recent scan", 1, true), "good buy up to: " .. s)
   A.QF.db.h.F["15420"] = h
   eq(tooltipLines(A, link(999, "Nothing")), " \nQuickFlips\nFair value=none yet: press Scan at the Auction House\nSells=not seen yet\nYou=no trades yet",
     "an item with no data: Sells and You")
@@ -2452,6 +2452,93 @@ T("market_memo and keysOf_depth: the memo after a scan, d1 the newest scanned da
   local f = QF.fair("60001", 60001, QF.ctx(), 30000, QF.factsFor(60001))
   eq(f.j.depth, 3, "every listing of the item"); eq(f.j.lo1, 30000); eq(f.j.lo2, 31000); eq(f.j.copies, 3)
   for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = nil, nil end
+end)
+
+T("the judge's facts on the real Data path: reading, pets in the memo, depth / lo2 / copies with yours, n7's window, S-own", function()
+  local meds = { [60000] = { req = 50 } }
+  for i = 1, 3 do meds[60000 + i] = { req = 50, p = 100000 } end
+  local P = plateWorld(meds)
+  local QF, C = P.QF, P.Core
+  for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = 4, 7 end
+  P.env.C_Item.GetItemInfoInstant = function(id) if ITEMS[id] then return id, "", "", "", 0, ITEMS[id], id >= 60000 and 4 or 0 end end
+  P.advance(3600)
+  P.fire("AUCTION_HOUSE_SHOW")
+  P.rows = { item(60001, 30000), item(60001, 31000), item(60001, 45000), item(60000, 90000), item(60002, 100000) }
+  QF.startScan(); runScan(P)
+  P.advance(86400)
+  local today = QF.today()
+  QF.db.h.F["p:1234"] = C.encode({ { d = today - 1, min = 500, med = 600, n = 2, s = 0, early = 0, late = 0, new = 0 },
+    { d = today, min = 400, med = 500, n = 3, s = 0, early = 0, late = 0, new = 0 } }) -- a pet's history
+  QF.startScan(); runScan(P, true) -- the scan is done, the job after it is not
+  local rule, KEY = QF.defaultRule(), link(60001, "Item 60001")
+  local function judged(price, c)
+    c = c or QF.ctx()
+    local f = QF.fair("60001", 60001, c, price, QF.factsFor(60001))
+    return f, QF.verdict(price, f, rule, c)
+  end
+  -- before the market phases end: the real memo says reading, everywhere
+  eq(QF.marketReady("F"), false, "the phases still run")
+  local f, v = judged(30000)
+  eq(v.gate, "reading"); eq(v.star, nil)
+  local g, gate = QF.goodBuy(f, rule, QF.ctx())
+  eq(g, nil); eq(gate, "reading")
+  ok(tooltipLines(P, KEY):find("Good buy up to=none yet: reading your last scan", 1, true), tooltipLines(P, KEY))
+  drain(P)
+  eq(QF.marketReady("F"), true)
+  f, v = judged(30000)
+  ok(v.gate ~= "reading", "judged in full once QF.onMarket fired: " .. tostring(v.gate))
+  ok(not tooltipLines(P, KEY):find("reading your last scan", 1, true), "the tooltip too")
+  -- pets: the supply memo is keyed by hk, pets included
+  local m = QF.sup.F
+  ok(m.s["p:1234"] and m.s["p:1234"][m.d0], "the pet's d0 point")
+  eq(QF.supplyOf("F", "p:1234").n, 3, "the pet's own supply, not 'nothing listed'")
+  -- depth, lo1, lo2 and copies: every listing of the item, yours too, in token order (not sorted)
+  local i, b36 = QF.db.snap.F.i, C.b36
+  local was = i["60001"]
+  i["60001"] = "0=" .. b36(45000 * 4) .. "," .. b36(31000 * 4) .. "," .. b36(30000 * 4) .. "," .. b36(60001 * 4)
+  QF.fairChanged()
+  local c = QF.ctx()
+  c.mine = { [60001] = { at = { ["0:60001"] = 1 }, prices = { 60001 } } } -- your post up at the scan
+  f, v = judged(30000, c)
+  eq(f.j.depth, 4, "yours included"); eq(f.j.lo1, 30000); eq(f.j.lo2, 31000, "a lower price later keeps the old low as lo2")
+  eq(f.j.copies, 4, "3 others + yours")
+  i["60001"] = "0=" .. b36(30000 * 4) .. "," .. b36(31000 * 4) .. "," .. b36(60001 * 4)
+  QF.fairChanged()
+  f, v = judged(30000, c)
+  eq(f.j.copies, 3, "2 others + yours"); eq(f.j.copyCap, 2)
+  local all = table.concat(C.stealGate(v.x, true), ",")
+  ok(all:find("listed", 1, true), "yours counts toward too many listed: " .. all)
+  -- a suffix-less key's cap: its sales of 7 days, not 14
+  i["60001"] = "0=" .. b36(30000 * 4) .. "," .. b36(31000 * 4) .. "," .. b36(45000 * 4) .. "," .. b36(46000 * 4)
+  local function sold(days) -- distinct prices, never under half the key's view (rule 157)
+    local t = {}
+    for k, d in ipairs(days) do t[k] = (today - d) .. ":" .. (40000 + k) end
+    QF.db.sales.F["60001"] = table.concat(t, ",")
+    QF.fairChanged()
+    return judged(30000)
+  end
+  f, v = sold({ 10, 10, 10, 10, 10, 2 })
+  eq(f.j.copies, 4); eq(f.j.n7, 1, "one sale in 7 days"); eq(f.j.copyCap, 2)
+  ok(table.concat(C.stealGate(v.x, true), ","):find("listed", 1, true), "4 copies over a cap of 2")
+  f, v = sold({ 10, 10, 3, 3, 3, 2 })
+  eq(f.j.n7, 4); eq(f.j.copyCap, 4)
+  ok(not table.concat(C.stealGate(v.x, true), ","):find("listed", 1, true), "4 copies within a cap of 4")
+  QF.db.sales.F["60001"] = nil
+  -- S-own: your expired or cancelled post on this key in the last 7 days
+  local function yours(out, ago)
+    local cx = QF.ctx()
+    cx.outs = { [60001] = { { out = out, t = cx.now - ago, key = "60001", ask = 50000 } } }
+    local fy, vy = judged(30000, cx)
+    return fy.j.yoursBad, table.concat(C.stealGate(vy.x, true), ",")
+  end
+  local bad, gates = yours("expired", 7 * 86400 - 60)
+  eq(bad, true); ok(gates:find("yours", 1, true), "an expiry 7 days ago less a minute: " .. gates)
+  bad, gates = yours("expired", 7 * 86400 + 60)
+  eq(bad, false); ok(not gates:find("yours", 1, true), "7 days and a minute: out of the window")
+  bad, gates = yours("cancel", 3600)
+  eq(bad, true, "a cancel counts too"); ok(gates:find("yours", 1, true), gates)
+  i["60001"] = was
+  for k = 0, 3 do ITEMS[60000 + k], INV[60000 + k] = nil, nil end
 end)
 
 print(("%d passed, %d failed"):format(passed, failed))

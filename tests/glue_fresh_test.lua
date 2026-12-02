@@ -695,5 +695,23 @@ T("upkeep on a v2 file changes no sales string; a saved Thin rule reads as Some"
   eq(s3.QF.ruleOf(s).minEv, "Some", "read as Some"); eq(s.minEv, "Thin", "the saved search is not changed")
 end)
 
+T("no scan in 3 days: rows say so, not too little data or suffix data (word and long)", function()
+  local QF = s3.QF
+  local rule, c = QF.defaultRule(), QF.ctx()
+  eq(QF.marketReady(c.house), true, "the memo knows there is no fresh scan")
+  local function judge(cls, newest)
+    local v = QF.verdict(1000, { v = 100000, j = { r = 100000, rEv = "Some", newest = newest, cls = cls, q = 2, hk = "9001" } }, rule, c)
+    eq(v.star, nil, cls .. ": no star")
+    return v.gate, QF.gateWords(v.gate, v.x, rule, "word"), QF.gateWords(v.gate, v.x, rule, "long")
+  end
+  for _, case in ipairs({ { "unknown", 100000, "unknown" }, { "good", nil, "evidence" }, { "good", 100000, "known" } }) do
+    local g, w, l = judge(case[1], case[2])
+    eq(g, case[3]); eq(w, "no recent scan", g .. " word"); eq(l, "no scan in the last 3 days", g .. " long")
+  end
+  local g, w = judge("none", 100000)
+  eq(g, "suffix"); eq(w, "no good suffix", "a missing suffix is still the reason")
+  eq(QF.gateWords("known", { fresh = true }, rule, "long"), "too few days of supply history")
+end)
+
 print(("glue_fresh_test: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

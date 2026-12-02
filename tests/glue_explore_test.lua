@@ -932,6 +932,7 @@ T("explore_steals_gates: each trap left out with its gate; the 1s 50c entry with
   eq(plain(r.cells[5].__text), plain(QF.ui.signed(entry(DEF).profit)))
   ok(fits(r.line2.__text, "Resale: newest sale " .. m(68000, "price")), "V: the newest sale under the resale: " .. plain(r.line2.__text))
   eq(r.vchip.__shown, true); eq(r.pips.__shown, true)
+  ok(tipOf(r.vchip):find("% of resale", 1, true), "the chip's noun: " .. tipOf(r.vchip))
   local function badges(row) local t = {}; for _, b in ipairs(row.badges) do if b.on then t[#t + 1] = b.kind end end; return table.concat(t, ",") end
   eq(badges(rowOf(DEF)), "", "the whole name wins over its badges"); eq(plain(rowOf(DEF).name.__text), "Lofty Legguards of the Defender")
   eq(badges(rowOf("9019|0")), "rare,crowd", "a short name keeps both"); eq(badges(rowOf("9002|of the Bear")), "good")
@@ -964,7 +965,7 @@ T("explore_left_out_toggle: N, the toggle, the tooltip counts, the reasons; a le
   local s0 = sent()
   local link = page().leftLink
   eq(plain(link.__text), "Show the ones left out (12)")
-  eq(tipOf(link), "Left out: 12 of 16 underpriced listings: 1 at the vendor price, 5 with a bad or average suffix, 3 with too little "
+  eq(tipOf(link), "Left out: 12 of 16 underpriced listings: 1 at the vendor price, 5 with a bad, average or no suffix, 3 with too little "
     .. "suffix data, 2 with too little data, 1 not cheap against resale. Sends nothing.")
   click(link)
   eq(plain(link.__text), "Back to the steals (4)")
@@ -1390,7 +1391,7 @@ T("explore_states: stale at 3 days, running, no steals (both bodies, the Rare an
   setBox(page().atMost, "25")
   eq(#X.L.steals, 0)
   eq(page().card.title.__text, "No steals in your last scan right now")
-  eq(page().card.body.__text, "All 5 underpriced listings were left out: 1 at the vendor price, 1 with a bad or average suffix, 1 with "
+  eq(page().card.body.__text, "All 5 underpriced listings were left out: 1 at the vendor price, 1 with a bad, average or no suffix, 1 with "
     .. "too little suffix data, 1 with too little data, 1 not cheap against resale. Show the ones left out to see why.\nClosest:",
     "the Rare and Epic line gives way to the near misses when they do not fit")
   local nr = page().card.near
@@ -1937,7 +1938,12 @@ T("explore_v31_steal: a similar item's sale makes a steal; a suffix-less key onl
     eq(e.gate, nil, "the Monkey sold on similar legs: a steal"); eq(e.x.V, 39900)
     local z = entry("9019|0").x
     ok(z.V and z.V > 30000, "a suffix-less key: its own sales only (your flips), never the similar cleaver's 3g: " .. tostring(z.V))
+    QF.setItem(9024, { q = 3 }); QF.setItem(9027, { q = 3 }) -- the same at Rare: a similar Rare's sale of the suffix
+    QF.fairChanged(); X.stale = true; fresh()
+    local r = entry("9024|of the Monkey")
+    eq(r.q, 3); eq(r.gate, nil, "a Rare with a suffix: the similar item's sale counts"); eq(r.x.newestSim, true)
   end)
+  QF.setItem(9024, { q = 2 })
   QF.db.sales.F = sales0
   QF.db.items[9027], QF.db.items[9028], W.items[9027], W.items[9028] = nil, nil, nil, nil
   QF.loadItems(); QF.fairChanged(); X.stale = true; fresh()
@@ -2015,6 +2021,81 @@ T("explore_waits_market: no pass until QF.onMarket; QF.sfc comes from Data's job
   pump()
   eq(X.state, "done", "the pass ran after QF.onMarket")
   steals()
+end)
+
+T("explore_v31_ideas_pass: a whole pass's group counts: L, S, mST, steals and raw bargains as deals, s7, flL, d1, good suffixes", function()
+  local sales0, t, snap9019 = QF.db.sales.F, {}, QF.db.snap.F.i["9019"]
+  for k, v in pairs(sales0) do t[k] = v end
+  t["9026"] = sales({ { 1, 6000, 100 }, { 1, 9000, 100 } }) -- under half the Monkey boots' view: bargains, not outs
+  t["9025"] = sales({ { 1, 5000, 100 } }) -- the gloves' Monkey: one other copy listed, so never a bargain
+  t["9019"] = sales({ { 1, 40000 }, { 10, 39000 }, { 10, 38000 } }) -- the axe: 1 sale in 7 days, 3 in 14
+  local parts = Core.snapDecode(snap9019)
+  local top = parts["0"][#parts["0"]]
+  for _ = 1, 4 do table.insert(parts["0"], top) end -- 6 copies of the Rare axe
+  QF.db.sales.F, QF.db.snap.F.i["9019"] = t, Core.snapEncode(parts)
+  local real, got = Core.ideaBars, {}
+  Core.ideaBars = function(b, mST, need) got[b.key] = { b = b, mST = mST }; return real(b, mST, need) end
+  local fine, err = pcall(function()
+    QF.fairChanged(); X.stale = true; fresh()
+    local sumL, sumS = 0, 0
+    for _, g in pairs(got) do sumL, sumS = sumL + g.b.L, sumS + g.b.S end
+    eq(X.mL, sumL); eq(X.mS, sumS)
+    for k, g in pairs(got) do eq(g.mST, sumS / sumL, k .. ": the market's sales per listing, over every group") end
+    local lea = got["U.4.2.40"].b
+    eq(lea.L, 23, "good suffixes only: 9024 Monkey 2, 9025 Bear 8 and Monkey 1, 9026 Monkey 12 (Agility is average)")
+    eq(lea.S, 1, "one distinct seen sale; the cheap ones are not outs")
+    eq(lea.flL, 12, "the flooded boots only, not the gloves at 1.3x with 9 listed")
+    ok(lea.ratio1 ~= nil and lea.growth1 ~= nil, "the d1 trend")
+    local deals = {}
+    for _, d in ipairs(lea.deals) do deals[#deals + 1] = (d.d - X.d0) .. "/" .. d.profit end
+    table.sort(deals)
+    local p = entry("9024|of the Monkey").profit
+    eq(table.concat(deals, " "), table.concat({ "-1/10000", "-1/13000", "0/" .. p }, " "),
+      "the steal now; the boots' bargains at 9g 50s floor less the cut (13000, and 10000 exactly); none from the gloves' lone copy")
+    for _, o in ipairs(QF.itemKeys(9026)["of the Monkey"].outs or {}) do ok(o.ask ~= 6000 and o.ask ~= 9000, "rule 157 keeps them out of outs") end
+    eq(got["U.4.2.30"].b.L, 7, "the tunic's and belt's Agility (average) stay out of the Uncommon group")
+    local axe
+    for _, g in pairs(got) do if g.b.items["9019"] then axe = g.b end end
+    eq(axe.crowdL, 6, "6 copies > twice 1 sale in 7 days: crowded (3 sales in 14 days would not be)")
+  end)
+  Core.ideaBars, QF.db.sales.F, QF.db.snap.F.i["9019"] = real, sales0, snap9019
+  QF.fairChanged(); X.stale = true; fresh()
+  if not fine then error(err, 0) end
+end)
+
+T("explore_v31_gates: each gate's long words from x, the worse of d0 and d1; evidence and known count as one", function()
+  local ex = { maxPct = 0.6, minProfit = 10000, src = "explore" }
+  local function long(g, x) return QF.gateWords(g, x, ex, "long") end
+  eq(long("flooded", { s0 = { ratio = 1.3 }, s1 = { ratio = 1.6 } }), "flooded, 1.6x usual supply")
+  eq(long("growing", { s0 = { growth = 1.9 }, s1 = { growth = 1.5 } }), "supply growing, 1.9x in 2 days")
+  eq(long("sliding", { slide0 = 0.95, slide1 = 0.80 }), "prices sliding, 20% under usual")
+  eq(long("evidence", { fresh = true }), "no resale value")
+  eq(long("evidence", { fresh = true, r = 1, rEv = "Thin" }), "the resale rests on thin data")
+  eq(long("evidence", { fresh = true, r = 1, rEv = "Some", cls = "good" }),
+    "no sale of this item + suffix, or of this suffix on similar items, in 14 days")
+  eq(long("evidence", { fresh = true, r = 1, rEv = "Some", cls = "none" }), "no sale of this item in 14 days")
+  eq(long("known", { fresh = false }), "no scan in the last 3 days"); eq(long("known", { fresh = true }), "too few days of supply history")
+  eq(long("listed", { depth = 27, copies = 3, cls = "good" }), "too many listed: 27 of this item, 3 of this suffix")
+  eq(long("price", { p = 53, base = 100 }), "53% of resale, over your At most 60%")
+  eq(QF.gateWords("price", { p = 53, base = 100 }, { maxPct = 0.5 }, "long"), "53% of resale, over your 50% limit")
+  -- the left-out link counts evidence and known under one word
+  fresh()
+  local real = X.entries
+  local function e(key, V, s0)
+    local x = { p = 10000, r = 50000, V = V, base = V or 50000, profit = V and 30000, ready = true, fresh = true, rEv = "Some",
+      cls = "good", q = 2, s0 = s0, s1 = {} }
+    return { key = key, id = 9001, sfx = "of the Bear", name = "of the Bear", p = 10000, v = 60000, gain = 55000, r = 50000, V = V,
+      profit = 30000, x = x, q = 2, n = 1 }
+  end
+  local fine, err = pcall(function()
+    X.entries = { e("ev", nil, { known = true }), e("kn", 49900, { known = false }) }
+    setBox(page().atMost, "60")
+    eq(X.entries[1].gate, "evidence"); eq(X.entries[2].gate, "known")
+    eq(tipOf(page().leftLink), "Left out: 2 of 2 underpriced listings: 2 with too little data. Sends nothing.")
+  end)
+  X.entries = real
+  setBox(page().atMost, "60")
+  if not fine then error(err, 0) end
 end)
 
 T("explore frames are made once: refreshes, sections, the link and the boxes create nothing", function()

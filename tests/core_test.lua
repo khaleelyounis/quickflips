@@ -2386,6 +2386,7 @@ T("slide_leaves_out: the copy left out of d0's low; d1's low kept unless the cop
   eq(x(80, { lo1 = 82, lo2 = 105 }).slide0, 0.82, "p under lo1: lo1"); eq(x(90, { lo1 = 82, lo2 = 105 }).slide0, 0.82, "p over lo1")
   eq(C.stealGate(x(90, { lo1 = 82, lo2 = 105 })), "sliding")
   eq(x(nil, { lo1 = 82, lo2 = 105 }).slide0, 0.82, "no price: lo1")
+  eq(x(50, { lo1 = 50 }).slide0, nil, "a lone copy: no low without it"); eq(C.stealGate(x(50, { lo1 = 50 })), nil, "a lone copy is not sliding by itself")
   m.s1 = { min = 500, floorR = 0.80 }
   eq(C.stealGate(x(500, { lo1 = 100 })), nil, "listed on both days at one price: not sliding by itself")
   eq(C.stealGate(x(501, { lo1 = 100 })), "sliding")
@@ -2430,6 +2431,7 @@ end)
 T("crowdedKey", function()
   eq(C.crowdedKey(2, 4, 0), false); eq(C.crowdedKey(2, 5, 9), true, "Uncommon: 5 copies")
   eq(C.crowdedKey(3, 5, 2), true, "5 > 4"); eq(C.crowdedKey(3, 5, 3), false, "5 > 6 false"); eq(C.crowdedKey(3, 4, 0), false)
+  eq(C.crowdedKey(3, 6, 3), false, "6 > 6 false"); eq(C.crowdedKey(3, 7, 3), true, "7 > 6")
 end)
 
 T("ideaBars_bounds: each bar on both sides; flips never save a group; L 0", function()

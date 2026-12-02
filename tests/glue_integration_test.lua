@@ -838,7 +838,7 @@ T("tooltip block (12.1): fair value, typical, sells, good buy, You and Risky in 
   replays = 0
   local s = tooltip(GIL)
   eq(s, " \nQuickFlips\nFair value=4g 28s · Some evidence\nResale=4g 00s · sells for 4g 00s (1 sale)\n"
-    .. "Sells=1 sale seen (14 days)\nGood buy up to=none: too little data\n"
+    .. "Sells=1 sale seen (14 days)\nGood buy up to=none: no recent scan\n"
     .. "You=bought 1g 50s 00c · sold " .. QF.money(QF.ledger().flips[1].ask or net, "exact"),
     "no trend, no Based on, no listings line without a fresh scan; your sale at its asked price is a sale sample")
   for _, old in ipairs({ "Based on", "Listed", "sell-through", "Your flips", "Last buy", "Open lots", "TRAP" }) do

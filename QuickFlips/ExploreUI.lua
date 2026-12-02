@@ -524,7 +524,7 @@ local function poolOf(e) return Core.sfxPool(e.class, e.sub) end
 local function gateWords(e, gate, long) return QF.gateWords(gate, e.x, boxRule(), long and "long" or "word") end
 -- Gate counts in words (14.3), in C.GATES order: evidence and known add up, so do price and profit.
 local COUNTW = { { { "reading" }, "still reading your last scan" }, { { "vendor" }, "at the vendor price" },
-  { { "suffix" }, "with a bad or average suffix" }, { { "unknown" }, "with too little suffix data" },
+  { { "suffix" }, "with a bad, average or no suffix" }, { { "unknown" }, "with too little suffix data" },
   { { "evidence", "known" }, "with too little data" }, { { "price", "profit" }, "not cheap against resale" },
   { { "listed" }, "with too many listed" }, { { "flooded" }, "flooded" }, { { "growing" }, "with supply growing" },
   { { "sliding" }, "with prices sliding" }, { { "yours" }, "where yours did not sell" } }

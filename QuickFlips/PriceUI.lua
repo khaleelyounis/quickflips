@@ -154,7 +154,8 @@ local function model()
   local vendor = P.fx.vendor
   -- the entry's verdict only at the price it was judged at (an Explore gap's row.min is its k-th listing, v its cheapest)
   P.v = it.price and ((P.reused and it.price == (x.vAt or x.row.min) and x.v) or QF.verdict(it.price, P.f, P.rule, P.c, vendor)) or nil
-  P.good, P.goodGate, P.goodX = QF.goodBuy(P.f, P.rule, P.c, vendor)
+  local gf = it.price and P.f or (it.pet and QF.fairAtLow(it.key, nil, P.c) or QF.fairAtLow(tostring(it.id), it.id, P.c, P.fx))
+  P.good, P.goodGate, P.goodX = QF.goodBuy(gf, P.rule, P.c, vendor)
 end
 
 -- The arming price (12.2): never above Good buy up to; with none, the typed price only while it passes.

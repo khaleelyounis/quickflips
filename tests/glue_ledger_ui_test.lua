@@ -551,6 +551,8 @@ T("Unsold: oldest first; Paid, Fair now with pips or the No price chip, profit a
   local r = shownRows()
   eq(#r, 3)
   eq(r[1].name.__text, "|cffffffffD|r"); eq(r[1].vchip.__shown, true, "no link: the No price chip"); eq(r[1].pips.__shown, false)
+  r[1].vchip:set(40, "Very low") -- the Ledger's chip is made with no noun: a % on it is of fair value
+  eq(tipOf(r[1].vchip), "Very low: 40% of fair value"); r[1].vchip:set(nil)
   eq(r[1].cells[4].__text, "|cffc2bcb2-|r", "no fair value: -"); eq(r[1].cells[5].__text, "In bags"); eq(r[1].badge.__shown, true, "8 days: Stale")
   eq(tipOf(r[1].badge), "Stale: held over 7 days or posted 3 or more times without selling.")
   eq(r[2].cells[3].__text, "10s 00c", "E's fair value"); eq(r[2].pips.__shown, true); eq(r[2].vchip.__shown, false)

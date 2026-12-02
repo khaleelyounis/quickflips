@@ -260,7 +260,7 @@ local function stepJob() -- one unit; a unit returning true ends its phase
   local name = J.phases[J.p]
   if UNIT[name](J) then
     endPhase()
-    if name == "supply" then QF.fairChanged(); QF.fire(QF.onMarket) end -- fair values read the new suffix classes
+    if name == "supply" then QF.fire(QF.onMarket) end -- no memo holds a suffix class: judging again reads the new ones
   end
 end
 
@@ -946,6 +946,14 @@ function QF.goodBuy(f, rule, c, vendor)
   return g, gate, x
 end
 
+-- The price-free judge's f (the tooltip, Price check with no price): QF.fair at the cheapest listed copy, so that copy is
+-- left out of its own next copy, as Explore and Snipe judge it; a Good buy up to and a steal then agree (7.3).
+function QF.fairAtLow(hk, id, c, fx)
+  local f = QF.fair(hk, id, c, nil, fx)
+  local lo = f.rIn and f.rIn.next
+  return lo and QF.fair(hk, id, c, lo, fx) or f
+end
+
 -- Fair value, evidence, weight, the itemID's history string and the whole QF.fair table, for every caller outside
 -- Snipe: the link key's suffix applies, as on the tooltip. c optional.
 function QF.market(key, itemID, c, price)
@@ -1013,6 +1021,10 @@ function QF.gateWords(gate, x, rule, form)
     if x.cls == "mid" then return long and ("an average suffix for " .. pool .. " (Uncommon items need a good one)") or "average suffix" end
     return long and ("a bad suffix for " .. pool) or "bad suffix"
   end
+  -- no scan in 3 days: suffix classes and sales are gone, so these gates have one cause
+  if x.fresh == false and (gate == "unknown" or gate == "evidence" or gate == "known") then
+    return long and "no scan in the last 3 days" or "no recent scan"
+  end
   if gate == "unknown" then return long and ("too little data on this suffix" .. (x.pool and (" for " .. pool) or "")) or "too little suffix data" end
   if gate == "evidence" then
     if not long then return "too little data" end
@@ -1036,7 +1048,7 @@ function QF.gateWords(gate, x, rule, form)
   end
   if gate == "known" then
     if not long then return "too little data" end
-    return x.fresh and "too few days of supply history" or "no scan in the last 3 days"
+    return "too few days of supply history"
   end
   if gate == "listed" then
     if not long then return "too many listed" end
@@ -1192,10 +1204,11 @@ TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, 
   local f = QF.fair(id and tostring(id) or key, id, c, price, ffx)
   local lines, m = {}, QF.money
   rule = rule or QF.defaultRule()
-  local good, gate, x = QF.goodBuy(f, rule, c, fx and fx.vendor or select(11, C_Item.GetItemInfo(link or data.id)))
+  local gf = price and f or QF.fairAtLow(id and tostring(id) or key, id, c, ffx)
+  local good, gate, x = QF.goodBuy(gf, rule, c, fx and fx.vendor or select(11, C_Item.GetItemInfo(link or data.id)))
   if f.v then
     lines[#lines + 1] = { "Fair value", m(f.v, "table") .. " · " .. f.ev .. " evidence" }
-    if x and x.r then lines[#lines + 1] = { "Resale", m(x.base, "table") .. " · " .. QF.resaleWords(x, f.rTerm, f.rIn, f.name or f.sfx) } end
+    if x and x.r then lines[#lines + 1] = { "Resale", m(x.base, "table") .. " · " .. QF.resaleWords(x, gf.rTerm, gf.rIn, gf.name or gf.sfx) } end
     if f.p25 and f.p75 then lines[#lines + 1] = { "Typical", m(f.p25, "table") .. " - " .. m(f.p75, "table") } end
   elseif f.why == "noscan" or f.gear then -- say why there is no price: gear needs a scan in the last 3 days
     lines[#lines + 1] = { "Fair value", f.why == "noscan" and "none yet: press Scan at the Auction House"

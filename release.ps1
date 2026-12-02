@@ -9,7 +9,8 @@
 # Before anything changes it checks: branch main, a clean working tree, a "## X.Y.Z" section in
 # CHANGELOG.md, every test suite green (Lua 5.1 from $env:QF_LUA, lua5.1 on PATH or
 # $HOME\tools\lua51\lua5.1.exe), origin on github.com, gh installed and logged in (gh auth login), tag
-# vX.Y.Z absent or already on the commit being released, and no published GitHub release vX.Y.Z.
+# vX.Y.Z absent or already on the commit being released, a version not below the TOC's or any vX.Y.Z tag,
+# origin's main already in HEAD, and no published GitHub release vX.Y.Z.
 # Then: version commit if needed, zip (package.ps1), tag, push main and the tag, GitHub release with
 # the zip as QuickFlips.zip and the CHANGELOG section as notes. Safe to run again after a failure.
 param(
@@ -35,7 +36,8 @@ function Invoke-Native([string]$Exe, [string[]]$Arguments, [switch]$AllowFail) {
   finally { $ErrorActionPreference = $old }
   if ($LASTEXITCODE -ne 0 -and -not $AllowFail) {
     $out | Select-Object -Last 30 | ForEach-Object { Write-Host "  $_" }
-    Stop-Release "$Exe $($Arguments -join ' ') failed (exit $LASTEXITCODE)."
+    $shown = ($Arguments | ForEach-Object { if ($_ -match ' ') { "'$_'" } else { $_ } }) -join ' '
+    Stop-Release "$Exe $shown failed (exit $LASTEXITCODE)."
   }
   return $out
 }
@@ -98,6 +100,16 @@ if (-not $Version) { $Version = $tocVersion }
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { Stop-Release "version '$Version' is not X.Y.Z (for example 0.4.0)." }
 $tag = "v$Version"
 Write-Host "Version $Version (TOC has $tocVersion)"
+if ([version]$Version -lt [version]$tocVersion) { Stop-Release "version $Version is lower than the TOC's $tocVersion; versions only go up." }
+$tagNames = @(Invoke-Native 'git' @('tag', '-l', 'v*'))
+
+# Refuses a version below the highest vX.Y.Z tag in $names (re-releasing that one is fine).
+function Assert-NotBelowTags([string[]]$names) {
+  $top = $names | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } | ForEach-Object { [version]$_.Substring(1) } |
+    Sort-Object -Descending | Select-Object -First 1
+  if ($top -and [version]$Version -lt $top) { Stop-Release "version $Version is lower than the newest tag v$top; versions only go up." }
+}
+Assert-NotBelowTags $tagNames
 
 # This version's CHANGELOG section: the lines after "## X.Y.Z" up to the next "## ".
 $notes = @()
@@ -143,6 +155,7 @@ $repo = $null
 $ghReady = $false
 $draft = $false
 $problems = @()
+$fetchTag = $false
 $originUrl = (Invoke-Native 'git' @('remote', 'get-url', 'origin') -AllowFail | Select-Object -First 1)
 if ($LASTEXITCODE -ne 0) { $originUrl = $null; $problems += 'there is no origin remote' }
 elseif ($originUrl -match 'github\.com[:/]+([^/]+)/([^/]+?)(\.git)?/*$') { $repo = "$($Matches[1])/$($Matches[2])" }
@@ -169,6 +182,20 @@ if ($originUrl) {
     if (-not $remoteCommit) { $remoteCommit = $rt["refs/tags/$tag"] }
     if ($remoteCommit -and ($needBump -or $remoteCommit -ne $head)) {
       Stop-Release "origin already has tag $tag at $remoteCommit, not at the commit being released."
+    }
+    # origin has the tag at HEAD but this clone does not: fetch it rather than make a second tag object
+    $fetchTag = ($remoteCommit -and -not $tagExists)
+    Assert-NotBelowTags @($rt.Keys | ForEach-Object { $_ -replace '^refs/tags/', '' -replace '\^\{\}$', '' })
+  }
+  # origin's main must already be in HEAD, or the push would fail after the commit and tag were made
+  $remoteMain = Invoke-Native 'git' @('ls-remote', '--heads', 'origin', 'main') -AllowFail
+  if ($LASTEXITCODE -eq 0 -and $remoteMain) {
+    Invoke-Native 'git' @('fetch', '-q', 'origin', 'main') -AllowFail | Out-Null
+    if ($LASTEXITCODE -eq 0) { Invoke-Native 'git' @('merge-base', '--is-ancestor', 'FETCH_HEAD', 'HEAD') -AllowFail | Out-Null }
+    if ($LASTEXITCODE -ne 0) {
+      $msg = 'origin/main has commits this main does not (or could not be fetched). Run git pull --rebase, then release again.'
+      if (-not $DryRun) { Stop-Release $msg }
+      Warn $msg
     }
   }
 }
@@ -214,9 +241,10 @@ if ($needBump) {
 # --- Zip -------------------------------------------------------------------------------------------
 
 $zipVersion = Get-TocVersion
-$pkg = Invoke-Native (Join-Path $PSHOME 'powershell.exe') @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'package.ps1'))
-$pkg | ForEach-Object { Write-Host $_ }
 $zip = Join-Path $PSScriptRoot "dist\QuickFlips-$zipVersion.zip"
+Remove-Item -LiteralPath $zip -ErrorAction SilentlyContinue # an older build of this version must not pass for this one
+$pkg = Invoke-Native (Get-Process -Id $PID).Path @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'package.ps1'))
+$pkg | ForEach-Object { Write-Host $_ }
 if (-not (Test-Path -LiteralPath $zip)) { Stop-Release "package.ps1 did not build $zip." }
 
 # --- Share text ------------------------------------------------------------------------------------
@@ -230,7 +258,7 @@ $message = @("QuickFlips $Version is out.", '', "What's new:") + $bullets + @(
   '',
   'To update:',
   '1. Close the game and delete the QuickFlips folder in _forever_\Interface\AddOns.',
-  '2. Unzip the download into that AddOns folder (you should get AddOns\QuickFlips\QuickFlips.toc).',
+  '2. Right-click the zip > Extract All, pick that AddOns folder as the place to extract (you should get AddOns\QuickFlips\QuickFlips.toc, not QuickFlips\QuickFlips).',
   '3. Start the game. Your prices and Ledger carry over (they live in WTF, not in the addon folder).',
   '',
   "Full update guide: https://github.com/$repoShown/blob/main/UPDATING.md")
@@ -250,7 +278,9 @@ if ($DryRun) {
   Write-Host 'DRY RUN: all checks passed and the zip is built. A real run would now:'
   $n = 1
   if ($needBump) { Write-Host "  $n. set ## Version: $Version in QuickFlips.toc and line 1 of README.txt, re-run the tests, commit 'Release $Version'"; $n++ }
-  if ($tagExists) { Write-Host "  $n. keep tag $tag (already at HEAD)" } else { Write-Host "  $n. create annotated tag $tag" }; $n++
+  if ($tagExists) { Write-Host "  $n. keep tag $tag (already at HEAD)" }
+  elseif ($fetchTag) { Write-Host "  $n. fetch tag $tag from origin (already at HEAD there)" }
+  else { Write-Host "  $n. create annotated tag $tag" }; $n++
   Write-Host "  $n. git push origin main"; $n++
   Write-Host "  $n. git push origin $tag"; $n++
   if ($draft) { Write-Host "  $n. finish the draft release $tag on $repoShown (upload QuickFlips.zip, notes, publish)" }
@@ -265,7 +295,10 @@ if ($DryRun) {
 
 # --- Tag, push, publish (each step is safe to repeat) ----------------------------------------------
 
-if (-not $tagExists) {
+if ($fetchTag) {
+  Invoke-Native 'git' @('fetch', '-q', 'origin', "refs/tags/${tag}:refs/tags/$tag") | Out-Null
+  Write-Host "Fetched tag $tag from origin"
+} elseif (-not $tagExists) {
   Invoke-Native 'git' @('tag', '-a', $tag, '-m', "QuickFlips $Version") | Out-Null
   Write-Host "Tagged $tag"
 }

@@ -509,9 +509,10 @@ end)
 T("tooltip on a scanned item", function()
   local s = tooltip(GIL)
   ok(s:find("QuickFlips", 1, true), "header: " .. s)
-  eq(s, " \nQuickFlips\nFair value=4g 20s · Some evidence\nTypical=4g 10s - 4g 40s\nAt last scan=6 listed (all suffixes)\n"
-    .. "Sells=not seen yet\nGood buy up to=2g 52s\nYou=no trades yet",
-    "the median of the daily medians (6 listings), the middle half, the fresh scan, 60% of fair (the default rule), no buy yet")
+  eq(s, " \nQuickFlips\nFair value=4g 20s · Some evidence\nResale=4g 09s · next copy lists at 4g 10s\nTypical=4g 10s - 4g 40s\n"
+    .. "At last scan=6 listed (all suffixes)\nSells=not seen yet\nGood buy up to=none: too little data\nYou=no trades yet",
+    "the median of the daily medians (6 listings), the resale, the middle half, the fresh scan; no sale in 14 days: no Good buy "
+    .. "up to (the one judge), no buy yet")
 end)
 
 T("create a saved search in the editor", function()
@@ -551,24 +552,26 @@ T("key binding sends one browse query; every row is listed with a value or a rea
   eq(#QF.snipe.rows, 0, "judging waits for the next frame")
   tick()
   local rows = QF.snipe.rows
-  eq(#rows, 4, "4 listed: the fair value deal, the vendor flip and two without a price"); eq(#QF.snipe.left, 1, "your own row left out")
-  eq(rows[1].row.itemKey.itemID, 3842, "★ by profit first")
-  eq(rows[1].f.v, 42000, "fair value from the scan history"); eq(rows[1].f.ev, "Some")
-  eq(rows[1].v.profit, 39900 - 100 - 15000, "profit: one lost 8 h deposit"); eq(rows[1].isNew, true, "NEW")
-  eq(rows[2].row.itemKey.itemID, 5000); eq(rows[2].v.flip, true, "vendor flip"); eq(rows[2].v.star, "full")
+  eq(#rows, 4, "4 listed: the vendor flip, the leggings and two without a price"); eq(#QF.snipe.left, 1, "your own row left out")
+  eq(rows[1].row.itemKey.itemID, 5000); eq(rows[1].v.flip, true, "vendor flip"); eq(rows[1].v.star, "full", "★ first")
+  eq(rows[2].row.itemKey.itemID, 3842, "no sale in 14 days: no star, listed with its reason")
+  eq(rows[2].f.v, 42000, "fair value from the scan history"); eq(rows[2].f.ev, "Some")
+  eq(rows[2].v.star, nil); eq(rows[2].v.gate, "evidence"); eq(rows[2].v.r, 40900, "the resale: the next copy, 4g 10s, less 1c")
+  eq(rows[2].v.profit, math.floor(40900 * 0.95) - 100 - 15000, "profit against the resale: one lost 8 h deposit")
+  eq(rows[2].isNew, true, "NEW")
   eq(rows[3].row.itemKey.itemID, 2001); eq(rows[3].v.why, "noprice"); eq(rows[4].row.itemKey.itemID, 7414)
-  eq(count("PlaySound"), 1, "one sound"); ok(said("2 new deals in Green legs"), "chat line")
+  eq(count("PlaySound"), 1, "one sound"); ok(said("1 new deal in Green legs"), "chat line")
   local list = find(function(f) return rawget(f, "rows") and f.rows[1].item == rows[1] end)
   ok(list, "the table shows the rows")
-  local r1, r2 = list.rows[1], list.rows[2]
+  local r1, r2 = list.rows[2], list.rows[1]
   eq(r1.name.__text, "|cff1eff00Green Iron Leggings|r", "the name in its quality colour")
-  eq(r1.star.__shown, true, "★ in the star slot")
-  ok(r1.starTip.tipText:find("^Passes this search's rule"), "its tooltip says why")
-  eq(r1.badges.new.__shown, true, "row 1 NEW")
-  eq(r1.meta.__text, "Req. 25 · ilvl 31", "the required level and the item level")
-  eq(r1.cells[2].__text, "1g 50s", "price"); eq(r1.cells[3].__text, "4g 20s", "fair value"); eq(r1.vchip.label.__text, "36%", "% of fair")
-  eq(r1.cells[5].__text, "|cff5fe08f+2g 48s|r", "profit, signed and green")
-  eq(r2.badges.vendor.__shown, true, "row 2 badge")
+  eq(r1.star.__shown, false, "no star"); eq(r2.star.__shown, true, "★ in the star slot")
+  ok(r2.starTip.tipText:find("^Passes this search's rule"), "its tooltip says why")
+  eq(r1.badges.new.__shown, true, "NEW")
+  eq(r1.meta.__text, "Req. 25 · Too little data", "the required level and the gate's word")
+  eq(r1.cells[2].__text, "1g 50s", "price"); eq(r1.cells[3].__text, "4g 09s", "the resale"); eq(r1.vchip.label.__text, "37%", "% of resale")
+  eq(r1.cells[5].__text, QF.ui.signed(rows[2].v.profit), "profit, signed")
+  eq(r2.badges.vendor.__shown, true, "the flip's badge")
   eq(r2.cells[5].__text, "|cff5fe08f+2s|r", "vendor profit shown"); eq(r2.meta.__text, "Req. 25 · Vendor pays 3s 00c")
   ok(list.rows[3].meta.__text:find("No price: no history · ×5", 1, true), "a reason for every row (QF.fairWhy), and the 5 of them: "
     .. tostring(list.rows[3].meta.__text))
@@ -585,7 +588,7 @@ end)
 
 T("open a deal: one item search; Data and Sniper both see the results", function()
   local list = find(function(f) return rawget(f, "rows") and f.rows[1].item == QF.snipe.rows[1] end)
-  click(list.rows[1])
+  click(list.rows[2]) -- the leggings: no star, so Buy arms at its listed price only
   eq(count("C_AuctionHouse.SendSearchQuery"), 1, "one item search")
   eq(lastCall("C_AuctionHouse.SendSearchQuery").args[1], IK, "item key")
   W.search = {
@@ -746,15 +749,15 @@ T("price check: the same value as the Ledger's Fair now and the tooltip", functi
   eq(P.f.v, (QF.market(key)), "Fair now's value")
   eq(pc().lookup.box.__text, "Green Iron Leggings", "the box: the name")
   for i = 1, 3 do eq(pc().lookup.boxes[i].__text, "", "price boxes empty") end
-  ok(pchip():find("^Good buy up to "), "no price: Good buy up to is the answer: " .. tostring(pchip()))
-  eq(pchip(), "Good buy up to " .. QF.money(P.good, "table"))
+  eq(P.good, nil, "six listed by others: no Good buy up to (the one judge)"); eq(P.goodGate, "listed")
+  eq(pchip(), "Nothing passes the rule"); ok(pc().head.chip.tipText:find("^No price passes: "), pc().head.chip.tipText)
   local tip = tooltip(GIL)
   ok(tip:find("Fair value=" .. QF.money(P.f.v, "table") .. " · " .. P.f.ev .. " evidence", 1, true), "the tooltip's fair value: " .. tip)
-  ok(tip:find("Good buy up to=" .. QF.money(P.good, "table"), 1, true), "Green legs is 60% and 1g, as the default rule")
+  ok(tip:find("Good buy up to=none: " .. QF.gateWords("listed", P.goodX, P.rule, "word"), 1, true), "the tooltip says the same: " .. tip)
   eq(plain(pc().head.rule.__text), "Green legs rule: at most 60%, 1g profit, Some evidence", "the saved search that returns it")
   QF.showPrice({ name = "Green Iron Leggings", link = GIL, key = key, quality = 4 })
   eq(PS().f.v, (QF.market(key)), "a link whose quality differs: the same value")
-  eq(pc().head.line.__text, "Fair value " .. QF.money(P.f.v, "table") .. ". Type a price to judge it.")
+  eq(pc().head.line.__text, "Resale 4g 00s: no good buy: too many listed.")
   eq(plain(pc().head.meta.__text), "Req. 25", "no slot in the mock: goods, its required level")
   eq(sent(), s0, "sends nothing")
 end)
@@ -807,6 +810,23 @@ T("price check: refreshes create no frames, font strings or textures", function(
   eq(created(), n, "nothing created")
 end)
 
+-- The Plate fixture records no sales, suffix classes or supply days, so nothing in it passes the one judge's market
+-- gates. Price check's own tests here (Good buy up to, arming, the rule) read judgeable facts for every key: a sale at
+-- its resale, Some evidence behind it, a good suffix, one copy listed, a known market. The fair value, its evidence
+-- words and every other number are the fixture's; one_judge_price checks the gates themselves.
+local realFair, realSupply, realReady = QF.fair, QF.supplyOf, QF.marketReady
+local function judgeable(on)
+  if not on then QF.fair, QF.supplyOf, QF.marketReady = realFair, realSupply, realReady; return end
+  QF.fair = function(...)
+    local f = realFair(...)
+    local j = f.j
+    if j then j.rEv, j.newest, j.cls, j.depth, j.copies, j.yoursBad = "Some", j.r, "good", 1, 1, false end
+    return f
+  end
+  QF.supplyOf = function() return { known = true }, {} end
+  QF.marketReady = function() return true end
+end
+
 T("tooltip block (12.1): fair value, typical, sells, good buy, You and Risky in plain words; the ledger is built once, not per tooltip", function()
   local L, replays = ns.Ledger, 0
   local replay = L.replay
@@ -817,7 +837,8 @@ T("tooltip block (12.1): fair value, typical, sells, good buy, You and Risky in 
   local net = QF.ledger().flips[1].net
   replays = 0
   local s = tooltip(GIL)
-  eq(s, " \nQuickFlips\nFair value=4g 28s · Some evidence\nSells=1 sale seen (14 days)\nGood buy up to=2g 56s\n"
+  eq(s, " \nQuickFlips\nFair value=4g 28s · Some evidence\nResale=4g 00s · sells for 4g 00s (1 sale)\n"
+    .. "Sells=1 sale seen (14 days)\nGood buy up to=none: too little data\n"
     .. "You=bought 1g 50s 00c · sold " .. QF.money(QF.ledger().flips[1].ask or net, "exact"),
     "no trend, no Based on, no listings line without a fresh scan; your sale at its asked price is a sale sample")
   for _, old in ipairs({ "Based on", "Listed", "sell-through", "Your flips", "Last buy", "Open lots", "TRAP" }) do
@@ -850,8 +871,10 @@ T("tooltip block (12.1): fair value, typical, sells, good buy, You and Risky in 
   -- the sell-through is in Good buy up to: at 13%, 3 posts, so 2 lost deposits of 1s, where 50% would lose 1
   local rule, mp = PS().search, PS().search.minProfit
   rule.minProfit = 20000
+  judgeable(true); QF.db.snap = snap -- a known market: this test is the deposits
   penter()
-  eq(PS().f.v, 42800); eq(PS().good, 20400, "40,660 kept after the cut - 200 lost - 2g profit = 20,460, whole silver")
+  eq(PS().f.v, 43300, "the scan counts too"); eq(PS().good, 17800, "the resale 4g: 38,000 kept after the cut - 200 lost - 2g profit")
+  judgeable(false)
   rule.minProfit = mp
   QF.db.h.F["3842"], L.replay, QF.db.snap = saved, replay, snap
   QF.fairChanged()
@@ -1105,7 +1128,8 @@ local function nextButton() return find(function(f) return f.__scripts.OnClick =
 local function loadMore() return SB().loadLink end
 local function stars()
   local t = {}
-  for i, d in ipairs(QF.snipe.rows) do if d.v.star then t[d.row.key] = { star = d.v.star, pos = i, d = d } end end
+  -- the fixture records no sales, so no row stars (gate evidence): every row judged against a resale, by star or gate
+  for i, d in ipairs(QF.snipe.rows) do if d.v.rank <= 3 then t[d.row.key] = { star = d.v.star or d.v.gate, pos = i, d = d } end end
   return t
 end
 local function keys(set) local t = {}; for k in pairs(set) do t[#t + 1] = k end; table.sort(t); return table.concat(t, " ") end
@@ -1207,11 +1231,11 @@ local function report(label, r)
   for _, x in ipairs(list) do
     local page = math.floor((x.row - 1) / (r.P or 1)) + 1
     print(("  %s %s at %dc: browse row %d (page %d), first listed on press %d at position %d"):format(
-      x.star == "full" and "full star" or "hollow star", x.d.name, x.d.row.min, x.row, page, x.press, x.pos))
+      x.star == "full" and "full star" or ("gate " .. x.star), x.d.name, x.d.row.min, x.row, page, x.press, x.pos))
     if x.press > 1 then past = past + 1 end
   end
   local l = r.first[LOFTY_KEY]
-  print(("  Lofty Legguards of the Defender: browse row %d, page %d, press %d, position %d, %s star"):format(l.row,
+  print(("  Lofty Legguards of the Defender: browse row %d, page %d, press %d, position %d, %s"):format(l.row,
     math.floor((l.row - 1) / (r.P or 1)) + 1, l.press, l.pos, l.star))
   print(("  %d deal(s) past page 1"):format(past))
   print(("  priced %d of %d suffix-matching rows (%.1f%%)"):format(r.final.priced, r.final.match, r.final.priced * 100 / r.final.match))
@@ -1220,27 +1244,27 @@ end
 
 -- The Lofty numbers on the row as judged, drawn and hovered. The replay's scan lists no other "of the Defender" leg
 -- near it and none of its own (the injected listing came after the scan), and every plate suffix lists at 1.00: the
--- other suffixes of it and its similar legs, scaled, are its value (Sell spec 23), Thin, so a hollow star.
-local STALE_GOOD = "3g 36s" -- Lofty under the default 60% rule, with no row price
+-- other suffixes of it and its similar legs, scaled, are its value (Sell spec 23); the fixture has no suffix classes, so gate unknown.
+local STALE_GOOD = "none: no good suffix" -- Lofty by its bare item id, the default rule: no suffix (267)
 local function assertLofty(label, reqKnown)
   local d = QF.snipe.byKey[LOFTY_KEY]
   ok(d and not d.left, label .. ": Lofty listed")
   local f, v = d.f, d.v
   eq(f.v, 56100, label .. " fair value"); eq(f.layer, "other"); eq(f.nsim, 0); eq(f.w, 0); eq(f.ev, "Thin"); eq(f.vary, nil)
   eq(f.factor, 1)
-  eq(v.pct, 48); eq(v.band, "Very low"); eq(v.profit, 23792, label .. " profit, one lost 8 h deposit of 2534"); eq(v.star, "hollow")
-  eq(v.rank, 2)
+  eq(v.pct, 48); eq(v.band, "Very low"); eq(v.profit, 23792, label .. " profit, one lost 8 h deposit of 2534")
+  eq(v.star, nil, label .. " no star: no suffix class data in the fixture"); eq(v.gate, "unknown"); eq(v.rank, 3)
   local r = lineOf(d)
   eq(r.item, d)
   eq(r.cells[2].__text .. " " .. r.cells[3].__text .. " " .. r.vchip.label.__text .. " " .. r.cells[5].__text,
     "2g 69s 69c 5g 61s 48% |cff5fe08f+2g 37s|r", label .. " cells")
-  eq(r.meta.__text, "Thin evidence: |A:auctionhouse-icon-favorite-off:12:12|a only", label .. " meta line")
+  eq(r.meta.__text, "Legs · " .. (reqKnown and "Req. 50 · " or "") .. "Too little suffix data", label .. " meta line: the gate's word")
   local tip = rowTooltip(r)
   eq(tip["Fair value"], "5g 61s · Thin evidence", label .. " tooltip: the row's fair value")
   eq(tip["Based on"], nil, "retired: the detail strip names the sources")
   eq(tip["Listed"], "none of the Defender at your last scan (3 all suffixes)"); eq(tip["Your posts"], "none yet")
   eq(tip["Mostly"], "other suffixes, scaled to the Defender", label .. " tooltip: what drove it")
-  eq(tip["Good buy up to"], "3g 92s", label .. " under Plate's rule at the row's price")
+  eq(tip["Good buy up to"], "none: too little suffix data", label .. " the row's gate, as the row says")
   local keepSfx = d.sfx
   d.sfx = nil -- as a grouped browse row (itemSuffix 0): the tooltip prices it as Snipe's judge does, suffix not known
   local u = rowTooltip(r)
@@ -1265,7 +1289,7 @@ T("Plate replay at P = 500 / 250 / 100, warm cache: one request per press, every
   local girdle
   local ref = replay(100000, "reference", function()
     for _, d in ipairs(QF.snipe.rows) do if d.name == "Exalted Girdle of the Champion" then girdle = d end end
-    eq(girdle and girdle.v.star, "hollow", "priced by its similar Champion girdle: Thin")
+    eq(girdle and girdle.v.rank, 3, "priced by its similar Champion girdle"); eq(girdle.v.star, nil)
     eq(girdle.f.layer, "similar"); eq(girdle.f.simRange, "req. 56")
     assertLofty("warm", true)
     -- every row's meta line fits x 40-344 at the layout preview's estimate (chars x 0.55 x 12 px; a 12 px atlas icon)
@@ -1288,26 +1312,20 @@ T("Plate replay at P = 500 / 250 / 100, warm cache: one request per press, every
   end)
   local want = keys(ref.final.stars)
   eq(ref.N, 299, "299 rows"); eq(ref.final.match, 24, "24 match the Plate suffixes"); eq(ref.final.priced, 24, "24 priced")
-  local full, hollow = {}, {}
-  for _, s in pairs(ref.final.stars) do
-    if s.star == "full" then full[#full + 1] = s.d.row.min else hollow[#hollow + 1] = s.d.name end
-  end
-  table.sort(full); table.sort(hollow)
-  eq(table.concat(full, ","), "", "no ★: no key here has 3 listings' worth of its own suffix, or 3 similar items with it")
-  eq(table.concat(hollow, ", "), "Commander's Leggings of the Champion, Emerald Gauntlets of the Champion, Exalted Girdle of the "
-    .. "Champion, Heavy Lamellar Pauldrons of the Champion, High Chief's Legguards of the Champion, Jade Breastplate of the Champion, "
-    .. "Lofty Legguards of the Defender, Overlord's Legplates of the Champion, Overlord's Spaulders of the Defender, Revenant Boots of "
-    .. "the Champion", "the 10 ☆")
+  local n, full = 0, 0
+  for _, s in pairs(ref.final.stars) do n = n + 1; if s.star == "full" then full = full + 1 end end
+  eq(full, 0, "no ★: the fixture records no sale and no suffix class")
+  eq(n, 24, "every priced row judged against its resale, each with its gate")
   ok(girdle, "the girdle checked")
-  local expect = { [500] = { 1, 0 }, [250] = { 2, 0 }, [100] = { 3, 2 } }
+  local expect = { [500] = { 1, 0 }, [250] = { 2, 3 }, [100] = { 3, 11 } }
   for _, P in ipairs({ 500, 250, 100 }) do
     local r = replay(P, "P = " .. P, function() assertLofty("P = " .. P, true) end)
     r.P = P
     eq(r.pages, expect[P][1], "P = " .. P .. " pages"); eq(r.presses, r.pages + 1, "a press per page, then the next search")
     eq(keys(r.final.stars), want, "P = " .. P .. ": every ★/☆ of the one-page judgement, none lost to paging")
     local l = r.first[LOFTY_KEY]
-    eq(l.row, 63, "Lofty is browse row 63"); eq(l.press, 1); eq(l.star, "hollow")
-    eq(report("P = " .. P .. " (warm)", r), expect[P][2], "deals past page 1")
+    eq(l.row, 63, "Lofty is browse row 63"); eq(l.press, 1); eq(l.star, "unknown")
+    eq(report("P = " .. P .. " (warm)", r), expect[P][2], "rows judged against a resale first seen past page 1")
   end
   -- the chat line: a look after one that never saw it
   QF.snipe.prev.Plate = {}
@@ -1315,7 +1333,7 @@ T("Plate replay at P = 500 / 250 / 100, warm cache: one request per press, every
   replay(100000, "chat")
   local line
   for i = from + 1, #W.printed do if W.printed[i]:find("[Lofty Legguards of the Defender]", 1, true) then line = W.printed[i] end end
-  eq(line, nil, "a ☆ (Thin) deal: no chat line")
+  eq(line, nil, "no star: no chat line")
   eq(#violations, 0, table.concat(violations, "; "))
   restoreWorld()
 end)
@@ -1368,9 +1386,9 @@ local function clickMenu(sfx) -- the suffix menu's row for sfx, scrolled into vi
   error("no menu row for " .. sfx)
 end
 local function gold(fs) local c = fs.__tc; return c and c[1] == 1 and c[3] == 0 end
-
 T("price check: the same value as Snipe's row (the Lofty replay)", function()
   replayWorld("req", false)
+  judgeable(true)
   pcSaved = { names = QF.db.names, scanAt = QF.db.scanAt.F }
   QF.db.names = {}
   for _, it in ipairs(FX.items) do QF.db.names[it.id] = it.name end -- as a scan saves them
@@ -1386,7 +1404,7 @@ T("price check: the same value as Snipe's row (the Lofty replay)", function()
   local bx = pc().lookup.boxes
   eq(bx[1].__text .. "/" .. bx[2].__text .. "/" .. bx[3].__text, "2/69/69", "the row's price in the boxes")
   eq(pchip(), "48% · Very low"); eq(pc().head.good.__text, "Good buy up to 3g 92s")
-  eq(pc().head.line.__text, "Thin evidence: |cff5fe08f+2g 37s|r at fair value.", "the profit through ui.signed")
+  eq(pc().head.line.__text, "Good buy: |cff5fe08f+2g 37s|r at resale 5g 61s.", "the profit through ui.signed")
   ok(pc().head.rule.__text:find("^Plate rule:"), "the row's search: " .. pc().head.rule.__text)
   ok(tipsOf(pc().head):find("This row's search, Plate.", 1, true), "its tooltip")
   eq(PS().v, d.v, "the row's verdict")
@@ -1640,7 +1658,7 @@ T("price check: the answer repaints live and arms Snipe's Buy on your suffix onl
   local r1 = LS.sfxRows[1]
   eq(plain(r1.name.__text), "of the Defender", "your suffix first"); ok(gold(r1.name), "in gold")
   eq(r1.cells[1].__text .. " " .. r1.cells[2].__text, "×1 3g 10s")
-  eq(plain(pc().status.__text), "Checked: 3 listings, 3 suffixes. Buy is ready in Snipe at 3g 10s 00c: fair 4g 87s without it.",
+  eq(plain(pc().status.__text), "Checked: 3 listings, 3 suffixes. Buy is ready in Snipe at 3g 10s 00c: resale 4g 87s without it.",
     "over the Good buy up to above (the page's fair value counts the listing): what it was judged on")
   eq(pshown(pc().buyLink), true, "Buy it in Snipe >")
   eq(PS().f.key and PS().f.key.n, 1, "the fair value read again, with the answer's Defender")
@@ -1703,52 +1721,28 @@ T("price check: a two-suffix answer is not a one-suffix answer; an answer that h
   eq(pc().status.__text, "Checked: only of the Beast came back. Search of the Defender in Blizzard's Buy tab.")
 end)
 
-T("price check: Any suffix arms on any suffix; no price passes arms nothing; no suffix comes back as No suffix", function()
+T("price check: Any suffix arms nothing; no suffix comes back as No suffix", function()
   clearLive()
   pprice("", "", "")
   penter("Lofty Legguards")
   click(pc().check)
-  eq(PS().deal.onlySfx, nil, "Any suffix: no suffix filter"); eq(PS().deal.row.min, PS().good, "armed up to Good buy up to")
-  answer({ res(LOFTY, "of the Beast", 15000), res(LOFTY, "of the Defender", 31000) }) -- by buyout, as the search sorts
-  eq(QF.snipe.target and QF.snipe.target.buyout, 15000, "the cheapest of any suffix")
-  eq(pc().status.__text, "Checked: 2 listings, 2 suffixes. Buy is ready in Snipe at 1g 50s 00c.")
-  local mp = QF.db.opt.defaultMinProfit
-  QF.db.opt.defaultMinProfit = 60000 -- nothing passes now: only an answer for this item judges its armed listing again
-  answer({ res(PLAIN, nil, 25000) }, PLAIN)
-  eq(QF.snipe.target and QF.snipe.target.buyout, 15000, "another item's answer: still armed")
-  QF.db.opt.defaultMinProfit = mp
-  QF.snipe.target = nil
-  clearLive()
-  -- the answer's data judges the armed listing again: a lone Beast at 2g 94s has a Good buy up to of exactly 2g 94s
-  for _, x in ipairs({ { 29400, 29400 }, { 29500, nil } }) do
-    clearLive(); penter(); click(pc().check)
-    answer({ res(LOFTY, "of the Beast", x[1]) })
-    eq(QF.goodBuy(QF.fair(tostring(LOFTY), LOFTY, PS().c, x[1], PS().fx), PS().rule, PS().c, PS().fx.vendor), 29400)
-    eq(QF.snipe.target and QF.snipe.target.buyout, x[2], x[1] .. ": armed at or under its Good buy up to only")
-  end
-  QF.snipe.target = nil
-  clearLive()
-  QF.db.opt.defaultMinProfit = 60000 -- 6g: over what 5g 61s can make
-  penter()
-  eq(PS().good, nil, "no price passes")
-  eq(pchip(), "Nothing passes the rule"); eq(pc().head.line.__text, "Fair value 5g 61s: no price reaches the 6g profit.")
-  pc().check.__scripts.OnEnter(pc().check)
-  ok(lastCall("GameTooltip:SetText").args[1]:find("No price passes your rule, so Buy will not be ready. Sends 1 search.", 1, true))
+  -- Any suffix has no resale (the one judge: no suffix picked), so no Good buy up to and Buy arms nothing
+  eq(PS().good, nil, "no Good buy up to for any suffix")
+  eq(pc().head.line.__text, "Fair value 5g 61s for any suffix: pick one.")
   click(pc().check)
-  eq(PS().deal.row.min, 0)
-  answer({ res(LOFTY, "of the Beast", 15000) })
+  eq(PS().deal.onlySfx, nil, "Any suffix: no suffix filter"); eq(PS().deal.row.min, 0, "nothing to arm up to")
+  answer({ res(LOFTY, "of the Beast", 15000), res(LOFTY, "of the Defender", 31000) })
   eq(QF.snipe.target, nil, "nothing armed")
   eq(pc().status.__text, "Checked. Nothing at a price that passes your rule.")
   pprice("1", "50", "00", true)
   click(pc().check)
-  eq(PS().deal.row.min, 0, "a typed price the rule rejects arms nothing")
+  eq(PS().deal.row.min, 0, "a typed price for any suffix arms nothing")
   answer({ res(LOFTY, "of the Beast", 15000) })
   eq(QF.snipe.target, nil)
   pprice("", "", "")
-  QF.db.opt.defaultMinProfit = mp
   clearLive()
   penter("Plain Boots")
-  eq(PS().f.v, 50000, "its own three listings"); eq(PS().good, 30000)
+  eq(PS().f.v, 50000, "its own three listings"); eq(PS().good, 29900, "60% of the resale 4g 99s 99c, whole silver")
   click(pc().check)
   eq(PS().deal.onlySfx, "0", "no suffix: only listings without one")
   answer({ res(PLAIN, nil, 20000, false, 99999), res(PLAIN, nil, 25000), res(PLAIN, nil, 49000), res(PLAIN, nil, 51000) }, PLAIN)
@@ -1763,7 +1757,7 @@ T("price check: a typed price over Good buy up to never arms above it", function
   clearLive()
   penter("Lofty Legguards of the Defender")
   pprice("8", "00", "00", true)
-  eq(pchip(), "143% · High"); eq(pc().head.line.__text, "Above fair value: |cffff8a7a-2g 92s|r if it sells at fair.")
+  eq(pchip(), "143% · High"); eq(pc().head.line.__text, "Not a deal: over your 70% limit.")
   click(pc().check)
   eq(PS().deal.row.min, 39200, "never above Good buy up to")
   answer({ res(LOFTY, "of the Defender", 70000) })
@@ -1970,7 +1964,7 @@ T("price check: an entry's verdict only at its own price; a scan since QF.showPr
   eq(PS().deal.row.min, 39200)
   QF.showPrice(QF.snipe.opened) -- Snipe's Price check > on Price check's own typed deal
   eq(PS().reused, true, "its own fair value")
-  eq(pchip(), "143% · High"); eq(pc().head.line.__text, "Above fair value: |cffff8a7a-2g 92s|r if it sells at fair.",
+  eq(pchip(), "143% · High"); eq(pc().head.line.__text, "Not a deal: over your 70% limit.",
     "the verdict at 8g in the boxes, not the deal's at row.min 3g 92s")
   answer({})
   QF.showPrice(LOFTY_D)
@@ -2011,7 +2005,7 @@ T("price check: a goods row's hover; a commodity is refused; the history line wi
   QF.fairChanged()
   pprice("", "", "")
   penter("Lofty Legguards of the Defender")
-  eq(plain(pc().fair.ruler.title.__text), "Good buy up to " .. plain(QF.money(39200, "table")), "no price: the table money, as the chip")
+  eq(plain(pc().fair.ruler.title.__text), "Fair value 5g 61s", "no price: the ruler says Fair value, in table money")
   local snap = QF.db.snap
   QF.db.snap = {}
   QF.fairChanged()
@@ -2056,6 +2050,65 @@ T("price check: one suffix in the answer warns while another is known from an ea
   clearLive()
 end)
 
+T("one_judge_price: Good buy up to = At most % of V; a gate: no good buy with its word, the line the word, its hover the long", function()
+  clearLive()
+  local inner, tweak = QF.fair, {}
+  QF.fair = function(...)
+    local f = inner(...)
+    if f.j then for k, v in pairs(tweak) do f.j[k] = v end end
+    return f
+  end
+  local function look() QF.fairChanged(); pprice("", "", ""); penter("Lofty Legguards of the Defender"); return PS() end
+  tweak.newest = 54000 -- a newer sale under the resale: V = min(R, newest)
+  local P = look()
+  ok(P.rule.maxPct > 0, "the matching saved search's rule: " .. pc().head.rule.__text)
+  ok(P.goodX.r > 54000); eq(P.goodX.V, 54000, "V = min(R, newest)"); eq(P.goodX.base, 54000)
+  eq(P.good, Core.floorSilver(math.floor(P.rule.maxPct * 54000)), "At most % of V, not of the resale or fair value")
+  eq(pc().head.line.__text, "Resale 5g 40s: good buy up to " .. QF.money(P.good, "table") .. ".")
+  tweak.copies = 5 -- five others' copies of the Defender: gate listed (cap 2)
+  P = look()
+  eq(P.good, nil); eq(P.goodGate, "listed")
+  local long = QF.gateWords("listed", P.goodX, P.rule, "long")
+  eq(pc().head.line.__text, "Resale 5g 40s: no good buy: too many listed.", "the word form on the line")
+  eq(pc().head.chip.tipText, "No price passes: " .. long .. ".")
+  eq(plain(pc().fair.ruler.title.__text), "Fair value 5g 61s", "the ruler stays on fair value")
+  pprice("2", "00", "00", true)
+  eq(PS().v.gate, "listed"); eq(PS().v.star, nil)
+  eq(pc().head.line.__text, "Not a deal: too many listed.")
+  eq(plain(pc().head.good.__text), "No good buy: too many listed", "the header's Good buy up to, with the word")
+  ok(pc().head.lineTip:find("\nNot a deal: " .. long .. ".", 1, true), "the long form on hover: " .. pc().head.lineTip)
+  QF.fair = inner
+  pprice("", "", "")
+  QF.fairChanged()
+  clearLive()
+end)
+
+T("one_judge_tooltip: the Resale line from goodBuy's x; Good buy up to none with the word; over a Snipe row its rule", function()
+  local d, r = LOFTY_D, snipeTable().rows[1]
+  local owner, item, inner = W.tipOwner, r.item, QF.fair
+  local function rowTip() -- the row's OnEnter sets QF.snipe.tip; the tooltip then judges the row at its price
+    QF.fairChanged()
+    r.item, W.tipOwner, QF.snipe.tip = d, r, { r = r, d = d }
+    return tipLines(d.id)
+  end
+  QF.showPrice(d)
+  local P = PS()
+  ok(P.good, "the row passes Plate's rule")
+  local tip = rowTip()
+  eq(tip["Good buy up to"], QF.money(P.good, "table"), "Plate's rule over its row, as Price check")
+  ok(tip["Resale"]:find("^" .. QF.money(P.goodX.base, "table")), "the Resale line: " .. tostring(tip["Resale"]))
+  QF.fair = function(...)
+    local f = inner(...)
+    if f.j then f.j.copies = 5 end
+    return f
+  end
+  tip = rowTip()
+  eq(tip["Good buy up to"], "none: too many listed", "none, with the gate's word")
+  QF.fair = inner
+  QF.fairChanged()
+  W.tipOwner, r.item, QF.snipe.tip = owner, item, nil
+end)
+
 T("price check: refreshes create no frames; the Plate world restored", function()
   local n = created()
   local d = LOFTY_D
@@ -2068,6 +2121,7 @@ T("price check: refreshes create no frames; the Plate world restored", function(
   QF.db.names, QF.db.scanAt.F = pcSaved.names, pcSaved.scanAt
   QF.snipe.opened, QF.snipe.target, QF.snipe.itemKey = nil, nil, nil
   PS().item, PS().deal = nil, nil
+  judgeable(false)
   restoreWorld()
   eq(#violations, 0, table.concat(violations, "; "))
 end)
@@ -2081,7 +2135,7 @@ local function filled(d, mode)
   fire("ITEM_KEY_ITEM_INFO_RECEIVED", 14928)
   drain()
   eq(d.name, "Lofty Legguards of the Defender", mode .. ": the name fills in"); eq(d.f.v, 56100, "the value is unchanged")
-  eq(d.v.profit, 23792); eq(d.v.star, "hollow")
+  eq(d.v.profit, 23792); eq(d.v.star, nil); eq(d.v.gate, "unknown")
   eq(sent(), before, "and no request is sent")
   -- its similar items follow the required level it now has (the similar-items memo is keyed by req and ilvl)
   eq(d.f.range, "req. 47-53", mode .. ": similar items by req")
@@ -2213,8 +2267,7 @@ T("AH closed while a page is judged: judging finishes, no row is lost, the scree
   drain() -- frames go on rendering with the AH closed
   fire("AUCTION_HOUSE_SHOW")
   eq(#st.all, 299); eq(#st.rows + #st.left, 299, "every row judged, none lost")
-  eq(funnelText(), "299 found (all pages) > 24 match your filters > 24 have a fair value > 0 deals +10 "
-    .. "|A:auctionhouse-icon-favorite-off:12:12|a thin")
+  eq(funnelText(), "299 found (all pages) > 24 match your filters > 24 have a resale > 0 deals")
   eq(moreLine(), "All listings loaded"); eq(note.__shown, true, "no ★ deal: the state message (D)")
   eq(nextButton().__text, "Next search · Mail legs", "complete: the next press moves on")
   assertLofty("closed mid-judge", true)
@@ -2239,7 +2292,7 @@ T("AH closed while a page is judged: judging finishes, no row is lost, the scree
   fire("ITEM_KEY_ITEM_INFO_RECEIVED", 14928)
   fire("AUCTION_HOUSE_CLOSED"); drain(); fire("AUCTION_HOUSE_SHOW")
   eq(#st.rows + #st.left, #st.all, "the re-judged rows are back in their lists")
-  eq(d.name, "Lofty Legguards of the Defender"); eq(stars()[LOFTY_KEY] and stars()[LOFTY_KEY].star, "hollow", "Lofty listed, ☆")
+  eq(d.name, "Lofty Legguards of the Defender"); eq(stars()[LOFTY_KEY] and stars()[LOFTY_KEY].star, "unknown", "Lofty listed with its gate")
   eq(#violations, 0, table.concat(violations, "; "))
   restoreWorld()
 end)
@@ -2398,7 +2451,7 @@ T("Plate replay from the real scan's rows with no scan in 3 days, P = 500, warm 
     for _, sfx in ipairs(SX.search.suffixes) do want[sfx] = true end
     local res
     local r = replay(500, "real scan " .. mode, function()
-      local st, m, p, p1 = QF.snipe, 0, 0, { rows = 0, match = 0, priced = 0, deals = 0, thin = 0 }
+      local st, m, p, p1 = QF.snipe, 0, 0, { rows = 0, match = 0, priced = 0, deals = 0 }
       ok(st.current == SX.search, "Snipe judged the scan's own Plate search")
       for _, x in ipairs(rows) do
         local ks = Core.itemKeyString(x.itemKey)
@@ -2415,7 +2468,7 @@ T("Plate replay from the real scan's rows with no scan in 3 days, P = 500, warm 
           if not d.left then
             p1.match = p1.match + 1
             if d.f and d.f.v then p1.priced = p1.priced + 1 end
-            if d.v.star == "full" then p1.deals = p1.deals + 1 elseif d.v.star == "hollow" then p1.thin = p1.thin + 1 end
+            if d.v.star == "full" then p1.deals = p1.deals + 1 end
           end
         end
       end
@@ -2429,10 +2482,10 @@ T("Plate replay from the real scan's rows with no scan in 3 days, P = 500, warm 
       res = { match = m, priced = p, n = st.n, p1 = p1, top = top }
     end, rows)
     local n, p1 = res.n, res.p1
-    print(("real scan replay (%s, req mode): %d rows, %d page(s) of 500, %d presses; matched %d, priced %d, deals %d, thin %d")
-      :format(mode, r.N, r.pages, r.presses, n.match, n.priced, n.deals, n.thin))
-    print(("  page 1: %d rows, matched %d, priced %d, deals %d, thin %d (in game: 500, 67, 66, 4, 1)")
-      :format(p1.rows, p1.match, p1.priced, p1.deals, p1.thin))
+    print(("real scan replay (%s, req mode): %d rows, %d page(s) of 500, %d presses; matched %d, priced %d, deals %d")
+      :format(mode, r.N, r.pages, r.presses, n.match, n.priced, n.deals))
+    print(("  page 1: %d rows, matched %d, priced %d, deals %d (in game v3: 500, 67, 66, 4)")
+      :format(p1.rows, p1.match, p1.priced, p1.deals))
     for i, t in ipairs(res.top) do print(("  deal %d: %s"):format(i, t)) end
     print(("  priced %d of %d suffix-matching rows (%.1f%%)"):format(res.priced, res.match, res.priced * 100 / res.match))
     ok(res.match > 0 and res.priced == 0, mode .. ": history alone prices no gear (Sell spec 23.1): the 2a replay scans first")
@@ -2572,8 +2625,8 @@ T("2a real-scan Plate replay after one scan, fresh and upgraded, warm and cold: 
       end, rows)
       ok(res.applied > 0, label .. ": suffix factors applied to Snipe rows")
       ok(res.hover, label .. ": a suffix row hovered")
-      print(("2a real scan replay (%s) after one scan: matched %d, priced %d (%.1f%%), deals %d, thin %d, %d rows with a suffix factor")
-        :format(label, res.m, res.p, res.p * 100 / res.m, res.n.deals, res.n.thin, res.applied))
+      print(("2a real scan replay (%s) after one scan: matched %d, priced %d (%.1f%%), deals %d, %d rows with a suffix factor")
+        :format(label, res.m, res.p, res.p * 100 / res.m, res.n.deals, res.applied))
       ok(res.m > 0 and res.p >= 0.95 * res.m, label .. ": at least 95% of the suffix-matching rows priced")
       eq(#violations, 0, table.concat(violations, "; "))
       db.sfxBonus, db.sfx.F = sfxBonus, {}

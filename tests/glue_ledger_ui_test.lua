@@ -207,6 +207,7 @@ local ahCallbacks = {}
 QF.onAH = function(fn) ahCallbacks[#ahCallbacks + 1] = fn end
 QF.onLog = setmetatable({}, { __call = function(t, fn) t[#t + 1] = fn end })
 QF.onScanDone = setmetatable({}, { __call = function(t, fn) t[#t + 1] = fn end })
+QF.onMarket = setmetatable({}, { __call = function(t, fn) t[#t + 1] = fn end })
 QF.now = function() return NOW end
 QF.house = function() return "F" end
 QF.cut = function() return 0.05 end

@@ -314,14 +314,14 @@ T("QF.verdict: the 8 h deposit and one lost relist at 50% sell-through; vendor f
   local v = QF.verdict(1000, f, QF.defaultRule(), nil, 5598)
   local lost = math.floor(dep * (1 / f.st.str - 1) + 0.5)
   eq(v.profit, math.floor(3500 * 0.95) - lost - 1000, "fair less the cut, the lost deposit and the price")
-  eq(v.pct, 29); eq(v.band, "Very low"); eq(v.star, nil); eq(v.why, "profit", "under the default 10000 minimum")
+  eq(v.pct, 29); eq(v.band, "Very low"); eq(v.star, nil); eq(v.why, "vendor", "a vendor pays more: the first gate")
   local flip = QF.verdict(1000, f, { maxPct = 0, minProfit = 0, minEv = "Some", vendor = true }, nil, 1500)
   eq(flip.star, "full"); eq(flip.flipProfit, 500, "a vendor flip with the search's vendor rule")
   eq(QF.verdict(1000, f, QF.defaultRule(), nil, 1500).star, nil, "the default rule has vendor flips off")
   local r = QF.ruleOf({ maxPct = 0.7, minProfit = 10000, vendor = true })
   eq(r.maxPct .. "|" .. r.minProfit .. "|" .. r.minEv .. "|" .. tostring(r.vendor), "0.7|10000|Some|true", "a search's rule")
   eq(QF.ruleOf({ minEv = "Solid" }).minEv, "Solid", "the search's own evidence minimum")
-  eq(QF.ruleOf({ minEv = "Thin" }).minEv, "Thin")
+  eq(QF.ruleOf({ minEv = "Thin" }).minEv, "Some", "a saved Thin reads as Some")
   local d = QF.defaultRule()
   eq(d.maxPct .. "|" .. d.minProfit .. "|" .. d.minEv .. "|" .. tostring(d.vendor), "0.6|10000|Some|false", "the default rule")
 end)
@@ -408,8 +408,9 @@ T("tooltip block (12.1): plain-words label / value lines; the retired lines gone
     "a bag item with a buy: its last buy, exact; no scan yet says Scan")
   local sfx = "|cnIQ2:|Hitem:15420:0:0:0:0:0:1017:12345:30:0:0:0:0|h[Thing of the Owl]|h|r"
   s = tooltipLines(A, sfx)
-  eq(s, " \nQuickFlips\nFair value=35s 00c · Thin evidence\nSells=not seen yet\nYou=no trades yet",
-    "fair value (table money) and its evidence in words, no trend; no Good buy up to under the 1g minimum")
+  eq(s, " \nQuickFlips\nFair value=35s 00c · Thin evidence\nResale=35s 00c · fair value 35s 00c\nSells=not seen yet\n"
+    .. "Good buy up to=none: too little data\nYou=no trades yet",
+    "fair value (table money) and its evidence in words, no trend; the resale; no Good buy up to on thin data, with its word")
   for _, old in ipairs({ "Based on", "sell-through", "Listed", "TRAP", "Your flips", "Open lots", "Last buy", "Market value", "Max buy" }) do
     eq(s:find(old, 1, true), nil, old .. " is retired")
   end
@@ -418,8 +419,8 @@ T("tooltip block (12.1): plain-words label / value lines; the retired lines gone
   A.QF.db.h.F["15420"] = A.Core.encode({ { d = today, min = 90000, med = 100000, n = 12, s = 0, early = 0, late = 0, new = 0 } })
   s = tooltipLines(A, sfx)
   ok(s:find("Fair value=10g 00s · Some evidence", 1, true), s)
-  -- the default rule (60%, 10000): min(60000, 95000 - 1 lost deposit - 10000), whole silver
-  ok(s:find("Good buy up to=6g 00s", 1, true), "good buy up to: " .. s)
+  -- no sale in 14 days and no fresh scan: no Good buy up to, with its word (glue_integration_test's one_judge_tooltip has one)
+  ok(s:find("Good buy up to=none: too little data", 1, true), "good buy up to: " .. s)
   A.QF.db.h.F["15420"] = h
   eq(tooltipLines(A, link(999, "Nothing")), " \nQuickFlips\nFair value=none yet: press Scan at the Auction House\nSells=not seen yet\nYou=no trades yet",
     "an item with no data: Sells and You")

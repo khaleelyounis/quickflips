@@ -242,7 +242,7 @@ end
 function M.GetStringWidth(f) return #(tostring(f.__text or "")) * 6 end
 function M.HasFocus(f) return S.focus == f end
 local function hooks() return setmetatable({}, { __call = function(t, fn) t[#t + 1] = fn end }) end
-QF.onScanDone, QF.onLog = hooks(), hooks()
+QF.onScanDone, QF.onLog, QF.onMarket = hooks(), hooks(), hooks()
 local function plural(n, word) return n .. " " .. word .. (n == 1 and "" or "s") end
 local STUBS = {
   onAH = function(fn) ahCallbacks[#ahCallbacks + 1] = fn end,
@@ -258,13 +258,30 @@ local STUBS = {
     if m then
       f.v, f.ev, f.vary = m.v, m.ev or "Some", m.vary
       f.wm, f.nm, f.wo, f.no, f.ws, f.ns = m.wm or 6, m.wm or 6, m.wo or 0, m.wo or 0, (m.ns or 0) * 3, m.ns or 0
+      -- the judge's facts (Data.lua's f.j): the resale is the fair value, a sale at it, one copy listed; m.r, m.newest
+      -- (false: no sale), m.depth, m.copies override
+      if f.v then
+        f.r, f.rEv = m.r == nil and f.v or m.r or nil, m.rEv or f.ev -- m.r false: no resale
+        f.j = { r = f.r, rEv = f.rEv, newest = m.newest ~= false and (m.newest or f.r) or nil, q = 2, cls = "good",
+          depth = m.depth or 1, copies = m.copies or 1, hk = hk }
+      end
     end
+    f.name = fx and fx.sfx == "?" and not (m and m.suffixed) and "0" or fx and fx.sfx -- "?" only on an item with suffixes
     if not f.v and c.noScan then f.why = "noscan" end
     return f
   end,
-  verdict = function(price, f, rule, c, vendor)
-    return Core.verdict(price, f, rule, { cut = 0.05, deposit = 100, str = f.st.str, vendor = vendor })
+  verdict = function(price, f, rule, c, vendor) -- Data.lua's terms: the market memo read unless S.reading
+    return Core.verdict(price, f, rule, { cut = 0.05, deposit = 100, str = f.st.str, vendor = vendor, nosfx = f.name == "?",
+      m = { ready = not S.reading, fresh = not S.noScan, s0 = { known = true }, s1 = {} } })
   end,
+  gateWords = function(g, x, rule, form) -- Data.lua's (tested in glue_integration_test): the word form, "(long)" after
+    local W = { reading = "reading your last scan", listed = "too many listed", evidence = "too little data",
+      known = "too little data", flooded = "flooded", profit = "under your " .. Core.goldText(rule.minProfit or 0) .. " minimum",
+      vendor = "vendor price",
+      price = (rule.maxPct or 0) > 0 and ("over your " .. math.floor(rule.maxPct * 100 + 0.5) .. "% limit") or "above resale" }
+    return (W[g] or g) .. (form == "long" and " (long)" or "")
+  end,
+  resaleWords = function(x) return x.V and x.V < x.r and "newest sale" or "resale" end,
   ruleOf = function(s) return { maxPct = s.maxPct or 0, minProfit = s.minProfit or 0, minEv = s.minEv or "Some", vendor = s.vendor } end,
   factsFor = function(id, k, q)
     local it = S.items[id] or {}
@@ -413,10 +430,11 @@ T("every row is listed with a value or a reason: ★ by profit, ☆, % of fair, 
   for _, d in ipairs(st.rows) do by[d.id] = d end
   eq(by[104].v.star, "full"); eq(by[104].v.sort, 190000 - 100 - 50000, "sorted by profit")
   eq(by[103].v.star, "full"); eq(by[103].v.flipProfit, 2000, "a vendor flip with the search's vendor rule")
-  eq(by[105].v.star, "hollow", "Thin evidence: the hollow star"); eq(by[101].v.why, "limit"); eq(by[106].v.why, "noprice")
+  eq(by[105].v.star, nil, "Thin evidence: no star"); eq(by[105].v.why, "evidence", "too little data, still listed")
+  eq(by[101].v.why, "price"); eq(by[106].v.why, "noprice")
   eq(st.left[1].left, "own")
   local n = st.n
-  eq(n.found .. "|" .. n.match .. "|" .. n.priced .. "|" .. n.deals .. "|" .. n.thin .. "|" .. n.left.own, "7|6|4|3|1|1", "the funnel counts")
+  eq(n.found .. "|" .. n.match .. "|" .. n.priced .. "|" .. n.deals .. "|" .. n.left.own, "7|6|4|3|1", "the funnel counts")
   eq(st.lastDeals.D, 3, "the search's deals kept for its chip pill")
   for _, d in ipairs(st.all) do eq(d.isNew, true, "first look: new") end
   eq(by[100].name, "Pants of the Monkey", "name from item key info"); eq(by[103].name, "Junk", "else the item's own")
@@ -757,13 +775,22 @@ T("no target when the cheapest listing left is no longer a deal", function()
   fire("ITEM_SEARCH_RESULTS_UPDATED", key(100))
   eq(QF.snipe.target and QF.snipe.target.auctionID, 7, "the listed price still arms")
   QF.snipe.target = nil
-  -- a ☆ row whose cheapest listing went up but is still a ☆ deal at that price arms Buy too
-  MARKET["108"] = { v = 100000, ev = "Thin", wm = 4 }
-  QF.openDeal({ row = { itemKey = key(108), min = 20000 }, search = search { name = "G", sim = 7 }, v = { star = "hollow" } })
+  -- a ★ row whose cheapest listing went up but is still a deal at that price (judged against V) arms Buy too
+  MARKET["108"] = { v = 100000, wm = 4 }
+  QF.openDeal({ row = { itemKey = key(108), min = 20000 }, search = search { name = "G", sim = 7 }, v = { star = "full" } })
   S.search = { { auctionID = 9, buyoutAmount = 25000, quantity = 1, itemLink = LINK, containsOwnerItem = false, containsAccountItem = false } }
   local n = #calls
   fire("ITEM_SEARCH_RESULTS_UPDATED", key(108))
-  eq(QF.snipe.target and QF.snipe.target.auctionID, 9, "still ☆ at 25000: armed"); eq(QF.snipe.status, "target")
+  eq(QF.snipe.target and QF.snipe.target.auctionID, 9, "still ★ at 25000: armed"); eq(QF.snipe.status, "target")
+  MARKET["108"].newest = 40000 -- V = min(R, the newest sale): 25000 is 62% of V, over the 60% limit
+  QF.snipe.target = nil
+  QF.openDeal({ row = { itemKey = key(108), min = 20000 }, search = search { name = "G", sim = 7 }, v = { star = "full" } })
+  fire("ITEM_SEARCH_RESULTS_UPDATED", key(108))
+  eq(QF.snipe.target, nil, "re-judged by V: not armed")
+  MARKET["108"].newest = nil
+  QF.openDeal({ row = { itemKey = key(108), min = 20000 }, search = search { name = "G", sim = 7 }, v = { star = "full" } })
+  n = #calls
+  fire("ITEM_SEARCH_RESULTS_UPDATED", key(108))
   local sims = {}
   for i = n + 1, #calls do if calls[i].name == "QF.ctx" then sims[#sims + 1] = tostring(calls[i].args[1]) end end
   eq(sims[1], "7", "judged again with the search's own similar window")
@@ -904,7 +931,7 @@ T("new-deal line: once per deal (key and price) per session, not on a search's f
   eq(#lines, 1, "one line")
   local said = table.concat(S.printed, "\n", p + 1)
   assert(said:find("|cffffd100QuickFlips|r 1 new deal in P", 1, true), "one new deal, in the singular: " .. said)
-  eq(lines[1], "|cffffd100QuickFlips|r New deal: |cff0070dd[Told Blade]|r 3g 00s 00c (30% of fair value, about |cff5fe08f"
+  eq(lines[1], "|cffffd100QuickFlips|r New deal: |cff0070dd[Told Blade]|r 3g 00s 00c (30% of resale, about |cff5fe08f"
     .. Core.moneyText(d.v.sort, "signed") .. "|r). Press F5 at the auction house.")
   p = #S.printed
   G.QuickFlips_Next(); browse() -- Q: the same listing is new to this search
@@ -938,8 +965,8 @@ T("new-deal line: once per deal (key and price) per session, not on a search's f
   eq(gem.flipProfit, 170000); eq(gem.profit < gem.flipProfit, true, "vendoring beats reselling")
   lines = news(p)
   eq(#lines, 1, "only NEW deals are told")
-  assert(lines[1]:find("[Vendor Gem]|r 3g 00s 00c (30% of fair value, about |cff5fe08f+17g 00s|r)", 1, true), lines[1])
-  -- a new ☆ is listed but neither told nor sounded; the sound needs the search's and the option's switches
+  assert(lines[1]:find("[Vendor Gem]|r 3g 00s 00c (30% of resale, about |cff5fe08f+17g 00s|r)", 1, true), lines[1])
+  -- a new Thin row is listed but not starred, told nor sounded; the sound needs the search's and the option's switches
   MARKET["705"], MARKET["706"], MARKET["707"] = { v = 100000, ev = "Thin", wm = 4 }, 100000, 100000
   S.keyInfo[705], S.keyInfo[706], S.keyInfo[707] = { itemName = "Thin Hood", quality = 2 }, { itemName = "Mute Hood", quality = 2 },
     { itemName = "Hushed Hood", quality = 2 }
@@ -947,8 +974,8 @@ T("new-deal line: once per deal (key and price) per session, not on a search's f
   p, sounds = #S.printed, count("PlaySound")
   S.browse = { browseRow(705, 30000) }
   G.QuickFlips_Next(); browse() -- Q
-  eq(dealOf(705).v.star, "hollow"); eq(dealOf(705).isNew, true)
-  eq(#news(p), 0, "a new ☆ is not told"); eq(count("PlaySound"), sounds, "nor sounded")
+  eq(dealOf(705).v.star, nil); eq(dealOf(705).isNew, true)
+  eq(#news(p), 0, "a new Thin row is not told"); eq(count("PlaySound"), sounds, "nor sounded")
   db.searches[1].sound = false
   S.browse = { browseRow(706, 30000) }
   G.QuickFlips_Next(); browse() -- P, its sound off
@@ -1031,7 +1058,8 @@ local function entry(id, price, m, x)
   if price > 0 then
     d.f = QF.fair(d.key, id, QF.ctx(), price)
     d.v, d.st = QF.verdict(price, d.f, QF.ruleOf(d.search), nil, x.vendor), d.f.st
-    if d.loading then d.v.star, d.v.why, d.v.rank, d.v.sort = nil, "loading", d.f.v and 3 or 4, d.f.v and d.v.pct or price end
+    local base = d.v.V or d.v.r -- Sniper.judge's loading override
+    if d.loading then d.v.star, d.v.why, d.v.rank, d.v.sort = nil, "loading", base and 3 or 4, base and d.v.pct or price end
     if d.left then d.v.star = nil end
   end
   return d
@@ -1197,34 +1225,34 @@ T("summary: the search in one line, its tooltip the editor's read-back; before a
   local p = plate()
   db.searches = { p }
   draw({ current = false, i = 0, page = 0 })
-  eq(SB().summary.__text, "Plate armor, all 8 slots · Req. 45-60 · Uncommon+ · 4 suffixes · Deal: at most 70% of fair, 1g+ profit")
+  eq(SB().summary.__text, "Plate armor, all 8 slots · Req. 45-60 · Uncommon+ · 4 suffixes · Deal: at most 70% of resale, 1g+ profit")
   eq(SB().summary.tipText, Core.readBack(p))
   draw({ current = p })
   eq(SB().summary.__text, Core.searchSummary(p))
 end)
 
-T("funnel: one row of stages; 0 in amber, deals and thin gold; the match and deals filters list rows and send nothing", function()
+T("funnel: one row of stages; 0 in amber, deals gold; the match and deals filters list rows and send nothing", function()
   S.bindKey = "F5"
   local d1 = entry(14928, 26969, { v = 69900, wm = 4, wo = 3 }, { name = "Lofty", search = PLATE })
-  local d2 = entry(105, 30000, { v = 100000, ev = "Thin", wm = 4 }, { name = "Thin Belt", search = PLATE })
+  local d2 = entry(106, 30000, { v = 100000, wm = 4 }, { name = "Fine Belt", search = PLATE })
   local d3 = entry(101, 90000, 100000, { name = "Dear Belt", search = PLATE })
-  draw({ rows = { d1, d2, d3 }, n = counts({ found = 500, match = 63, priced = 59, deals = 4, thin = 1, left = { suffix = 398, nosuffix = 33, own = 6 } }) })
+  draw({ rows = { d1, d2, d3 }, n = counts({ found = 500, match = 63, priced = 59, deals = 4, left = { suffix = 398, nosuffix = 33, own = 6 } }) })
   local fun = SB().fun
-  eq(funnelText(), "500+ found (cheapest first, page 1) > 63 match your filters > 59 have a fair value > 4 deals +1 " .. HOLLOW .. " thin")
-  eq(tc(fun.stages[4].num), "ffd100", "deals gold"); eq(tc(fun.stages[5].num), "ffd100", "thin gold"); eq(tc(fun.stages[1].num), "ffffff")
+  eq(funnelText(), "500+ found (cheapest first, page 1) > 63 match your filters > 59 have a resale > 4 deals")
+  eq(tc(fun.stages[4].num), "ffd100", "deals gold"); eq(fun.stages[5] and fun.stages[5].__shown or false, false, "no thin stage")
+  eq(tc(fun.stages[1].num), "ffffff")
   eq(tipOf(fun.stages[1]), "The 500 cheapest rows so far, one per item, item level and suffix. The server has more: F5 gets page 2.")
   eq(tipOf(fun.stages[2]), "437 left out: 398 other suffixes, 33 with no suffix, 6 your own listings. Click to list all 63.")
-  eq(tipOf(fun.stages[3]), "4 have no price: too little data so far.")
-  eq(tipOf(fun.stages[4]), "55 priced listings are not deals: over your 70% limit, under 1g profit, or thin evidence. "
-    .. "Click to list only the 4 deals and 1 thin deal.")
-  eq(tipOf(fun.stages[5]), "1 more passes your rule on thin evidence: hollow star, no sound or chat line.")
+  eq(tipOf(fun.stages[3]), "4 have no resale value: too little data so far.")
+  eq(tipOf(fun.stages[4]), "55 priced listings are not deals: over your 70% limit, under 1g profit, or another check (each row says "
+    .. "which). Click to list only the 4 deals.")
   eq(fun.stages[2].line.__shown, true, "match: the default filter, underlined"); eq(fun.stages[4].line.__shown, false)
   local r0 = requests()
   click(fun.stages[4])
   eq(QF.snipe.filter, "deals"); eq(requests(), r0, "a filter sends nothing")
   eq(fun.stages[4].line.__shown, true); eq(fun.stages[2].line.__shown, false, "the underline moves")
   local t = snipeTable()
-  eq(t.rows[1].item, d1); eq(t.rows[2].item, d2, "★ and ☆ rows"); eq(t.rows[3].__shown, false, "no rank 3 row")
+  eq(t.rows[1].item, d1); eq(t.rows[2].item, d2, "the ★ rows"); eq(t.rows[3].__shown, false, "no rank 3 row")
   click(fun.stages[2])
   eq(QF.snipe.filter, "match"); eq(t.rows[3].item, d3, "every listed row again")
   QF.snipe.showLeft = true; QF.onDeals[1]()
@@ -1236,14 +1264,14 @@ T("funnel: one row of stages; 0 in amber, deals and thin gold; the match and dea
   eq(funnelText(), "1,183 found (all 3 pages) > 0 match your filters", "state B: complete, the row ends at its 0")
   eq(tc(fun.stages[2].num), "e8b45a", "a 0 in amber")
   eq(tipOf(fun.stages[1]), "Every row the server has for this search.")
-  draw({ n = counts({ found = 500, match = 63, priced = 0, thin = 1 }) })
-  eq(funnelText(), "500+ found (cheapest first, page 1) > 63 match your filters > 0 have a fair value", "state C: no deals or thin part")
-  draw({ n = counts({ found = 500, match = 63, priced = 59, thin = 1 }) })
-  eq(funnelText(), "500+ found (cheapest first, page 1) > 63 match your filters > 59 have a fair value > 0 deals +1 " .. HOLLOW .. " thin",
+  draw({ n = counts({ found = 500, match = 63, priced = 0 }) })
+  eq(funnelText(), "500+ found (cheapest first, page 1) > 63 match your filters > 0 have a resale", "state C: no deals part")
+  draw({ n = counts({ found = 500, match = 63, priced = 59 }) })
+  eq(funnelText(), "500+ found (cheapest first, page 1) > 63 match your filters > 59 have a resale > 0 deals",
     "state D: its 0 is the last stage")
   eq(tc(fun.stages[4].num), "e8b45a")
   draw({ n = counts({ found = 0 }), full = true })
-  eq(funnelText(), "0 found > - match your filters > - have a fair value > - deals", "state A: the later stages a dim -")
+  eq(funnelText(), "0 found > - match your filters > - have a resale > - deals", "state A: the later stages a dim -")
   eq(tc(fun.stages[1].num), "e8b45a"); eq(tc(fun.stages[2].num), "8a8580"); eq(tc(fun.stages[4].num), "8a8580")
   eq(tipOf(fun.stages[3]), nil); eq(fun.stages[2].line.__shown, false)
   local r1 = requests(); click(fun.stages[4]); eq(QF.snipe.filter, "match", "a dim stage is no filter"); eq(requests(), r1)
@@ -1298,21 +1326,20 @@ T("rows: name, star slot, badges, meta, Price, Fair value with pips, the verdict
   local r = snipeTable().rows
   eq(r[1].name.__text, "|cff1eff00Lofty Legguards|r", "the name in its quality colour")
   eq(r[1].star.__shown, true); eq(r[1].star.__atlas, "auctionhouse-icon-favorite", "★: the full star art")
-  eq(r[3].star.__atlas, "auctionhouse-icon-favorite-off", "☆: the hollow star art")
   eq(r[1].tint.__shown, true, "★: the deal tint"); eq(r[1].bar.__shown, true, "and the 4 px gold edge")
-  eq(r[3].star.__shown, true, "☆ in the star slot"); eq(r[3].tint.__shown, false, "no tint on ☆"); eq(r[3].bar.__shown, false)
+  eq(r[3].star.__shown, false, "Thin evidence: no star"); eq(r[3].tint.__shown, false); eq(r[3].bar.__shown, false)
   eq(r[4].star.__shown, false, "no star"); eq(r[4].tint.__shown, false)
-  eq(tipOf(r[1].starTip), "Passes this search's rule: at most 70% of fair value, at least 1g profit, Some evidence or better.")
-  eq(tipOf(r[3].starTip), "Passes your rule on thin evidence: listed with the deals, no sound or chat line.")
+  eq(tipOf(r[1].starTip), "Passes this search's rule: at most 70% of resale, at least 1g profit, Some evidence or better, and every "
+    .. "saturation check.")
   eq(r[1].sel.__shown, true, "the opened row: the selected fill"); eq(r[2].sel.__shown, false)
   eq(r[1].selEdge.t.__shown and r[1].selEdge.l.__shown, true, "and its 1 px edge"); eq(r[2].selEdge.t.__shown, false)
   eq(r[1].badges.new.__shown and r[1].badges.uncollected.__shown, true, "NEW and Uncollected")
   eq(tipOf(r[1].badges.new), "First seen this session"); eq(tipOf(r[1].badges.uncollected), "An appearance you haven't collected")
   eq(r[2].badges.vendor.__shown, true); eq(tipOf(r[2].badges.vendor), "Priced under what a vendor pays")
   eq(r[1].meta.__text, "Legs · Req. 50 · ilvl 55 · page 2", "slot, level, the ★ reason, the newest page")
-  eq(r[2].meta.__text, "Vendor pays 61s 00c"); eq(r[3].meta.__text, "Thin evidence: " .. HOLLOW .. " only")
-  eq(r[4].meta.__text, "Over your 70% limit"); eq(r[5].meta.__text, "Profit under your 1g · ×3", "and the 3 of them")
-  eq(r[6].meta.__text, "Above fair value")
+  eq(r[2].meta.__text, "Vendor pays 61s 00c"); eq(r[3].meta.__text, "Too little data", "a gate's word form, capitalised")
+  eq(r[4].meta.__text, "Over your 70% limit"); eq(r[5].meta.__text, "Under your 1g minimum · ×3", "and the 3 of them")
+  eq(r[6].meta.__text, "Over your 70% limit")
   eq(r[1].cells[2].__text, "2g 69s 69c", "price mode: copper when not 0"); eq(r[1].cells[3].__text, "6g 99s", "table mode")
   eq(r[1].pips.__shown, true); eq(r[2].cells[3].__text, "|cffc2bcb2-|r", "no fair value"); eq(r[2].pips.__shown, false)
   eq(pipsOn(r[1].pips) .. pipsOn(r[3].pips) .. pipsOn(r[6].pips), "213", "pips filled: Some 2, Thin 1, Solid 3")
@@ -1377,7 +1404,7 @@ T("rows: every meta reason the table lists; x3 only from 3; Fair value in table 
   local cents = entry(115, 30000, { v = 69901 }, { search = PLATE })
   draw({ rows = { vary, two, cents } })
   eq(r[1].meta.__text, "No price: prices vary a lot")
-  eq(r[2].meta.__text, "Profit under your 1g", "2 of them: no x2")
+  eq(r[2].meta.__text, "Under your 1g minimum", "2 of them: no x2")
   eq(r[3].cells[3].__text, "6g 99s", "Fair value in table money: no copper (price money reads 6g 99s 01c)")
   draw({ showLeft = true, n = counts({ found = 10, match = 5 }), left = { entry(304, 1000, 100000, { left = "ilvl", lvl = 62, search = PLATE }),
     entry(305, 1000, 100000, { left = "nosuffix", search = PLATE }), entry(306, 1000, 100000, { left = "own", search = PLATE }),
@@ -1388,9 +1415,8 @@ T("rows: every meta reason the table lists; x3 only from 3; Fair value in table 
   local thin = search { name = "T", maxPct = 0.7, minEv = "Thin" }
   local solid = search { name = "S", maxPct = 0.7, minEv = "Solid" }
   draw({ rows = { entry(118, 30000, { v = 100000, ev = "Thin" }, { search = thin }), entry(119, 30000, { v = 100000, ev = "Solid" }, { search = solid }) } })
-  eq(r[1].star.__atlas, "auctionhouse-icon-favorite", "Thin counts in full for this search")
-  eq(tipOf(r[1].starTip), "Passes this search's rule: at most 70% of fair value, at least 1g profit, Thin evidence or better.")
-  eq(tipOf(r[2].starTip), "Passes this search's rule: at most 70% of fair value, at least 1g profit, Solid evidence.")
+  eq(r[1].star.__shown, false, "a saved Thin reads as Some: Thin evidence never stars"); eq(r[1].meta.__text, "Too little data")
+  eq(tipOf(r[2].starTip), "Passes this search's rule: at most 70% of resale, at least 1g profit, Solid evidence, and every saturation check.")
   draw({ page = 0 })
 end)
 
@@ -1434,36 +1460,36 @@ local function tipAll(f) -- f's whole tooltip: SetText's title, then each AddLin
   end
   return #t > 0 and table.concat(t, " | ") or nil
 end
-T("saturation: a ★ or ☆ row with 2 or more listed gets 'N listed', 'may be saturated' and a tooltip of what is known; nothing sent", function()
+T("saturation: a row with 2 or more listed gets 'N listed' and a tooltip of what is known; its reason stays; nothing sent", function()
   setAH(true)
   local r = snipeTable().rows
   local four = entry(120, 26969, { v = 69900 }, { search = PLATE, qty = 4, name = "Lofty Legguards", slot = "Legs", req = 50, ilvl = 55 })
-  local two = entry(121, 30000, { v = 100000, ev = "Thin", wm = 4 }, { search = PLATE, qty = 2, name = "Thin Belt" })
+  local two = entry(121, 30000, { v = 100000, wm = 4 }, { search = PLATE, qty = 2, name = "Fine Belt" })
   local one = entry(122, 26969, { v = 69900 }, { search = PLATE, name = "Lone Belt" })
   local dear = entry(123, 90000, 100000, { search = PLATE, qty = 3, name = "Dear Belt" })
   local r0 = requests()
   draw({ rows = { four, two, one, dear } })
   eq(r[1].badges.crowd.__shown, true, "★ with 4 listed"); eq(r[1].badges.crowd.label.__text, "4 listed")
-  eq(r[1].meta.__text, "Legs · Req. 50 · may be saturated", "the plain words, in place of the reason and ×4")
-  eq(r[2].badges.crowd.__shown, true, "☆ from 2"); eq(r[2].badges.crowd.label.__text, "2 listed")
+  eq(r[1].meta.__text, "Legs · Req. 50 · ilvl 55 · ×4", "its reason and ×4 (the listed gate says saturated)")
+  eq(r[2].badges.crowd.__shown, true, "from 2"); eq(r[2].badges.crowd.label.__text, "2 listed")
   eq(r[3].badges.crowd.__shown, false, "one listed: no badge"); eq(r[3].meta.__text, "Some evidence")
-  eq(r[4].badges.crowd.__shown, false, "not a deal: no badge"); eq(r[4].meta.__text, "Over your 70% limit · ×3", "a non-deal keeps ×3")
+  eq(r[4].badges.crowd.__shown, true, "a warning on any row"); eq(r[4].meta.__text, "Over your 70% limit · ×3", "a non-deal keeps ×3")
   eq(colorOf(firstTexture(r[1].badges.crowd)), "2a1a00", "the amber (Stale) look")
-  eq(r[2].meta.__text, "may be saturated", "☆: the words in place of its reason")
+  eq(r[2].meta.__text, "Some evidence", "its reason")
   -- a long name moves the badges to line 2: the meta text drops the slot, the Req., then shortens its words
   four.isNew, four.uncollected, four.name = true, true, "A name long enough to push the badges off the first line"
   QF.onDeals[1]()
   eq(lastPt(r[1].badges.crowd)[3], -20, "the badge on line 2, after NEW and Uncollected")
   local function x(b) return lastPt(r[1].badges[b])[2] end
   eq(x("new") < x("uncollected") and x("uncollected") < x("crowd"), true, "N listed is the last badge (24.2): " .. x("new") .. " " .. x("uncollected") .. " " .. x("crowd"))
-  eq(r[1].meta.__text, "may be saturated", "room for the words alone")
+  eq(r[1].meta.__text, "ilvl 55 · ×4", "room for the reason alone")
   four.uncollected = nil -- NEW and 4 listed only: room for the Req. but not the slot
   QF.onDeals[1]()
-  eq(r[1].meta.__text, "Req. 50 · may be saturated", "the slot goes first")
+  eq(r[1].meta.__text, "Legs · Req. 50 · ilvl 55 · ×4", "NEW and 4 listed only: room for it all")
   four.uncollected = true
   four.st = { obs = 5, str = 0.19 } -- and Risky: less room still
   QF.onDeals[1]()
-  eq(r[1].badges.risky.__shown, true); eq(r[1].meta.__text, "saturated?", "the shortest words")
+  eq(r[1].badges.risky.__shown, true); eq(r[1].meta.__text, "ilvl 55 · ×4", "the reason alone")
   eq(r[1].meta.__w <= 344 - lastPt(r[1].meta)[2], true, "inside x 344")
   four.isNew, four.uncollected, four.name, four.st = nil, nil, "Lofty Legguards", four.f.st
   QF.onDeals[1]()
@@ -1474,8 +1500,8 @@ T("saturation: a ★ or ☆ row with 2 or more listed gets 'N listed', 'may be s
   four.isNew = nil
   QF.onDeals[1]()
   eq(tipAll(r[1].badges.crowd), "4 listed: may be saturated | 4 listed by other sellers, from 2g 69s 69c: a browse row shows only the cheapest price and how many."
-    .. " | Click the row to search it: the answer says how many are under fair value."
-    .. " | Many copies at once can mean more supply than buyers, so it may be slow to resell. A warning only: the row keeps its star and its place.",
+    .. " | Click the row to search it: the answer says how many are listed now."
+    .. " | Many copies at once can mean more supply than buyers, so it may be slow to resell. A warning: the row keeps its place.",
     "before its item search: the browse row's count and cheapest, no history known")
   -- the newest view of this item + suffix: the scan's, a Sell check's, or none at a fresh scan
   four.f.key = { prices = { 30000 }, n = 1, t = QF.now() - 3 * 3600, scan = true }
@@ -1519,7 +1545,7 @@ T("saturation: a ★ or ☆ row with 2 or more listed gets 'N listed', 'may be s
   eq(four.seen.n .. "/" .. tostring(four.seen.under), "4/3", "others' listings with a buyout, and those under 6g 99s by unit price")
   eq(r[1].badges.crowd.label.__text, "4 listed", "the answer's count")
   eq(tipAll(r[1].badges.crowd), "4 listed: may be saturated | Its item search: 4 listings by other sellers, 3 under fair value (6g 99s)."
-    .. " | Many copies at once can mean more supply than buyers, so it may be slow to resell. A warning only: the row keeps its star and its place.")
+    .. " | Many copies at once can mean more supply than buyers, so it may be slow to resell. A warning: the row keeps its place.")
   eq(requests(), r0 + 1, "the answer sends nothing")
   S.search = { { auctionID = 1, buyoutAmount = 26969, quantity = 1, containsOwnerItem = false, containsAccountItem = false } }
   click(r[1]); fire("ITEM_SEARCH_RESULTS_UPDATED", key(120))
@@ -1544,7 +1570,7 @@ T("saturation through a real browse: the browse row's total, the order and the s
   browse()
   eq(rowIDs(), "130,131", "the saturated deal keeps its place by profit")
   local st = QF.snipe
-  eq(st.rows[1].v.star .. st.rows[2].v.star, "fullfull", "both stay ★")
+  eq((st.rows[1].v.star or "-") .. (st.rows[2].v.star or "-"), "fullfull", "both stay ★")
   local r0 = requests()
   QF.onDeals[1]()
   local r = snipeTable().rows
@@ -1564,29 +1590,29 @@ T("detail strip: the placeholder, the ruler, fair value with pips and sources, e
   lofty.v.lost = 0
   draw({ opened = lofty })
   eq(D.hint.__shown, false); eq(D.ruler.__shown, true)
-  eq(D.fair.__text, "Fair value 6g 99s"); eq(D.ev.__text, "Some evidence"); eq(pipsOn(D.pips), 2, "Some: 2 pips")
+  eq(D.fair.__text, "Resale 6g 99s (fair 6g 99s) · resale", "the base, the fair value and where the base comes from")
+  eq(D.ev.__text, "Some evidence"); eq(pipsOn(D.pips), 2, "Some: 2 pips")
   eq(D.src.__text, "4 similar items, 3 listings (long)", "QF.fairSources' long words (Sell spec 23.4)")
-  eq(D.verdict.__text, STAR .. " Deal: 39% of fair value, about " .. QF.ui.signed(lofty.v.profit) .. " profit after the 5% cut.",
+  eq(D.verdict.__text, STAR .. " Deal: 39% of resale, about " .. QF.ui.signed(lofty.v.profit) .. " profit after the 5% cut.",
     "no deposit part with no lost deposit")
   lofty.v.lost = 2534
   QF.onDeals[1]()
-  eq(D.verdict.__text, STAR .. " Deal: 39% of fair value, about " .. QF.ui.signed(lofty.v.profit) .. " profit after the 5% cut and a 25s 34c deposit.")
+  eq(D.verdict.__text, STAR .. " Deal: 39% of resale, about " .. QF.ui.signed(lofty.v.profit) .. " profit after the 5% cut and a 25s 34c deposit.")
   local cut = QF.cut
   QF.cut = function() return 0.15 end -- the Goblin AH
   QF.onDeals[1]()
-  eq(D.verdict.__text, STAR .. " Deal: 39% of fair value, about " .. QF.ui.signed(lofty.v.profit) .. " profit after the 15% cut and a 25s 34c deposit.",
+  eq(D.verdict.__text, STAR .. " Deal: 39% of resale, about " .. QF.ui.signed(lofty.v.profit) .. " profit after the 15% cut and a 25s 34c deposit.",
     "the house's own cut")
   QF.cut = cut
   local function sentence(d) draw({ opened = d }); return D.verdict.__text end
   eq(sentence(entry(103, 4500, nil, { vendor = 6100, search = PLATE })), STAR .. " Vendor flip: a vendor pays 61s 00c for it, 16s 00c more than this price.")
-  eq(sentence(entry(105, 33600, { v = 67200, ev = "Thin", wm = 4 }, { search = PLATE })),
-    HOLLOW .. " Thin deal at 50% of fair value: 4 similar items, so no sound or chat line.")
+  eq(sentence(entry(105, 33600, { v = 67200, ev = "Thin", wm = 4 }, { search = PLATE })), "Not a deal: too little data (long).",
+    "a gate: its long words")
   eq(D.ev.__text, "Thin evidence"); eq(pipsOn(D.pips), 1, "Thin: 1 pip")
-  -- words too long for their room: the strip's 4 lines take the short words, the verdict line drops them
+  -- words too long for their room: the strip's 4 lines take the short words
   local srcs = QF.fairSources
   QF.fairSources = function(_, long) return long and ("Mostly " .. ("this item of the Knight "):rep(7)) or ("short " .. ("words "):rep(16)) end
-  eq(sentence(entry(105, 33600, { v = 67200, ev = "Thin", wm = 4 }, { search = PLATE })),
-    HOLLOW .. " Thin deal at 50% of fair value: Thin evidence, so no sound or chat line.", "over 634 px: no words")
+  sentence(entry(105, 33600, { v = 67200, ev = "Thin", wm = 4 }, { search = PLATE }))
   eq(D.src.__text, "short " .. ("words "):rep(16), "over the strip's 4 lines: the short words")
   QF.fairSources = function(_, long) return long and "Mostly this item of the Knight (61%): 2 listed" or "short" end
   sentence(entry(105, 33600, { v = 67200, ev = "Thin", wm = 4 }, { search = PLATE }))
@@ -1598,9 +1624,11 @@ T("detail strip: the placeholder, the ruler, fair value with pips and sources, e
   eq(D.src.__text, gear, "127 characters: they fit the 4 lines")
   draw({ opened = entry(114, 30000, { v = 100000, ev = "Solid" }, { search = PLATE }) })
   eq(D.ev.__text, "Solid evidence"); eq(pipsOn(D.pips), 3, "Solid: 3 pips")
-  eq(sentence(entry(107, 9212, 15000, { search = PLATE })), "Not starred: profit about |cff5fe08f+49s 38c|r, under your 1g minimum; the price is 61% of fair value.")
-  eq(sentence(entry(108, 34500, 39900, { search = PLATE })), "Not a deal: 86% of fair value is over your 70% limit; about |cff5fe08f+33s 05c|r profit.")
-  eq(sentence(entry(109, 46700, 39900, { search = PLATE })), "Not a deal: the price is above fair value (117%).")
+  eq(sentence(entry(107, 9212, 15000, { search = PLATE })), "Not a deal: under your 1g minimum (long).")
+  eq(sentence(entry(108, 34500, 39900, { search = PLATE })), "Not a deal: over your 70% limit (long).")
+  eq(sentence(entry(109, 46700, 39900, { search = search { name = "O", maxPct = 0 } })), "Not a deal: above resale (long).")
+  local listed = entry(126, 30000, { v = 100000, depth = 27, copies = 3 }, { search = PLATE })
+  eq(listed.v.gate, "listed"); eq(sentence(listed), "Not a deal: too many listed (long).", "a saturation gate")
   eq(sentence(entry(110, 30000, { v = 100000, ev = "Some" }, { search = search { name = "S", minEv = "Solid", maxPct = 0.7 } })),
     "Not starred: Some evidence; this search asks for Solid.")
   eq(sentence(entry(111, 5000, nil, { search = PLATE })), "No fair value yet: too few prices.")
@@ -1671,7 +1699,7 @@ T("footer: the status words; Next's labels, key cap and primary look before a se
   draw({ page = 0 })
 end)
 
-T("state card: before a search, A, B, C and D with their buttons; what each sends; the thin link opens the editor with Thin", function()
+T("state card: before a search, A, B, C and D with their buttons; what each sends; no thin link", function()
   S.bindKey = "F5"
   local p = plate({ minLevel = 58, maxLevel = 60, qualities = { 4 } })
   db.searches = { p }
@@ -1728,21 +1756,11 @@ T("state card: before a search, A, B, C and D with their buttons; what each send
   S.scan = nil
   local thin = entry(105, 33600, { v = 67200, ev = "Thin", wm = 4 }, { name = "High Chief's Legguards", search = p })
   local close = entry(108, 34500, 39900, { name = "Templar Crown", search = p })
-  draw({ current = p, rows = { thin, close }, n = counts({ found = 500, match = 2, priced = 2, thin = 1 }) })
-  eq(noteText(), "No " .. STAR .. " deals right now. Closest: Templar Crown at 86% of fair value (your limit is 70%). High Chief's "
-    .. "Legguards is a " .. HOLLOW .. " thin deal at 50% (4 similar items). This is page 1 of the cheapest: "
-    .. "press F5 for page 2.")
-  eq(card.buttons.thin.__shown, true)
-  local tp, lp = card.text.__points, card.buttons.thin.__points
-  eq(tp[#tp][1] .. "|" .. lp[#lp][1], "TOPLEFT|TOPLEFT", "a lone link sits under the text"); eq(lp[#lp][2], card.text)
+  draw({ current = p, rows = { close }, n = counts({ found = 500, match = 1, priced = 1 }) })
+  eq(noteText(), "No " .. STAR .. " deals right now. Closest: Templar Crown at 86% of resale (over your 70% limit (long)). This is "
+    .. "page 1 of the cheapest: press F5 for page 2.")
+  eq(card.buttons.thin, nil, "no thin link")
   eq(card.text.__w, 696, "the text takes the card's width")
-  r0 = requests()
-  local saved = p.minEv
-  click(card.buttons.thin)
-  local ed = editorFrame()
-  eq(ed.__shown, true); eq(ed.ev.i, 1, "Evidence at least: Thin"); eq(p.minEv, saved, "not saved until Save"); eq(requests(), r0)
-  click(find(function(f) return f.__text == "Cancel" and f.__parent == ed end))
-  eq(p.minEv, saved, "Cancel keeps the search as it was")
   draw({ current = p, rows = { thin, close }, n = counts({ found = 500, match = 2, priced = 2, deals = 1 }) })
   eq(noteText(), nil, "★ deals listed: no card")
   S.bindKey = nil
@@ -1839,31 +1857,31 @@ T("editor: only the chosen types' slots; All slots saves none; a few save one ea
   eq(dump(db.searches[1].classes), dump({ 4, AR(4) }), "every shown slot picked one by one: no slot entry either")
 end)
 
-T("editor: Evidence at least and Similar items are saved and used; the read-back follows every change", function()
+T("editor: Evidence at least (Some, Solid) and Similar items are saved and used; the read-back follows every change", function()
   local ed = openOn(search { name = "E", classes = { 4, AR(4) }, suffixes = {} })
-  eq(ed.ev.i, 2, "Some by default"); eq(ed.inputs.sim.__text, "3", "opt.sim for an old search")
-  click(ed.ev.parts[1])
-  eq(ed.ev.i, 1)
-  assert(ed.read.__text:find("Thin evidence or better.", 1, true), ed.read.__text)
+  eq(ed.ev.i, 1, "Some by default"); eq(#ed.ev.parts, 2, "Some and Solid only"); eq(ed.inputs.sim.__text, "3", "opt.sim for an old search")
+  click(ed.ev.parts[2])
+  eq(ed.ev.i, 2)
+  assert(ed.read.__text:find("Solid evidence", 1, true), ed.read.__text)
   ed.inputs.sim.__text = "5"
   save(ed)
   local s = db.searches[1]
-  eq(s.minEv, "Thin"); eq(s.sim, 5)
-  eq(QF.ruleOf(s).minEv, "Thin", "the rule reads it")
-  -- a Thin row: ★ with Thin, ☆ with Some
-  MARKET["105"] = { v = 100000, ev = "Thin", wm = 4 }
+  eq(s.minEv, "Solid"); eq(s.sim, 5)
+  eq(QF.ruleOf(s).minEv, "Solid", "the rule reads it")
+  -- a Some row: no star with Solid, ★ with Some
+  MARKET["105"] = { v = 100000, wm = 4 }
   S.browse = { browseRow(105, 30000) }
   setAH(true)
   QF.runSearch(s)
   browse()
-  eq(QF.snipe.rows[1].v.star, "full", "Thin counts in full")
+  eq(QF.snipe.rows[1].v.star, nil, "Some evidence, Solid asked"); eq(QF.snipe.rows[1].v.why, "minev")
   eq(lastCall("QF.ctx").args[1], 5, "the batch's ctx gets the search's similar window")
   s.minEv = nil
   QF.snipe.filter = "deals"
   QF.runSearch(s)
   eq(QF.snipe.filter, "match", "a new search lists every row again")
   browse()
-  eq(QF.snipe.rows[1].v.star, "hollow", "Some again: ☆")
+  eq(QF.snipe.rows[1].v.star, "full", "Some again: ★")
   MARKET["105"] = nil
 end)
 
@@ -1895,7 +1913,7 @@ T("editor: Similar items, uncollected and the two chips round-trip on Save; a ne
   end
   ed.inputs.sim.__text = "7"
   click(ed.addSfx)
-  eq(ed.sec2sum.__text, "At most 60% of fair, 1g+ profit, Some evidence or better, similar within 7 levels, vendor flips on.",
+  eq(ed.sec2sum.__text, "At most 60% of resale, 1g+ profit, Some evidence or better, similar within 7 levels, vendor flips on.",
     "section 2 folded: the summary reads the boxes")
   click(find(function(f) return f.__text == "Cancel" and f.__parent == ed end))
   eq(db.searches[1].sim, 5, "Cancel kept it")
@@ -1962,10 +1980,10 @@ end)
 T("copy says 1 of a thing in the singular: the deal stage, its tips", function()
   draw({ n = counts({ found = 10, match = 3, priced = 2, deals = 1 }) })
   local fun = SB().fun
-  eq(funnelText(), "10+ found (cheapest first, page 1) > 3 match your filters > 2 have a fair value > 1 deal")
-  eq(tipOf(fun.stages[3]), "1 has no price: too little data so far.")
-  eq(tipOf(fun.stages[4]), "1 priced listing is not a deal: over your 70% limit, under 1g profit, or thin evidence. "
-    .. "Click to list only the 1 deal.")
+  eq(funnelText(), "10+ found (cheapest first, page 1) > 3 match your filters > 2 have a resale > 1 deal")
+  eq(tipOf(fun.stages[3]), "1 has no resale value: too little data so far.")
+  eq(tipOf(fun.stages[4]), "1 priced listing is not a deal: over your 70% limit, under 1g profit, or another check (each row says "
+    .. "which). Click to list only the 1 deal.")
   draw({ page = 0 })
 end)
 
@@ -2019,7 +2037,7 @@ T("editor: two-step Delete; Save sends nothing, Save and search one; Cancel and 
   click(ed.del)
   eq(ed.del.__text, "Yes, delete"); eq(ed.status.__text, 'Delete "A" for good? Click Yes, delete. Sends nothing.')
   eq(#db.searches, 2, "not deleted on one click")
-  click(ed.ev.parts[3])
+  click(ed.ev.parts[2])
   eq(ed.del.__text, "Delete", "any other click puts it back"); eq(ed.status.__text, "")
   click(ed.del); click(ed.del)
   eq(names(), "B", "deleted on the second click"); eq(ed.__shown, false, "and the editor closes"); eq(requests(), r0)
@@ -2399,43 +2417,35 @@ T("state messages: before any search, A no listings, B none match, C no scan, D 
   eq(text(), "QuickFlips prices items from a full scan of the Auction House, and you haven't scanned yet. Scan now: about a minute, "
     .. "and it can run once every 15 minutes.", "C")
   st.noScan = false; refresh()
-  eq(text(), "No " .. "|A:auctionhouse-icon-favorite:12:12|a" .. " deals right now: none of these 3 listings has a fair value yet.",
+  eq(text(), "No " .. "|A:auctionhouse-icon-favorite:12:12|a" .. " deals right now: none of these 3 listings has a resale value yet.",
     "D, nothing priced")
   local s70 = search { name = "Plate", maxPct = 0.7 }
   local close = entry(10168, 34400, 40000, { name = "Templar Crown of the Defender", search = s70 }) -- 86%
   local thin = entry(14962, 35000, { v = 70000, ev = "Thin", wm = 4 }, { name = "High Chief's Legguards of the Defender", search = s70 })
-  -- a second ☆ (less profit) and a second near miss (95%) after them: the message names the first ☆ and the lowest %
-  local thin2 = entry(14964, 36000, { v = 70000, ev = "Thin", wm = 4 }, { name = "Second Thin", search = s70 })
   local far = entry(10170, 38000, 40000, { name = "Far Helm", search = s70 })
-  st.current, st.rows = s70, { thin, thin2, close, far }
-  for i = 2, 4 do assert(Core.rowOrder(st.rows[i - 1], st.rows[i]), "rows in table order") end
-  st.n = counts({ found = 4, match = 4, priced = 4, thin = 2 }); refresh()
-  eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. Closest: Templar Crown of the Defender at 86% of fair value "
-    .. "(your limit is 70%). High Chief's Legguards of the Defender is a " .. HOLLOW .. " thin deal at 50% (4 similar items). "
-    .. "This is page 1 of the cheapest: press F for page 2.", "D: closest, thin, more pages")
+  st.current, st.rows = s70, { thin, close, far }
+  for i = 2, 3 do assert(Core.rowOrder(st.rows[i - 1], st.rows[i]), "rows in table order") end
+  st.n = counts({ found = 3, match = 3, priced = 3 }); refresh()
+  eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. Closest: High Chief's Legguards of the Defender at 50% of "
+    .. "resale (too little data (long)). This is page 1 of the cheapest: press F for page 2.", "D: the lowest %, more pages")
   for _, gone in ipairs({ true, "closed" }) do
     st.owned, st.replaced = false, gone; refresh()
-    eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. Closest: Templar Crown of the Defender at 86% of fair value "
-      .. "(your limit is 70%). High Chief's Legguards of the Defender is a " .. HOLLOW .. " thin deal at 50% (4 similar items).",
-      "D, more pages, replaced " .. tostring(gone) .. ": no page hint")
+    eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. Closest: High Chief's Legguards of the Defender at 50% of "
+      .. "resale (too little data (long)).", "D, more pages, replaced " .. tostring(gone) .. ": no page hint")
   end
   st.owned, st.replaced = true, nil
-  local sale = entry(14963, 20000, { v = 50000, ev = "Thin", wm = 0, ns = 1 }, { name = "Sold Cap", search = s70 })
-  st.rows, st.full = { sale }, true
-  st.n = counts({ found = 1, match = 1, priced = 1, thin = 1 }); refresh()
-  eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. Sold Cap is a " .. HOLLOW .. " thin deal at 40% (1 sale).",
-    "one sale")
   local low = entry(10169, 59000, 60000, { name = "Thin Margin", search = search { name = "Open", maxPct = 0 } })
-  st.rows = { low }
+  st.rows, st.full = { low }, true
   st.n = counts({ found = 1, match = 1, priced = 1 }); refresh()
-  eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. Closest: Thin Margin at 98% of fair value (about -21s "
-    .. "profit, your minimum is 1g).", "the closest under its minimum profit")
-  st.rows = { entry(10171, 50000, 40000, { name = "Over Helm", search = s70 }) }; refresh()
-  eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. Closest: Over Helm at 125% of fair value (above fair value).",
-    "the closest above its fair value")
+  eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. Closest: Thin Margin at 98% of resale (under your 1g "
+    .. "minimum (long)).", "the closest under its minimum profit")
   st.rows = { entry(10172, 20000, 40000, { name = "Item 10172", search = s70, loading = true }) }; refresh()
-  eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. Closest: Item 10172 at 50% of fair value (name still loading).",
+  eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. Closest: Item 10172 at 50% of resale (name still loading).",
     "the closest still loading its name")
+  local gated = entry(10173, 20000, { v = 40000, r = false }, { name = "Bare Helm", search = s70 })
+  gated.v.why, gated.v.gate = "listed", "listed" -- no base, a gate: the card counts the gates
+  st.rows = { gated, gated }; st.n = counts({ found = 2, match = 2, priced = 0 }); refresh()
+  eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. 2 with too many listed.", "no base: the gate counts")
   -- under the message, scrolling to the end still shows the last row whole
   local nine, list = {}, snipeTable()
   for i = 1, 9 do nine[i] = entry(10180 + i, 30000 + i * 100, 40000, { name = "Helm " .. i, search = s70 }) end
@@ -2464,7 +2474,7 @@ T("message C comes from the judged batch's ctx: no scan yet, then gone once a ba
   S.noScan = nil
   G.QuickFlips_Next(); browse()
   eq(st.noScan, nil)
-  eq(noteText(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now: this listing has no fair value yet.", "D now, 1 listing")
+  eq(noteText(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now: this listing has no resale value yet.", "D now, 1 listing")
 end)
 
 T("suffix by id, and the re-judge when item info arrives: Loading name... moves to its place; no request", function()
@@ -3258,7 +3268,7 @@ T("section 16: every control, clicked once, sends what the table says and nothin
     eq(count("QF.startScan") - s0, scans or 0, label .. ": scans")
   end
   local thin = entry(105, 33600, { v = 67200, ev = "Thin", wm = 4 }, { search = db.searches[1] })
-  local function state(t) draw(t or { current = db.searches[1], rows = { thin }, opened = thin, n = counts({ found = 1, match = 1, priced = 1, thin = 1 }) }) end
+  local function state(t) draw(t or { current = db.searches[1], rows = { thin }, opened = thin, n = counts({ found = 1, match = 1, priced = 1 }) }) end
   state()
   sends("Scan (header)", find(function(f) return f.__parent == QF.panel.header and f.__type == "Button" end), 0, 1)
   sends("+ New search", B.newChip, 0); click(find(function(f) return f.__text == "Cancel" and f.__parent == editorFrame() end))
@@ -3268,7 +3278,6 @@ T("section 16: every control, clicked once, sends what the table says and nothin
   state(); sends("a search chip", B.chips[2], 1)
   state(); sends("the match filter", B.fun.stages[2], 0); sends("the deals filter", B.fun.stages[4], 0)
   state(); sends("Show left-out", B.leftLink, 0)
-  state(); sends("the thin link", SB().card.buttons.thin, 0); click(find(function(f) return f.__text == "Cancel" and f.__parent == editorFrame() end))
   QF.showPrice = rec("QF.showPrice")
   state(); sends("Price check >", B.detail.market, 0)
   QF.showPrice = nil

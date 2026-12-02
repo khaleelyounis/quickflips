@@ -57,6 +57,7 @@ function QF.hooks() return setmetatable({}, { __call = function(t, fn) t[#t + 1]
 function QF.fire(list, ...) for _, fn in ipairs(list) do fn(...) end end
 QF.onReady, QF.onAH, QF.onLog, QF.onScanDone = QF.hooks(), QF.hooks(), QF.hooks(), QF.hooks()
 QF.onLive = QF.hooks() -- QF.recordLive wrote an item's answer: fn(itemID)
+QF.onMarket = QF.hooks() -- the login job's market phases ended (QF.sup, QF.sfc are whole for the last scan)
 QF.ahOpen, QF.auctionCache = false, {}
 
 function QF.say(msg) print(TAG .. msg) end
@@ -206,8 +207,10 @@ end
 local facts, groups, keysMemo, factorMemo, listedMemo, memoDay, gen = {}, {}, {}, {}, {}, nil, 0
 local listMemo = {}
 -- Suffix classes per house (docs/V3_EXPLORE_SPEC.md 5.4), session only: { t = snap.t, cls = { [pool] = { [name] = class } },
--- why = { [pool] = { [name] = { ns, sr, factor, nf } } } }, written by Explore's job, cleared by a scan.
-QF.sfc = {}
+-- why = { [pool] = { [name] = { ns, sr, factor, nf } } } }, written by the login job's market phases, cleared by a scan.
+-- Supply per house (docs/V31_SPEC.md 5.3), session only: { t = snap.t, d0, d1 (the newest scanned day before d0), tot =
+-- { [day] = listings }, s = { [hk] = { [day] = { n, med, min } } }, memo }, or { none = true } without a fresh snapshot.
+QF.sfc, QF.sup = {}, {}
 
 function QF.fairChanged()
   wipe(keysMemo)
@@ -223,7 +226,7 @@ end
 -- New history (a scan) and new asks (a post, a sale, an expiry, a cancel) change the inputs. Registered here,
 -- before Sniper.lua's own listeners, so the memos are wiped before Snipe judges again.
 QF.onScanDone(QF.fairChanged)
-QF.onScanDone(function() wipe(QF.sfc) end) -- every house: a stale table reads "unknown" anyway
+QF.onScanDone(function() wipe(QF.sfc); wipe(QF.sup) end) -- every house: a stale table reads "unknown" anyway
 local ASKS = { post = true, sold = true, expired = true, cancel = true }
 QF.onLog(function(r) if ASKS[r.e] then QF.fairChanged() end end)
 
@@ -238,14 +241,15 @@ local function index(id, f)
 end
 
 -- The login job, one frame created at file load: facts (db.items decoded into facts and groups, one item per unit),
--- upkeep (the one-time migration, else the daily prune), keys (gear's keys memo pre-warmed, again after every scan).
--- 5 ms slices, never in a frame where a scan runs. J: the running job, nil when idle.
+-- upkeep (the one-time migration, else the daily prune), keys (gear's keys memo pre-warmed), then the market phases
+-- classes, classify and supply (docs/V31_SPEC.md 5.3); keys and the market again after every scan. 5 ms slices, never
+-- in a frame where a scan runs. J: the running job, nil when idle.
 local job, J, upkeepOn = CreateFrame("Frame"), nil, false
 local UNIT, HOUSES = {}, { "F", "G" }
-local WALKS = { { "h", "F" }, { "h", "G" }, { "sales", "F" }, { "sales", "G" } } -- upkeep steps 1 and 2
+local MARKET = { "classes", "classify", "supply" }
 
 local function endPhase()
-  J.p, J.k, J.w, J.new, J.c, J.gen, J.items, J.started = J.p + 1
+  J.p, J.k, J.w, J.new, J.c, J.gen, J.items, J.started, J.walks, J.bytes = J.p + 1
   if not J.phases[J.p] then
     J = nil
     job:SetScript("OnUpdate", nil)
@@ -253,7 +257,11 @@ local function endPhase()
 end
 
 local function stepJob() -- one unit; a unit returning true ends its phase
-  if UNIT[J.phases[J.p]](J) then endPhase() end
+  local name = J.phases[J.p]
+  if UNIT[name](J) then
+    endPhase()
+    if name == "supply" then QF.fire(QF.onMarket) end
+  end
 end
 
 local function runJob()
@@ -282,25 +290,31 @@ function UNIT.facts(j)
   index(id, Core.itemDecode(s))
 end
 
--- Upkeep: every history string trimmed and pruned (variant keys dropped), every sales string pruned, one key per
--- unit; each table is swapped only when its walk ends (readers see a whole table, and nothing else writes it: scans
--- wait for QF.upkeepRunning). Then db.sold converted and removed, stale snapshots and db.live answers removed and v = 2
--- last, in one unit.
+-- Upkeep: every history string trimmed and pruned (variant keys dropped), every sales string pruned to 14 days and
+-- tallied, one key per unit; a house over Core.SALES_BYTES gets one more sales walk that drops its oldest days (13.3).
+-- Each table is swapped only when its walk ends (readers see a whole table, and nothing else writes it: scans wait for
+-- QF.upkeepRunning). Then db.sold converted and removed, stale snapshots and db.live answers removed and v = 2 last,
+-- in one unit.
 function UNIT.upkeep(j)
   local db = QF.db
-  local w = WALKS[j.w or 1]
+  j.walks = j.walks or { { "h", "F" }, { "h", "G" }, { "sales", "F" }, { "sales", "G" } }
+  local w = j.walks[j.w or 1]
   if w then
     local k, v = next(db[w[1]][w[2]], j.k)
     if k == nil then
-      db[w[1]][w[2]], j.w, j.k, j.new = j.new or {}, (j.w or 1) + 1, nil, nil
+      db[w[1]][w[2]] = j.new or {}
+      local from = w[1] == "sales" and not w[3] and Core.salesCut(j.bytes or {}, Core.SALES_BYTES, j.today)
+      if from then table.insert(j.walks, (j.w or 1) + 1, { "sales", w[2], from }) end
+      j.w, j.k, j.new, j.bytes = (j.w or 1) + 1, nil, nil, nil
       return
     end
     j.new = j.new or {}
     if w[1] == "h" then
       j.new[k] = Core.trimHistory(k, v, j.today, j.keep)
     else
-      local s = Core.salesPush(v, j.today, {})
+      local s = Core.salesPush(v, j.today, {}, w[3])
       j.new[k] = s ~= "" and s or nil
+      j.bytes = Core.salesBytes(s, j.bytes or {})
     end
     j.k = k -- only once its value is written: a unit that errors runs again, and never drops the key
     return
@@ -328,13 +342,15 @@ function QF.needFacts()
   while J and J.phases[J.p] == "facts" do stepJob() end
 end
 
--- After a scan the keys phase runs again (apply has wiped the memos).
+-- After a scan the keys phase and the market phases run again (apply has wiped the memos).
 QF.onScanDone(function()
-  if not J then
-    startJob({ "keys" })
-  elseif J.phases[J.p] == "keys" then
-    J.k, J.gen = nil, nil
+  for i, name in ipairs(J and J.phases or NONE) do
+    if name == "keys" then
+      if J.p >= i then J.p, J.k, J.gen, J.items, J.mk = i, nil, nil, nil, nil end
+      return
+    end
   end
+  startJob({ "keys", "classes", "classify", "supply" }) -- a market-only job is replaced
 end)
 
 -- facts and groups from db.items in one go, whenever db.items is replaced (the replay tests); at login the job's
@@ -406,7 +422,8 @@ local function keyName(part) return part == "0" and "0" or QF.sfxName(part) or (
 -- Gear's keys of one item for Core.fairSfx (docs/V2_SELL_FOCUS_SPEC.md 23.2), by suffix name: prices / t / n = its
 -- newest look at the others' listings (db.live's answer, else the fresh snapshot's listings that are not yours),
 -- view = Core.liveView of them, outs = your outcomes on that key (c.outs). Also all = the snapshot's others' listings
--- of every suffix; mineLo[name] = the lowest of your own snapshot listings on that key. k.lo = the cheapest of k.prices;
+-- of every suffix; mineLo[name] = the lowest of your own snapshot listings on that key, mineN[name] how many. depth = every
+-- snapshot listing of the item (yours too), lo1 / lo2 its two lowest unit prices. k.lo = the cheapest of k.prices;
 -- k.sp = the snapshot's prices of a key a db.live answer replaced. Memo per house and item, for one ledger (c.outs, c.mine).
 local function keysOf(c, id)
   local m = keysMemo[c.house]
@@ -415,7 +432,7 @@ local function keysOf(c, id)
     keysMemo[c.house] = m
   end
   if m.items[id] then return m.items[id] end
-  local keys, all, mineLo, snap = {}, 0, {}, QF.db.snap[c.house]
+  local keys, all, mineLo, mineN, depth, lo1, lo2, snap = {}, 0, {}, {}, 0, nil, nil, QF.db.snap[c.house]
   if Core.snapFresh(snap, c.today) then
     local list = {}
     for part, toks in pairs(Core.snapDecode(snap.i[tostring(id)])) do
@@ -423,8 +440,11 @@ local function keysOf(c, id)
     end
     Core.markYours(list, c.mine or NONE) -- in token order per part, as QF.similarListings
     for _, e in ipairs(list) do
+      depth = depth + 1
+      if not lo1 or e.p < lo1 then lo1, lo2 = e.p, lo1 elseif not lo2 or e.p < lo2 then lo2 = e.p end
       if e.mine then
         local name = keyName(e.part)
+        mineN[name] = (mineN[name] or 0) + 1
         if not mineLo[name] or e.p < mineLo[name] then mineLo[name] = e.p end
       else
         local k = keys[keyName(e.part)] or { prices = {}, t = snap.t, scan = true }
@@ -461,7 +481,7 @@ local function keysOf(c, id)
       table.insert(k.outs, { ask = e.p, out = "seen", t = e.d * 86400 + 43200 })
     end
   end
-  m.items[id] = { keys = keys, all = all, mineLo = mineLo }
+  m.items[id] = { keys = keys, all = all, mineLo = mineLo, mineN = mineN, depth = depth, lo1 = lo1, lo2 = lo2 }
   return m.items[id]
 end
 
@@ -500,6 +520,15 @@ local function salesOf(k, out)
   return out
 end
 
+-- S-own: one of your posts of these outcomes expired or was cancelled in the last 7 days.
+local function yoursBad(outs, c)
+  local since = (c.now or QF.now()) - Core.BAR.ownDays * 86400
+  for _, o in ipairs(outs or NONE) do
+    if (o.out == "expired" or o.out == "cancel") and o.t >= since then return true end
+  end
+  return false
+end
+
 -- f.rEv: the resale's evidence; Solid only with a sale behind it.
 local function resaleEv(f)
   if f.rIn.sale or f.ev ~= "Solid" then return f.ev end
@@ -521,6 +550,110 @@ function UNIT.keys(j)
   j.k = id
   local f = facts[id]
   if f and Core.simGroup(f.class, f.sub, f.inv, f.q) then keysOf(j.c, id) end
+end
+
+-- The market phases (docs/V31_SPEC.md 5.3): classes (each snapshot item's ask samples and sale ratios into its suffix
+-- pool), classify (each pool's suffix classes, into QF.sfc), supply (each history key's points, into QF.sup), for
+-- the house's last scan; j.mk is their shared state. QF.onMarket fires when supply ends.
+function UNIT.classes(j)
+  if not j.mk then
+    local house = QF.house()
+    local mk = { house = house, today = QF.today(), snap = QF.db.snap[house], keys = {}, i = 0, pools = {} }
+    j.mk = mk
+    if not Core.snapFresh(mk.snap, mk.today) then
+      mk.none, QF.sup[house], QF.sfc[house] = true, { none = true }, nil
+      return true
+    end
+    for hk in pairs(mk.snap.i) do mk.keys[#mk.keys + 1] = hk end
+  end
+  local mk = j.mk
+  mk.i = mk.i + 1
+  local hk = mk.keys[mk.i]
+  if not hk then
+    mk.plist, mk.pi, mk.sfc = {}, 0, { t = mk.snap.t, cls = {}, why = {} }
+    for pool in pairs(mk.pools) do mk.plist[#mk.plist + 1] = pool end
+    return true
+  end
+  local id = tonumber(hk)
+  local fx = id and QF.factsFor(id, nil, nil, true)
+  local pool = fx and fx.class and Core.sfxPool(fx.class, fx.sub)
+  if not pool then return end
+  local str = mk.snap.i[hk]
+  local med = Core.median(Core.snapPrices(str))
+  if not med or med <= 0 then return end
+  local P = mk.pools[pool] or {}
+  mk.pools[pool] = P
+  local function at(name) local x = P[name] or { f = {}, r = {} }; P[name] = x; return x end
+  for name, ratio in pairs(Core.sfxSamples(Core.snapDecode(str), med, QF.sfxName)) do table.insert(at(name).f, ratio) end
+  for _, e in ipairs(Core.salesList(QF.db.sales[mk.house][hk], mk.today)) do
+    local name = e.g ~= "0" and QF.sfxName(e.g)
+    if name then table.insert(at(name).r, e.p / med) end
+  end
+end
+
+function UNIT.classify(j)
+  local mk = j.mk
+  if mk.none then return true end
+  mk.pi = mk.pi + 1
+  local pool = mk.plist[mk.pi]
+  if not pool then
+    QF.sfc[mk.house] = mk.sfc
+    mk.hkeys, mk.hi, mk.sup = {}, 0, { t = mk.snap.t, d0 = Core.day(mk.snap.t), tot = {}, s = {}, memo = {} }
+    for hk in pairs(QF.db.h[mk.house]) do mk.hkeys[#mk.hkeys + 1] = hk end
+    return true
+  end
+  local cls, why = {}, {}
+  for name, x in pairs(mk.pools[pool]) do
+    local ns, sr, factor, nf = #x.r, Core.medianRaw(x.r), Core.sfxFactor(x.f), #x.f
+    cls[name], why[name] = Core.sfxClass(ns, sr, factor, nf), { ns = ns, sr = sr, factor = factor, nf = nf }
+  end
+  mk.sfc.cls[pool], mk.sfc.why[pool] = cls, why
+end
+
+function UNIT.supply(j)
+  local mk = j.mk
+  if mk.none then return true end
+  local sup = mk.sup
+  mk.hi = mk.hi + 1
+  local hk = mk.hkeys[mk.hi]
+  if not hk then -- d1: the newest scanned day before d0 (a skipped calendar day is no scan)
+    for d, n in pairs(sup.tot) do
+      if d < sup.d0 and n > 0 and (not sup.d1 or d > sup.d1) then sup.d1 = d end
+    end
+    QF.sup[mk.house] = sup
+    return true
+  end
+  for _, p in ipairs(Core.decode(QF.db.h[mk.house][hk])) do
+    if p.d <= sup.d0 then
+      sup.tot[p.d] = (sup.tot[p.d] or 0) + p.n
+      sup.s[hk] = sup.s[hk] or {}
+      sup.s[hk][p.d] = { n = p.n, med = p.med, min = p.min }
+    end
+  end
+end
+
+-- Are the market phases done for this house's last scan? Without a fresh snapshot there is nothing to read (S-known
+-- refuses it). Not done and no job running (another house, say): the phases start.
+function QF.marketReady(house)
+  local snap = QF.db.snap[house]
+  if not Core.snapFresh(snap, QF.today()) then return true end
+  local s, c = QF.sup[house], QF.sfc[house]
+  if s and s.t == snap.t and c and c.t == snap.t then return true end
+  if not J then startJob(MARKET) end
+  return false
+end
+function QF.needMarket() return not QF.marketReady(QF.house()) end
+
+-- An item's supply on d0 and d1 (Core.supplyDay), memoized; nil, nil without a memo.
+function QF.supplyOf(house, hk)
+  local m = QF.sup[house]
+  if not (m and m.s and hk) then return nil, nil end
+  local x = m.memo[hk]
+  if not x then
+    x = { Core.supplyDay(m.s[hk], m.tot, m.d0), m.d1 and Core.supplyDay(m.s[hk], m.tot, m.d1) or {} }
+    m.memo[hk] = x
+  end
+  return x[1], x[2]
 end
 
 -- Sell's answers into db.live (docs/V2_SELL_FOCUS_SPEC.md 23.3): one key's newest look, prices = the others' unit
@@ -726,6 +859,17 @@ local function gearFair(id, c, price, fx, g)
       next = nx, better = better, betterName = betterName, sim = sim, mine = mine }
     f.r, f.rTerm = Core.resale(f.rIn)
     f.rEv = resaleEv(f)
+    -- the one judge's facts (docs/V31_SPEC.md 5.2): sales of this key, and of this suffix on the similar items
+    local lists = { ok and ok.outs or NONE }
+    for i = 2, #items do
+      local kk = s ~= "0" and items[i][s]
+      if kk and kk.outs then lists[#lists + 1] = kk.outs end
+    end
+    local n14, newest, n7, at = Core.saleEvidence(lists, c.today - 13, c.today - 6)
+    f.j = { r = f.r, rEv = f.rEv, cls = QF.sfxClassOf(c.house, fx.class, fx.sub, s), q = fx.q, pool = Core.sfxPool(fx.class, fx.sub),
+      newest = newest, newestSim = at ~= nil and at > 1, n14 = n14, n7 = n7, depth = own.depth,
+      copies = (ok and ok.n or 0) + (own.mineN[s] or 0), copyCap = Core.copyCap(s, n7), lo1 = own.lo1, lo2 = own.lo2,
+      yoursBad = yoursBad(ok and ok.outs, c), hk = tostring(id) }
   end
   return f
 end
@@ -754,6 +898,14 @@ function QF.fair(hk, id, c, price, fx)
       f.rIn = { fair = f.v, sale = f.vs, ns = f.ns > 0 and f.ns or nil, salesFrom = "item", next = own.list and own.list[1] }
       f.r, f.rTerm = Core.resale(f.rIn)
       f.rEv = resaleEv(f)
+      -- the one judge's facts (5.2): its own sales only (seen and yours), its listings all one key
+      local list, outs = {}, id and c.outs[id] or NONE
+      for _, e in ipairs(Core.salesList(db.sales[c.house][hk], c.today)) do list[#list + 1] = { out = "seen", t = e.d * 86400, ask = e.p } end
+      for _, o in ipairs(outs) do if o.out == "sold" then list[#list + 1] = o end end
+      local n14, newest, n7 = Core.saleEvidence({ list }, c.today - 13, c.today - 6)
+      local listed = QF.snapListed(c.house, hk, c.today) or NONE
+      f.j = { r = f.r, rEv = f.rEv, q = fx and fx.q, newest = newest, n14 = n14, n7 = n7, depth = #listed, copies = #listed,
+        copyCap = Core.copyCap("0", n7), lo1 = listed[1], lo2 = listed[2], yoursBad = yoursBad(outs, c), hk = hk }
     end
   end
   f.hist, f.st, f.sfx = hist, Core.stats(hist, c.today), fx and fx.sfx
@@ -761,16 +913,19 @@ function QF.fair(hk, id, c, price, fx)
   return f
 end
 
--- Core.verdict with this house's cut, the 8 h deposit and the sell-through behind f.
-function QF.verdict(price, f, rule, c, vendor)
-  c = c or QF.ctx()
-  return Core.verdict(price, f, rule, { cut = QF.db.opt.cut[c.house], deposit = QF.deposit(vendor, DEFAULT_DUR, c),
-    str = f.st and f.st.str, vendor = vendor })
+-- The judge's terms (docs/V31_SPEC.md 7.2): this house's cut, the 8 h deposit, the sell-through behind f, the vendor
+-- price, an optional live resale r, a grouped row (nosfx) and the market facts m.
+local function terms(c, vendor, f, r)
+  local s0, s1 = QF.supplyOf(c.house, f.j and f.j.hk)
+  return { cut = QF.db.opt.cut[c.house], deposit = QF.deposit(vendor, DEFAULT_DUR, c), str = f.st and f.st.str, vendor = vendor,
+    r = r, nosfx = f.name == "?", m = { ready = QF.marketReady(c.house), fresh = Core.snapFresh(QF.db.snap[c.house], c.today),
+      s0 = s0, s1 = s1 } }
 end
 
--- The same as goodBuy's o, for the tooltip.
-local function terms(c, vendor, f)
-  return { cut = QF.db.opt.cut[c.house], deposit = QF.deposit(vendor, DEFAULT_DUR, c), str = f.st and f.st.str }
+-- The one judge for a listing at price (Core.verdict); r: a live resale (Explore's Check now).
+function QF.verdict(price, f, rule, c, vendor, r)
+  c = c or QF.ctx()
+  return Core.verdict(price, f, rule, terms(c, vendor, f, r))
 end
 
 -- Gear's keys of one item (keysOf's: suffix name -> { prices, n, t, scan, view, outs }, others' listings only, each
@@ -782,9 +937,13 @@ function QF.itemKeys(id, c)
   return keysOf(c, id).keys
 end
 
--- Good buy up to: the most that still passes rule at f's fair value (Core.goodBuy with the tooltip's terms), or nil.
+-- Good buy up to (7.3): g, or nil and the gate; and the judge's facts x (x.base, x.V, x.r). Nothing without a fair value.
 function QF.goodBuy(f, rule, c, vendor)
-  return f.v and Core.goodBuy(f.v, rule, terms(c or QF.ctx(), vendor, f))
+  if not f.v then return nil end
+  local o = terms(c or QF.ctx(), vendor, f)
+  local x = Core.judgeX(f.j, nil, {}, o)
+  local g, gate = Core.goodBuyAt(x, rule, o)
+  return g, gate, x
 end
 
 -- Fair value, evidence, weight, the itemID's history string and the whole QF.fair table, for every caller outside
@@ -797,8 +956,10 @@ function QF.market(key, itemID, c, price)
   return f.v, f.ev, f.w, f.hist, f
 end
 
--- A saved search's deal rule (its Evidence at least: s.minEv, Some without one); the default rule (tooltip).
-function QF.ruleOf(s) return { maxPct = s.maxPct or 0, minProfit = s.minProfit or 0, minEv = s.minEv or "Some", vendor = s.vendor } end
+-- A saved search's deal rule (its Evidence at least: s.minEv; Some without one, and for an old Thin); the default rule.
+function QF.ruleOf(s)
+  return { maxPct = s.maxPct or 0, minProfit = s.minProfit or 0, minEv = s.minEv == "Solid" and "Solid" or "Some", vendor = s.vendor }
+end
 function QF.defaultRule()
   local o = QF.db.opt
   return { maxPct = o.defaultMaxPct, minProfit = o.defaultMinProfit, minEv = "Some", vendor = false }
@@ -809,6 +970,92 @@ local function ago(s)
   return s >= 2 * 86400 and math.floor(s / 86400) .. " days" or s >= 3600 and math.floor(s / 3600) .. " h" or math.floor(s / 60) .. " min"
 end
 local function pctText(x) return math.floor(x * 100 + 0.5) .. "%" end
+
+-- Pool words (docs/V3_EXPLORE_SPEC.md 12.3).
+local POOLW = { ["4.1"] = "cloth", ["4.2"] = "leather", ["4.3"] = "mail", ["4.4"] = "plate", ["4.6"] = "shields",
+  ["4.0"] = "jewelry & other", ["W.1H"] = "one-handed weapons", ["W.2H"] = "two-handed weapons", ["W.staff"] = "staves",
+  ["W.ranged"] = "ranged weapons", ["W.wand"] = "wands" }
+function QF.poolWord(pool) return POOLW[pool] or "armor" end
+
+local function short(name) return ((name or ""):gsub("^of the ", ""):gsub("^of ", "")) end
+local function salesNote(t) return " (" .. plural(t.ns or 0, "sale") .. (t.salesFrom == "similar" and ", similar items" or "") .. ")" end
+-- A resale term in words (docs/V3_EXPLORE_SPEC.md 4.5): t is f.rIn (or a live copy), sfx the suffix name.
+function QF.termWords(term, t, sfx)
+  local mm = function(c) return QF.money(c, "price") end
+  if not t then return "no resale value with enough data" end
+  if term == "sales" then return "sells for " .. mm(math.floor(t.sale)) .. salesNote(t) end
+  if term == "next" then return "next copy lists at " .. mm(t.next) end
+  if term == "better" then return short(t.betterName) .. " version lists at " .. mm(t.better) end
+  if term == "sim" then return (sfx and sfx ~= "0" and (short(sfx) .. " on similar items lists at ") or "similar items list at ") .. mm(t.sim) end
+  return "fair value " .. mm(t.fair) .. (t.sale and salesNote(t) or "")
+end
+-- Where the judge's base comes from: the newest sale when it is under the resale (V < R), else the resale's term.
+function QF.resaleWords(x, term, t, sfx)
+  if x.V and x.r and x.V < x.r then return "newest sale " .. QF.money(x.V, "price") .. (x.newestSim and " (similar items)" or "") end
+  return QF.termWords(term, t, sfx)
+end
+
+-- One gate in words (docs/V31_SPEC.md 14.1): form "word" (meta lines, Price check's verdict line, Explore's row line 2,
+-- the near misses, the tooltip) or "long" (Snipe's verdict line, tooltips, detail strips). x: the judge's facts; rule:
+-- the rule in use (rule.src "explore": Explore's boxes, named At most and Min profit).
+local function worse(a, b, hi)
+  if a and b then return hi and math.max(a, b) or math.min(a, b) end
+  return a or b
+end
+function QF.gateWords(gate, x, rule, form)
+  x, rule = x or NONE, rule or NONE
+  local long, ex, s0, s1 = form == "long", rule.src == "explore", x.s0 or NONE, x.s1 or NONE
+  local pool = QF.poolWord(x.pool)
+  if gate == "reading" then return long and "reading your last scan: judged when it ends" or "reading your last scan" end
+  if gate == "vendor" then return long and ("a vendor pays " .. QF.money(x.vendor or 0, "price") .. ", about this price") or "vendor price" end
+  if gate == "suffix" then
+    if x.cls == "none" then return long and "no suffix: Uncommon items need a good one" or "no good suffix" end
+    if x.cls == "mid" then return long and ("an average suffix for " .. pool .. " (Uncommon items need a good one)") or "average suffix" end
+    return long and ("a bad suffix for " .. pool) or "bad suffix"
+  end
+  if gate == "unknown" then return long and ("too little data on this suffix for " .. pool) or "too little suffix data" end
+  if gate == "evidence" then
+    if not long then return "too little data" end
+    if not x.r then return "no resale value" end
+    if x.rEv ~= "Some" and x.rEv ~= "Solid" then return "the resale rests on thin data" end
+    return (x.cls == nil or x.cls == "none") and "no sale of this item in 14 days"
+      or "no sale of this item + suffix, or of this suffix on similar items, in 14 days"
+  end
+  if gate == "price" then
+    local mp = rule.maxPct or 0
+    local at = x.p and x.base and (Core.band(x.p, x.base) .. "% of resale") or "the price"
+    if mp <= 0 then return long and (at .. ": above resale") or "above resale" end
+    if not long then return ex and "over your At most" or ("over your " .. pctText(mp) .. " limit") end
+    return at .. ", over your " .. (ex and ("At most " .. pctText(mp)) or (pctText(mp) .. " limit"))
+  end
+  if gate == "profit" then
+    local mine = ex and "your Min profit" or ("your " .. Core.goldText(rule.minProfit or 0) .. " minimum")
+    if not long then return "under " .. mine end
+    return (x.profit and ("only " .. QF.money(x.profit, "signed") .. " profit") or "no price leaves enough profit") .. ", under "
+      .. (ex and ("your Min profit " .. Core.goldText(rule.minProfit or 0)) or mine)
+  end
+  if gate == "known" then
+    if not long then return "too little data" end
+    return x.fresh and "too few days of supply history" or "no scan in the last 3 days"
+  end
+  if gate == "listed" then
+    if not long then return "too many listed" end
+    return "too many listed: " .. (x.depth or 0) .. " of this item" .. ((x.cls and x.cls ~= "none") and (", " .. (x.copies or 0)
+      .. " of this suffix") or "")
+  end
+  if gate == "flooded" then
+    return long and ("flooded, %.1fx usual supply"):format(worse(s0.ratio, s1.ratio, true) or 0) or "flooded"
+  end
+  if gate == "growing" then
+    return long and ("supply growing, %.1fx in 2 days"):format(worse(s0.growth, s1.growth, true) or 0) or "supply growing"
+  end
+  if gate == "sliding" then
+    return long and ("prices sliding, " .. math.floor((1 - (worse(x.slide0, x.slide1) or 1)) * 100 + 0.5) .. "% under usual")
+      or "prices sliding"
+  end
+  if gate == "yours" then return long and "yours did not sell this week" or "yours did not sell" end
+  return gate
+end
 
 -- Gear's words (docs/V2_SELL_FOCUS_SPEC.md 23.4): your suffix as written after a noun ("of the Knight", "without a
 -- suffix") and after "scaled to" ("the Knight", "no suffix").
@@ -944,8 +1191,11 @@ TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, 
   if ffx then ffx.sfx = sfx end
   local f = QF.fair(id and tostring(id) or key, id, c, price, ffx)
   local lines, m = {}, QF.money
+  rule = rule or QF.defaultRule()
+  local good, gate, x = QF.goodBuy(f, rule, c, fx and fx.vendor or select(11, C_Item.GetItemInfo(link or data.id)))
   if f.v then
     lines[#lines + 1] = { "Fair value", m(f.v, "table") .. " · " .. f.ev .. " evidence" }
+    if x and x.r then lines[#lines + 1] = { "Resale", m(x.base, "table") .. " · " .. QF.resaleWords(x, f.rTerm, f.rIn, f.name or f.sfx) } end
     if f.p25 and f.p75 then lines[#lines + 1] = { "Typical", m(f.p25, "table") .. " - " .. m(f.p75, "table") } end
   elseif f.why == "noscan" or f.gear then -- say why there is no price: gear needs a scan in the last 3 days
     lines[#lines + 1] = { "Fair value", f.why == "noscan" and "none yet: press Scan at the Auction House"
@@ -976,8 +1226,11 @@ TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, 
     end
     lines[#lines + 1] = { "Sells", f.ns > 0 and (plural(f.ns, "sale") .. " seen (14 days)") or "not seen yet" }
   end
-  local good = f.v and QF.goodBuy(f, rule or QF.defaultRule(), c, fx and fx.vendor or select(11, C_Item.GetItemInfo(link or data.id)))
-  if good then lines[#lines + 1] = { "Good buy up to", m(good, "table") } end
+  if good then
+    lines[#lines + 1] = { "Good buy up to", m(good, "table") }
+  elseif gate then -- the one judge's reason (docs/V31_SPEC.md 10)
+    lines[#lines + 1] = { "Good buy up to", gate == "reading" and "none yet: reading your last scan" or ("none: " .. QF.gateWords(gate, x, rule, "word")) }
+  end
   -- this name in the ledger: QF.ledger() (Mail.lua) is cached, so a tooltip never replays the log
   local led = QF.ledger and QF.ledger()
   local mine = led and led.byName[nameOf(link) or name]
@@ -1050,7 +1303,8 @@ function ev.ADDON_LOADED(name)
   QF.pruneLive(function() return true end) -- counts db.live's keys (a string that does not decode goes)
   -- the decode, the one-time migration (v 1) or the daily prune, and the memos: sliced after login, not here
   upkeepOn = (db.v or 1) < 2 or db.pruned ~= QF.today()
-  startJob(upkeepOn and { "facts", "upkeep", "keys" } or { "facts", "keys" }, QF.today())
+  startJob(upkeepOn and { "facts", "upkeep", "keys", "classes", "classify", "supply" } or { "facts", "keys", "classes", "classify", "supply" },
+    QF.today())
   QF.fire(QF.onReady)
 end
 
@@ -1217,7 +1471,7 @@ local function help()
   QF.say("/qf stats - data and scan summary (for bug reports)")
   QF.say("/qf ledger - your flips, profit and what you hold")
   QF.say("/qf house F|G|auto - faction or goblin AH prices")
-  QF.say("/qf opt defaultMaxPct 0.6 (= 60% of fair) · defaultMinProfit <copper, 10000 = 1g> · keepDays <days>")
+  QF.say("/qf opt defaultMaxPct 0.6 (= 60% of resale) · defaultMinProfit <copper, 10000 = 1g> · keepDays <days>")
   QF.say("/qf opt dailyCap|itemCap|tiedCap <gold> - spending caps, 0 = off")
   QF.say("/qf opt alert|dealChat|loginSummary 1|0 - sale alert, new-deal line, login summary")
 end

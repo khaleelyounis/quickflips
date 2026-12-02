@@ -6,8 +6,8 @@ local Core = ns.Core
 local TPL = "BasicFrameTemplateWithInset" -- present on Forever (Blizzard_UIPanelTemplates, Mainline family)
 local ICON = "Interface\\AddOns\\QuickFlips\\Media\\Icon" -- the addon's logo, as the TOC's IconTexture
 local RED, GREY = "|cffff4a3a", "|cff808080" -- the re-hosted pages' colours (ui.RED, ui.GREY)
--- Blizzard's own AH favourite atlases: a full star for a deal, a hollow one for a deal on thin evidence
-local STAR, HOLLOW = "|A:auctionhouse-icon-favorite:12:12|a", "|A:auctionhouse-icon-favorite-off:12:12|a"
+-- Blizzard's own AH favourite atlas: a star for a deal
+local STAR = "|A:auctionhouse-icon-favorite:12:12|a"
 local MONEY = 82 -- a money column: "999g 99s 99c" in a small font, coin offsets included
 local AH_ONLY = "Open the Auction House"
 
@@ -267,8 +267,9 @@ local function badgeOf(parent, kind, h)
 end
 
 -- The verdict chip, 64 x 22: the band's fill, glyph and "39%"; :set(pct, band), or :set(nil) for the No price look
--- (no fill, a dim edge; v.tipText is its tooltip then, set by the caller).
-local function vchip(parent)
+-- (no fill, a dim edge; v.tipText is its tooltip then, set by the caller). noun: what the % is of ("resale", or
+-- "fair value" by default).
+local function vchip(parent, noun)
   local v = CreateFrame("Frame", nil, parent)
   v:SetSize(64, 22)
   v.bg = fill(v, C.chip)
@@ -305,7 +306,7 @@ local function vchip(parent)
     self.label:SetPoint("LEFT", x + (gw > 0 and gw + 4 or 0), 0)
   end
   tip(v, function(self)
-    return self.band and (self.band .. ": " .. self.pct .. "% of fair value") or self.tipText
+    return self.band and (self.band .. ": " .. self.pct .. "% of " .. (noun or "fair value")) or self.tipText
   end)
   v:set(nil)
   return v
@@ -716,7 +717,7 @@ end
 local ARMOR = Enum.ItemClass.Armor
 local QNAME = { "Common", "Uncommon", "Rare", "Epic" }
 local CLASSNAME = { [Enum.ItemClass.Weapon] = "weapons", [Enum.ItemClass.Recipe] = "recipes", [Enum.ItemClass.Miscellaneous] = "miscellaneous" }
-local FAV, FAV_OFF = "auctionhouse-icon-favorite", "auctionhouse-icon-favorite-off"
+local FAV = "auctionhouse-icon-favorite"
 local STATUS = { closed = "Open the Auction House", busy = "Busy: press again", none = "No saved searches yet",
   opening = "Checking...", target = "Ready to buy", nolisting = "Sold out: someone bought it",
   gone = "Sold out: next one isn't a deal", replaced = "Replaced by another search",
@@ -898,27 +899,23 @@ local function funnelList()
     { n = num(n.match), label = "match your filters", color = zero(n.match, "white"),
       on = not st.showLeft and st.filter ~= "deals", click = function() setFilter("match") end,
       tip = (left > 0 and (num(left) .. " left out: " .. table.concat(why, ", ") .. ". ") or "") .. "Click to list all " .. num(n.match) .. "." },
-    { n = num(n.priced), label = "have a fair value", color = zero(n.priced, "white"),
-      tip = noPrice > 0 and (num(noPrice) .. (noPrice == 1 and " has" or " have") .. " no price: too little data so far.")
-        or "Every match has a fair value." } }
-  local s1 = s.maxPct and s.maxPct > 0 and ("over your " .. pct(s.maxPct) .. " limit") or "above fair value"
+    { n = num(n.priced), label = "have a resale", color = zero(n.priced, "white"),
+      tip = noPrice > 0 and (num(noPrice) .. (noPrice == 1 and " has" or " have") .. " no resale value: too little data so far.")
+        or "Every match has a resale value." } }
+  local s1 = s.maxPct and s.maxPct > 0 and ("over your " .. pct(s.maxPct) .. " limit") or "above resale"
   list[4] = { n = num(n.deals), label = n.deals == 1 and "deal" or "deals", color = zero(n.deals, "gold"),
     on = not st.showLeft and st.filter == "deals", click = function() setFilter("deals") end,
     tip = num(notDeal) .. (notDeal == 1 and " priced listing is not a deal: " or " priced listings are not deals: ") .. s1 .. ", under "
-      .. Core.goldText(s.minProfit or 0) .. " profit, or thin evidence. Click to list only the " .. plural(n.deals, "deal")
-      .. (n.thin > 0 and (" and " .. plural(n.thin, "thin deal")) or "") .. "." }
-  if n.thin > 0 then
-    list[5] = { n = "+" .. n.thin, label = HOLLOW .. " thin", color = "gold", joined = true,
-      tip = n.thin .. " more " .. (n.thin == 1 and "passes" or "pass") .. " your rule on thin evidence: hollow star, no sound or chat line." }
-  end
+      .. Core.goldText(s.minProfit or 0) .. " profit, or another check (each row says which). Click to list only the "
+      .. plural(n.deals, "deal") .. "." }
   -- the funnel stops at the stage that emptied: at 0 found the later stages read a dim "-", a later 0 ends the row
   if n.found == 0 then
     found.n, found.label = "0", "found"
     for i = 2, 4 do list[i] = { n = "-", label = list[i].label, color = "dim" } end
   elseif n.match == 0 then
-    list[3], list[4], list[5] = nil, nil, nil
+    list[3], list[4] = nil, nil
   elseif n.priced == 0 then
-    list[4], list[5] = nil, nil
+    list[4] = nil
   end
   return list
 end
@@ -949,19 +946,18 @@ local LEFTWHY = { -- a left-out row's short reason, and the detail strip's longe
 -- "No price: 2 similar items, no history" without its "No price" (the detail strip's words).
 local function whyWords(f) return (QF.fairWhy(f):gsub("^No price: ", ""):gsub("^No price · ", "")) end
 
+-- A row's reason (docs/V31_SPEC.md 8, 14.2): a failing gate in its word form, capitalised.
 local function reason(d)
   local v, f, s = d.v, d.f, d.search
   if d.left then return "Left out: " .. LEFTWHY[d.left](d) end
   if d.loading then return "Loading name..." end
   if v.star == "full" then
     if not f.v and v.flip then return "Vendor pays " .. m(d.vendor) end
-    return d.ilvl and ("ilvl " .. d.ilvl) or (f.ev .. " evidence")
+    return d.ilvl and ("ilvl " .. d.ilvl) or ((v.x.rEv or f.ev) .. " evidence")
   end
-  if v.star == "hollow" then return "Thin evidence: " .. HOLLOW .. " only" end
-  if v.why == "limit" then return "Over your " .. pct(s.maxPct) .. " limit" end
-  if v.why == "profit" then return "Profit under your " .. Core.goldText(s.minProfit or 0) end
-  if v.why == "above" then return "Above fair value" end
-  if v.why == "evidence" then return f.ev .. " evidence: you ask " .. (s.minEv or "Some") end
+  if v.why == "minev" then return "Some evidence: you ask Solid" end
+  if v.why == "nosfx" then return "Suffix not known yet" end
+  if v.gate and v.why == v.gate then return (QF.gateWords(v.gate, v.x, s, "word"):gsub("^%l", string.upper)) end
   return QF.fairWhy(f)
 end
 
@@ -971,19 +967,14 @@ local function ago(s)
 end
 
 -- The meta line: slot · Req. N · the reason (· ×3, · page 2); short 1 drops the slot, 2 the Req. too (room for You
--- hold N). A saturated row (Core.crowd) says "may be saturated" in place of its reason and ×N (its star, pips, badges
--- and detail strip say those), "saturated?" at 3; the count is the row's item search answer when there is one.
+-- hold N); the count is the row's item search answer when there is one.
 local function metaText(d, short)
   local st, p, s = QF.snipe, {}, short or 0
   if d.slot and s < 1 then p[#p + 1] = d.slot end
   if d.req and s < 2 then p[#p + 1] = "Req. " .. d.req end
   local n = d.seen and d.seen.n or d.row.qty or 1
-  if Core.crowd(d) then
-    p[#p + 1] = s < 3 and "may be saturated" or "saturated?"
-  else
-    p[#p + 1] = reason(d)
-    if n >= 3 then p[#p + 1] = "×" .. n end
-  end
+  p[#p + 1] = reason(d)
+  if n >= 3 then p[#p + 1] = "×" .. n end
   if st.page > 1 and d.page == st.page then p[#p + 1] = "page " .. d.page end
   return table.concat(p, " · ")
 end
@@ -1036,8 +1027,8 @@ local function makeRow(r)
     elseif f.gear and Core.snapFresh(QF.db.snap and QF.db.snap[QF.house()], QF.today()) then
       l[#l + 1] = "At your last scan: none listed."
     end
-    if not seen then l[#l + 1] = "Click the row to search it: the answer says how many are under fair value." end
-    l[#l + 1] = "Many copies at once can mean more supply than buyers, so it may be slow to resell. A warning only: the row keeps its star and its place."
+    if not seen then l[#l + 1] = "Click the row to search it: the answer says how many are listed now." end
+    l[#l + 1] = "Many copies at once can mean more supply than buyers, so it may be slow to resell. A warning: the row keeps its place."
     return n .. " listed: may be saturated", l
   end)
   r.meta = line(r, FONTS[12][2])
@@ -1049,9 +1040,9 @@ local function makeRow(r)
   r.pips = pips(r)
   r.pips:SetPoint("LEFT", r, "TOPLEFT", 528, -19)
   tip(r.pips, function()
-    return "Solid: lots of prices agree. Some: enough to act on. Thin: very few prices: a deal on Thin evidence gets a hollow star and no sound."
+    return "The resale's evidence. Solid: lots of prices agree. Some: enough to act on. Thin: very few prices: too little data for a deal."
   end)
-  r.vchip = vchip(r)
+  r.vchip = vchip(r, "resale")
   r.vchip:SetPoint("CENTER", r, "TOPLEFT", 597, -19)
 end
 
@@ -1060,12 +1051,11 @@ local function fillRow(r, d)
   setItem(r, d.name, d.quality, C_Item.GetItemIconByID(k.itemID))
   local star = not d.left and v and v.star or nil
   r.star:SetShown(star ~= nil)
-  if star then r.star:SetAtlas(star == "full" and FAV or FAV_OFF) end
+  if star then r.star:SetAtlas(FAV) end
   local s = d.search
-  r.starTip.tipText = star == "full" and ("Passes this search's rule: " .. ((s.maxPct or 0) > 0 and ("at most " .. pct(s.maxPct) .. " of fair value")
-      or "under fair value") .. ", at least " .. Core.goldText(s.minProfit or 0) .. " profit, " .. (s.minEv or "Some")
-      .. (s.minEv == "Solid" and " evidence." or " evidence or better."))
-    or star == "hollow" and "Passes your rule on thin evidence: listed with the deals, no sound or chat line." or nil
+  r.starTip.tipText = star and ("Passes this search's rule: " .. ((s.maxPct or 0) > 0 and ("at most " .. pct(s.maxPct) .. " of resale")
+      or "under resale") .. ", at least " .. Core.goldText(s.minProfit or 0) .. " profit, " .. (s.minEv == "Solid" and "Solid evidence"
+      or "Some evidence or better") .. ", and every saturation check.") or nil
   r.tint:SetShown(star == "full")
   r.bar:SetShown(star == "full")
   local sel = st.opened == d
@@ -1113,20 +1103,21 @@ local function fillRow(r, d)
   r.yours:SetPoint("LEFT", r.meta, "RIGHT", 6, 0)
   -- the cells
   r.cells[2]:SetText(m(d.row.min, "price"))
-  r.cells[3]:SetText(f and f.v and m(f.v) or ("|cff" .. C.sec .. "-|r"))
-  r.pips:SetShown(f ~= nil and f.v ~= nil)
-  if f and f.v then r.pips:set(EVN[f.ev]) end
+  local base = v and (v.V or v.r) -- the sale value, else the resale (docs/V31_SPEC.md 8)
+  r.cells[3]:SetText(base and m(base) or ("|cff" .. C.sec .. "-|r"))
+  r.pips:SetShown(base ~= nil)
+  if base then r.pips:set(EVN[v.x.rEv]) end
   r.vchip:SetShown(not d.left and v ~= nil)
   r.cells[4]:SetText(d.left and ("|cff" .. C.sec .. "-|r") or "")
   if not d.left and v then
     if v.rank == 4 then
       r.vchip:set(nil)
-      r.vchip.tipText = QF.fairWhy(f)
+      r.vchip.tipText = f.v and reason(d) or QF.fairWhy(f)
     else
       r.vchip:set(v.pct, v.band)
     end
   end
-  local profit = not d.left and v and (v.rank <= 2 and v.sort or v.rank == 3 and v.profit)
+  local profit = not d.left and v and (v.rank == 1 and v.sort or v.rank == 3 and v.profit)
   r.cells[5]:SetText(profit and sgn(profit) or ("|cff" .. C.sec .. "-|r"))
 end
 
@@ -1138,13 +1129,14 @@ local function dealTip(d, r)
   return true
 end
 
--- What the table lists: left-out rows while shown, else the deals filter's ★ and ☆ rows, else every listed row.
+-- What the table lists: left-out rows while shown, else the deals filter's starred rows (the one filter that hides
+-- judged rows), else every listed row.
 local function rowsShown()
   local st = QF.snipe
   if st.showLeft then return st.left end
   if st.filter ~= "deals" then return st.rows end
   local out = {}
-  for _, d in ipairs(st.rows) do if d.v.rank <= 2 then out[#out + 1] = d end end
+  for _, d in ipairs(st.rows) do if d.v.rank == 1 then out[#out + 1] = d end end
   return out
 end
 
@@ -1196,15 +1188,34 @@ local function suggestion(s)
 end
 
 local function closest(d) -- message D: why the closest row is no deal
-  local v, s = d.v, d.search
-  if v.why == "limit" then return "your limit is " .. pct(s.maxPct) end
-  if v.why == "profit" then return "about " .. QF.money(v.profit, "signed") .. " profit, your minimum is " .. Core.goldText(s.minProfit) end
-  if v.why == "above" then return "above fair value" end
+  local v = d.v
   if v.why == "loading" then return "name still loading" end
-  return d.f.ev .. " evidence"
+  if v.why == "minev" then return "Some evidence: you ask Solid" end
+  return QF.gateWords(v.gate, v.x, d.search, "long")
 end
 
--- The card's text, whether a stage is 0 (the amber bar) and its buttons: { load, left, edit, scan, thin } on/off.
+-- The rows' first failing gates, counted in Explore's words (docs/V31_SPEC.md 14.3): "12 with too little data, 3 with
+-- too many listed".
+local gateCounts
+do
+local COUNTW = { { { "vendor" }, "at the vendor price" }, { { "suffix" }, "with a bad or average suffix" },
+  { { "unknown" }, "with too little suffix data" }, { { "evidence", "known" }, "with too little data" },
+  { { "price", "profit" }, "not cheap against resale" }, { { "listed" }, "with too many listed" }, { { "flooded" }, "flooded" },
+  { { "growing" }, "with supply growing" }, { { "sliding" }, "with prices sliding" }, { { "yours" }, "where yours did not sell" },
+  { { "reading" }, "still reading your last scan" } }
+function gateCounts(rows)
+  local by, p = {}, {}
+  for _, d in ipairs(rows) do if d.v.gate and d.v.why == d.v.gate then by[d.v.gate] = (by[d.v.gate] or 0) + 1 end end
+  for _, c in ipairs(COUNTW) do
+    local n = 0
+    for _, g in ipairs(c[1]) do n = n + (by[g] or 0) end
+    if n > 0 then p[#p + 1] = num(n) .. " " .. c[2] end
+  end
+  return table.concat(p, ", ")
+end
+end
+
+-- The card's text, whether a stage is 0 (the amber bar) and its buttons: { load, left, edit, scan, explore } on/off.
 local function stateNote()
   local st = QF.snipe
   local s, n = st.current, st.n
@@ -1254,24 +1265,25 @@ local function stateNote()
       .. "and it can run once every 15 minutes.", true, { scan = true }
   end
   if n.deals > 0 then return nil end
-  if n.priced == 0 then
-    return "No " .. STAR .. " deals right now: " .. (n.match == 1 and "this listing has no fair value yet."
-      or ("none of these " .. num(n.match) .. " listings has a fair value yet.")), true
-  end
-  local t, close, thin = "No " .. STAR .. " deals right now."
+  local t, close = "No " .. STAR .. " deals right now.", nil
   for _, d in ipairs(st.rows) do
     if not close and d.v.rank == 3 and d.v.pct then close = d end
-    if not thin and d.v.star == "hollow" then thin = d end
   end
-  if close then t = t .. " Closest: " .. close.name .. " at " .. close.v.pct .. "% of fair value (" .. closest(close) .. ")." end
-  if thin then
-    t = t .. " " .. thin.name .. " is a " .. HOLLOW .. " thin deal at " .. thin.v.pct .. "% (" .. QF.fairSources(thin.f) .. ")."
+  if close then
+    t = t .. " Closest: " .. close.name .. " at " .. close.v.pct .. "% of resale (" .. closest(close) .. ")."
+  else -- no row has a base: why, by count
+    local why = gateCounts(st.rows)
+    if why == "" then
+      return t:sub(1, -2) .. ": " .. (n.match == 1 and "this listing has no resale value yet."
+        or ("none of these " .. num(n.match) .. " listings has a resale value yet.")), true
+    end
+    t = t .. " " .. why:gsub("^%l", string.upper) .. "."
   end
   if press then t = t .. " This is page " .. st.page .. " of the cheapest: press " .. keyName() .. " for page " .. (st.page + 1) .. "." end
-  return t, true, { thin = thin ~= nil }
+  return t, true
 end
 
-local CARD_ORDER = { "load", "left", "edit", "scan", "thin", "explore" } -- left to right
+local CARD_ORDER = { "load", "left", "edit", "scan", "explore" } -- left to right
 -- The card under the table header: its text, the amber bar, its buttons at the right; returns its height (nil: none).
 local function fillCard()
   local t, bar, on = stateNote()
@@ -1279,13 +1291,11 @@ local function fillCard()
   if not t then return nil end
   on = on or {}
   card.bar:SetShown(bar == true)
-  local link = card.buttons.thin
-  local stack = on.thin and not (on.load or on.left or on.edit or on.scan or on.explore) -- a lone link sits under the text (state D)
   local x, h = -8, 0
   for i = #CARD_ORDER, 1, -1 do
     local b = card.buttons[CARD_ORDER[i]]
     b:SetShown(on[CARD_ORDER[i]] == true)
-    if b:IsShown() and not (stack and b == link) then
+    if b:IsShown() then
       b:ClearAllPoints()
       b:SetPoint("RIGHT", card, "RIGHT", x, 0)
       x = x - b:GetWidth() - 8
@@ -1297,14 +1307,7 @@ local function fillCard()
   card.text:SetText(t)
   local th = math.ceil(card.text:GetStringHeight())
   card.text:ClearAllPoints()
-  if stack then
-    card.text:SetPoint("TOPLEFT", 12, -8)
-    link:ClearAllPoints()
-    link:SetPoint("TOPLEFT", card.text, "BOTTOMLEFT", 0, -4)
-    th = th + 4 + link:GetHeight()
-  else
-    card.text:SetPoint("LEFT", 12, 0)
-  end
+  card.text:SetPoint("LEFT", 12, 0)
   local ch = math.max(th, h) + 16
   card:SetHeight(ch)
   return ch
@@ -1333,22 +1336,12 @@ local function verdictText(d)
     return STAR .. " Vendor flip: a vendor pays " .. m(d.vendor) .. " for it, " .. m(v.flipProfit) .. " more than this price."
   end
   if v.star == "full" then
-    return STAR .. " Deal: " .. v.pct .. "% of fair value, about " .. sgn(v.profit) .. " profit after the " .. cut .. "% cut"
+    return STAR .. " Deal: " .. v.pct .. "% of resale, about " .. sgn(v.profit) .. " profit after the " .. cut .. "% cut"
       .. ((v.lost or 0) > 0 and (" and a " .. m(v.lost, "exact") .. " deposit") or "") .. "."
   end
-  if v.star == "hollow" then -- the short words when the line has room for them (the strip above has them too)
-    local s = HOLLOW .. " Thin deal at " .. v.pct .. "% of fair value: " .. QF.fairSources(f) .. ", so no sound or chat line."
-    return fits(s, 634) and s or (HOLLOW .. " Thin deal at " .. v.pct .. "% of fair value: Thin evidence, so no sound or chat line.")
-  end
-  if v.why == "profit" then
-    return "Not starred: profit about " .. sgn(v.profit) .. ", under your " .. Core.goldText(s.minProfit or 0)
-      .. " minimum; the price is " .. v.pct .. "% of fair value."
-  end
-  if v.why == "limit" then
-    return "Not a deal: " .. v.pct .. "% of fair value is over your " .. pct(s.maxPct) .. " limit; about " .. sgn(v.profit) .. " profit."
-  end
-  if v.why == "above" then return "Not a deal: the price is above fair value (" .. v.pct .. "%)." end
-  if v.why == "evidence" then return "Not starred: " .. f.ev .. " evidence; this search asks for " .. (s.minEv or "Some") .. "." end
+  if v.why == "minev" then return "Not starred: Some evidence; this search asks for Solid." end
+  if v.why == "nosfx" then return "Not starred: its suffix is not known yet, so it has no resale value." end
+  if v.gate and v.why == v.gate then return "Not a deal: " .. QF.gateWords(v.gate, v.x, s, "long") .. "." end
   return "No fair value yet: " .. whyWords(f) .. "."
 end
 
@@ -1361,11 +1354,16 @@ local function fillDetail()
     detail.ruler:Hide()
     return
   end
-  local f = d.f
-  detail.ruler:set(d.row.min, f)
+  local f, x = d.f, d.v.x
+  detail.ruler:set(d.row.min, f) -- the ruler stays on fair value; the base is in the words
   detail.pips:SetShown(f.v ~= nil)
   detail.ev:SetShown(f.v ~= nil)
-  if f.v then
+  if f.v and x and x.base then
+    detail.fair:SetText("Resale " .. m(x.base) .. " (fair " .. m(f.v) .. ") · " .. QF.resaleWords(x, f.rTerm, f.rIn, f.name))
+    detail.pips:set(EVN[x.rEv])
+    detail.ev:SetText(x.rEv .. " evidence")
+    detail.src:SetText(sources(d))
+  elseif f.v then
     detail.fair:SetText("Fair value " .. m(f.v))
     detail.pips:set(EVN[f.ev])
     detail.ev:SetText(f.ev .. " evidence")
@@ -1695,19 +1693,19 @@ local function createSnipe(p)
 
   -- results table (y 188-445): header 26 + 6 rows of 38, a scroll track at the right
   local HT = {
-    "Every listing your search found that passes its filters: deals first, then the rest from cheapest against fair value.",
+    "Every listing your search found that passes its filters: deals first, then the rest from cheapest against resale.",
     "The cheapest buyout of this item, item level and suffix.",
-    "What this item usually sells for, from similar items listed at your last scan, this item's own recent prices, and sales QuickFlips has seen. One cheap listing can't set it.",
-    "The price as a share of fair value. Under 50% is very low; 80-110% is about fair; over 150% is very high.",
-    "What you'd keep if it sells at fair value, after the AH cut and about one lost deposit." }
-  dealList = makeTable(p, { cols = { { "Item", nil, HT[1] }, { "Price", 106, HT[2] }, { "Fair value", 104, HT[3] }, { "% of fair", 70, HT[4] },
+    "The sale value: what a copy bought now relists and sells for (its resale, never over fair value), and no more than its newest real sale in 14 days. Without a sale: the resale alone.",
+    "The price as a share of the sale value (else the resale). Under 50% is very low; 80-110% is about its value; over 150% is very high.",
+    "What you'd keep if it sells at its sale value, after the AH cut and about one lost deposit." }
+  dealList = makeTable(p, { cols = { { "Item", nil, HT[1] }, { "Price", 106, HT[2] }, { "Resale", 104, HT[3] }, { "% resale", 70, HT[4] },
       { "Profit", 88, HT[5] } }, gap = 0, pad = 16, rows = 6, h = 38, icon = 30, head = 26, headFont = FONTS[12][1],
     nameFont = FONTS[14][2], cellFont = FONTS[14][2], hl = "hover", make = makeRow, note = function() return fillCard() end,
     fill = fillRow, tip = dealTip, items = rowsShown,
     click = function(d) QF.openDeal(d) end }) -- listed or left out: one item search
   dealList:SetPoint("TOPLEFT", 12, -188)
   dealList:SetWidth(736)
-  dealList.heads[1]:SetPoint("LEFT", dealList, "TOPLEFT", 43, -14) -- Item over the names, % of fair centred
+  dealList.heads[1]:SetPoint("LEFT", dealList, "TOPLEFT", 43, -14) -- Item over the names, % resale centred
   dealList.heads[4]:ClearAllPoints()
   dealList.heads[4]:SetPoint("CENTER", dealList, "TOPLEFT", 3 + 597, -14)
   local track = CreateFrame("Frame", nil, dealList)
@@ -1747,16 +1745,12 @@ local function createSnipe(p)
     end),
     edit = btn(card, "quiet", 110, 28, "Edit search", function() openEditor(shownSearch()) end),
     scan = btn(card, "primary", 200, 44, "Scan now", function() QF.startScan(); refresh() end),
-    thin = btn(card, "link", nil, 16, "Give thin deals a full " .. STAR .. " in this search >", function()
-      openEditor(QF.snipe.current, { minEv = "Thin" })
-    end),
     explore = btn(card, "quiet", 110, 28, "< Explore", function() QF.ui.showTab("explore") end),
   }
   tip(card.buttons.load, function() return "Gets the next page of this search, the same as " .. keyName() .. ". Sends 1 search." end)
   tip(card.buttons.left, function() return "Lists the rows your filters left out, with the reason. Sends nothing." end)
   tip(card.buttons.edit, function() return "Opens the editor for this search. Sends nothing." end)
   tip(card.buttons.scan, function() return "Full scan of the Auction House. Sends 1 scan (once every 15 min)." end)
-  tip(card.buttons.thin, function() return "Opens the editor with Evidence at least set to Thin; nothing changes until you Save. Sends nothing." end)
   tip(card.buttons.explore, function() return "Back to Explore. Sends nothing." end)
   card:Hide()
 
@@ -2008,9 +2002,9 @@ local function layoutRight()
   editor.sec2sum:SetShown(not open)
   if not open then
     local s = draft()
-    editor.sec2sum:SetText(((s.maxPct or 0) > 0 and ("At most " .. pct(s.maxPct) .. " of fair") or "Under fair value") .. ", "
-      .. ((s.minProfit or 0) > 0 and (Core.goldText(s.minProfit) .. "+ profit") or "any profit") .. ", " .. (s.minEv or "Some")
-      .. (s.minEv == "Solid" and " evidence" or " evidence or better") .. ", similar within " .. plural(s.sim, "level") .. ", vendor flips "
+    editor.sec2sum:SetText(((s.maxPct or 0) > 0 and ("At most " .. pct(s.maxPct) .. " of resale") or "Under resale") .. ", "
+      .. ((s.minProfit or 0) > 0 and (Core.goldText(s.minProfit) .. "+ profit") or "any profit") .. ", "
+      .. (s.minEv == "Solid" and "Solid evidence" or "Some evidence or better") .. ", similar within " .. plural(s.sim, "level") .. ", vendor flips "
       .. (s.vendor and "on" or "off") .. ".")
   end
   local y = open and 250 or 54
@@ -2068,7 +2062,7 @@ function refreshEditor()
   editor.rotate:set("In Next rotation (" .. keyName() .. ")", E.rotate)
   editor.sound:set("Sound on new deals", E.sound)
   editor.rotate:SetPoint("RIGHT", editor.sound, "LEFT", -8, 0)
-  editor.ev:set(({ Thin = 1, Some = 2, Solid = 3 })[E.minEv])
+  editor.ev:set(E.minEv == "Solid" and 2 or 1)
   readBack()
 end
 
@@ -2079,14 +2073,14 @@ local function closeEditor()
   refresh()
 end
 
--- Opens the editor on search s (nil: a new one); with = fields to start from, unsaved: the thin link's minEv on s, or
--- for a new search every field of with over blank() (Explore's Save as search); note: the status line's words.
+-- Opens the editor on search s (nil: a new one); with = for a new search, every field of with over blank() (Explore's
+-- Save as search); note: the status line's words. A saved Thin opens as Some.
 function openEditor(s, with, note)
   E.s = s
   local x = s or blank()
   if not s and with then for k, v in pairs(with) do x[k] = v end end
   E.types, E.cls, E.q, E.inv, E.all, E.removed, E.armed, E.picker = {}, {}, {}, {}, false, nil, false, false
-  E.minEv, E.sound, E.rotate = (with and with.minEv) or x.minEv or "Some", x.sound ~= false, x.rotate ~= false
+  E.minEv, E.sound, E.rotate = x.minEv == "Solid" and "Solid" or "Some", x.sound ~= false, x.rotate ~= false
   local p = Core.searchParts(x)
   if p.armor then for _, t in ipairs(p.types) do E.types[t] = true end end
   for _, c in ipairs(p.classes) do E.cls[c] = true end
@@ -2123,7 +2117,7 @@ function openEditor(s, with, note)
   editor.title:SetText(s and "Edit search" or "New search")
   editor.del:SetShown(s ~= nil)
   relabel(editor.del, "Delete")
-  setStatus(note or (s and with and with.minEv and "Evidence at least is Thin now: Save to keep it.") or nil)
+  setStatus(note)
   editor.pop:Hide()
   morePop:Hide()
   body:Hide()
@@ -2365,7 +2359,7 @@ local function createEditor(p)
   at(row(words(R, 12, "sec", "Checked on each result")), R, 0, 18)
   at(row(words(R, 12, "body", "Price at most")), R, 0, 47)
   at(row(input(R, "maxPct", 44)), R, 112, 40)
-  at(row(words(R, 12, "body", "% of fair value")), R, 162, 47)
+  at(row(words(R, 12, "body", "% of resale")), R, 162, 47)
   at(row(words(R, 12, "body", "Profit at least")), R, 0, 81)
   at(row(input(R, "gold", 44)), R, 112, 74)
   local function coin(atlas, x)
@@ -2379,18 +2373,17 @@ local function createEditor(p)
   coin("coin-silver", 220)
   at(row(words(R, 12, "sec", "after the AH cut and deposit")), R, 112, 104)
   at(row(words(R, 12, "body", "Evidence at least")), R, 0, 131)
-  editor.ev = seg(R, { "Thin", "Some", "Solid" }, 28, act(function(i)
-    E.minEv = ({ "Thin", "Some", "Solid" })[i]
+  editor.ev = seg(R, { "Some", "Solid" }, 28, act(function(i)
+    E.minEv = ({ "Some", "Solid" })[i]
     refreshEditor()
   end), 64)
   at(row(editor.ev), R, 112, 124)
-  editor.ev.tips = { "A deal on very few prices counts in full: a star, a sound and a chat line. Sends nothing.",
-    "Enough prices to act on (the default). Sends nothing.", "Only lots of prices that agree. Sends nothing." }
+  editor.ev.tips = { "Enough prices to act on (the default). Sends nothing.", "Only lots of prices that agree. Sends nothing." }
   at(row(words(R, 12, "body", "Similar items: required level within")), R, 0, 165)
   at(row(input(R, "sim", 36)), R, 252, 158)
   editor.vendor = check(R, "Also flag vendor flips (a vendor pays more)")
   at(row(editor.vendor), R, 0, 194)
-  tip(editor.vendor, function() return "Stars a listing a vendor pays more for, even without a fair value. Sends nothing." end)
+  tip(editor.vendor, function() return "Stars a listing a vendor pays more for, even without a resale. Sends nothing." end)
   at(row(words(R, 12, "body", "Item level")), R, 0, 229)
   at(row(input(R, "ilvlMin", 44)), R, 112, 222)
   at(row(words(R, 12, "body", "to")), R, 162, 229)

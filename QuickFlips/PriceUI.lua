@@ -154,7 +154,7 @@ local function model()
   local vendor = P.fx.vendor
   -- the entry's verdict only at the price it was judged at (an Explore gap's row.min is its k-th listing, v its cheapest)
   P.v = it.price and ((P.reused and it.price == (x.vAt or x.row.min) and x.v) or QF.verdict(it.price, P.f, P.rule, P.c, vendor)) or nil
-  P.good = QF.goodBuy(P.f, P.rule, P.c, vendor)
+  P.good, P.goodGate, P.goodX = QF.goodBuy(P.f, P.rule, P.c, vendor)
 end
 
 -- The arming price (12.2): never above Good buy up to; with none, the typed price only while it passes.
@@ -206,10 +206,11 @@ local function armed()
   return P.deal ~= nil and st.opened == P.deal and t ~= nil and GetTime() - t.t <= 120
 end
 -- The armed listing judged at its own price, as Snipe judges a row (QF.fair leaves that listing out of its key): its Good
--- buy up to and fair value. The page's own fair value counts the listing, so a lone cheap one would drag it down to itself.
+-- buy up to, gate and the judge's facts (x.base). The page's own value counts the listing, so a lone cheap one would drag
+-- it down to itself.
 local function targetGood(t)
   local f = QF.fair(tostring(P.item.id), P.item.id, P.c, t.buyout, P.fx)
-  return QF.goodBuy(f, P.rule, P.c, P.fx.vendor), f
+  return QF.goodBuy(f, P.rule, P.c, P.fx.vendor)
 end
 
 -- Empty states (14) -----------------------------------------------------------------------------------------------
@@ -281,18 +282,17 @@ local function verdictLine()
   if not f.v then
     return it.sfx == "?" and P.gear and "No price: nothing of any suffix in 3 days" or QF.fairWhy(f)
   end
-  if not P.good then return "Fair value " .. m(f.v) .. ": no price reaches the " .. Core.goldText(r.minProfit or 0) .. " profit." end
+  if it.sfx == "?" and P.gear and (not it.price or v.why == "nosfx") then return "Fair value " .. m(f.v) .. " for any suffix: pick one." end
   if not it.price then
-    return "Fair value " .. m(f.v) .. (it.sfx == "?" and P.gear and " for any suffix: pick one." or ". Type a price to judge it.")
+    local base = P.goodX and P.goodX.base
+    if not base then return "No good buy: too little data." end
+    return "Resale " .. m(base) .. (P.good and (": good buy up to " .. m(P.good) .. ".")
+      or (": no good buy: " .. QF.gateWords(P.goodGate, P.goodX, r, "word") .. "."))
   end
-  if v.star == "full" then return "Good buy: " .. ui.signed(v.profit) .. " at fair value." end
-  if v.star == "hollow" then return "Thin evidence: " .. ui.signed(v.profit) .. " at fair value." end
-  if v.why == "limit" then return "Over the " .. pct(r.maxPct) .. " limit: " .. ui.signed(v.profit) .. " at fair value." end
-  if v.why == "profit" then
-    return "Under the " .. Core.goldText(r.minProfit or 0) .. " minimum: " .. ui.signed(v.profit) .. " at fair value."
-  end
-  if v.why == "above" then return "Above fair value: " .. ui.signed(v.profit) .. " if it sells at fair." end
-  return f.ev .. " evidence: this rule asks for " .. (r.minEv or "Some") .. "."
+  if v.star == "full" then return "Good buy: " .. ui.signed(v.profit) .. " at resale " .. m(v.x.base) .. "." end
+  if v.why == "minev" then return "Some evidence: this rule asks for Solid." end
+  if v.gate and v.why == v.gate then return "Not a deal: " .. QF.gateWords(v.gate, v.x, r, "word") .. "." end
+  return QF.fairWhy(f)
 end
 
 local function header()
@@ -306,20 +306,25 @@ local function header()
   local trap, why = Core.isTrap(mine and mine.item, f.st)
   H.risky:SetShown(trap)
   if trap then H.risky:set("Risky", "Risky: " .. why) end
-  local good = P.good and it.price and f.v
+  local good = it.price and f.v and (P.good or P.goodGate)
   H.good:SetShown(good and true or false)
-  if good then H.good:SetText("Good buy up to " .. m(P.good)) end
+  if good then
+    H.good:SetText(P.good and ("Good buy up to " .. m(P.good))
+      or colored("sec", "No good buy: " .. QF.gateWords(P.goodGate, P.goodX, P.rule, "word")))
+  end
   H.chip:ClearAllPoints()
   if good then H.chip:SetPoint("RIGHT", H.good, "LEFT", -10, 0) else H.chip:SetPoint("TOPRIGHT", H, "TOPRIGHT", 0, 1) end
-  if it.price and f.v then
-    H.chip:set(Core.band(it.price, f.v))
+  local v = P.v
+  if it.price and v and v.pct then
+    H.chip:set(v.pct, v.band)
     H.chip.tipText = nil
   elseif f.v and P.good then
     H.chip:set(nil, nil, "Good buy up to " .. m(P.good))
     H.chip.tipText = "The most you can pay and still meet the rule below."
   elseif f.v then
     H.chip:set(nil, nil, "Nothing passes the rule")
-    H.chip.tipText = "No price meets the rule below at this fair value."
+    H.chip.tipText = P.goodGate and ("No price passes: " .. QF.gateWords(P.goodGate, P.goodX, P.rule, "long") .. ".")
+      or "No price meets the rule below at this resale."
   else
     H.chip:set(nil)
     H.chip.tipText = QF.fairWhy(f)
@@ -327,15 +332,16 @@ local function header()
   local line = verdictLine()
   local fitLine = fits(line, 386, 14) and line or (cut(line, 386, 14))
   H.line:SetText(fitLine)
-  H.lineTip = "The profit if it sells at fair value, after the " .. pct(QF.db.opt.cut[P.c.house]) .. " cut and the 8 h deposit."
-    .. (fitLine ~= line and ("\n" .. line) or "")
+  local gate = v and v.gate and v.why == v.gate and ("\nNot a deal: " .. QF.gateWords(v.gate, v.x, P.rule, "long") .. ".") or ""
+  H.lineTip = "The profit if it sells at its resale value, after the " .. pct(QF.db.opt.cut[P.c.house]) .. " cut and the 8 h deposit."
+    .. gate .. (fitLine ~= line and ("\n" .. line) or "")
   H.rule:SetText(ruleWords())
 end
 
 local function ruleTip()
   if P.item.entry then return "This row's search, " .. (P.search.name or "") .. "." end
   local d = QF.defaultRule()
-  local dflt = "No saved search matches: at most " .. pct(d.maxPct) .. " of fair value, " .. Core.goldText(d.minProfit) .. " profit."
+  local dflt = "No saved search matches: at most " .. pct(d.maxPct) .. " of resale, " .. Core.goldText(d.minProfit) .. " profit."
   if P.isDefault then return "The rule that judges it: none of your saved searches would return this item. " .. dflt end
   return "The rule that judges it: the first of your saved searches whose filters would return this item (" .. P.search.name
     .. "). Also matching: " .. (#P.others > 0 and table.concat(P.others, ", ") or "none") .. ". " .. dflt
@@ -358,9 +364,9 @@ local function fairBlock()
     local long = QF.fairSources(f, true)
     F.src:SetText(chars(long) <= 116 and long or QF.fairSources(f))
     F.srcTip = long
-    local price = it.price or P.good or f.v
+    local price = it.price or f.v -- the ruler is drawn on fair value; Good buy up to has its own line (H.good)
     F.ruler:set(price, f)
-    if not it.price then F.ruler.title:SetText((P.good and "Good buy up to " or "Fair value ") .. m(price)) end
+    if not it.price then F.ruler.title:SetText("Fair value " .. m(price)) end
   else
     F.value:SetText("No fair value")
     x = 10 + F.lbl:GetStringWidth() + 8 + F.value:GetStringWidth() + 12
@@ -687,8 +693,8 @@ local function statusWords()
   if armed() then
     local t, why = st.target, ""
     if t.buyout > (P.good or 0) then -- over the Good buy up to above: say what it was judged on
-      local _, f = targetGood(t)
-      why = f.v and (": fair " .. m(f.v) .. " without it") or ""
+      local _, _, x = targetGood(t)
+      why = x and x.base and (": resale " .. m(x.base) .. " without it") or ""
     end
     return "Checked: " .. (li and (answerWords(li) .. ". ") or "") .. "Buy is ready in Snipe at " .. ex(t.buyout) .. why .. "."
   end
@@ -950,7 +956,7 @@ local function bigChip(parent)
     self.label:SetPoint("LEFT", gw > 0 and (16 + gw) or 10, 0)
     self:SetWidth(math.ceil(self.label:GetStringWidth()) + (gw > 0 and (gw + 26) or 20))
   end
-  ui.tip(c, function(self) return self.band and (self.band .. ": " .. self.pct .. "% of fair value") or self.tipText end)
+  ui.tip(c, function(self) return self.band and (self.band .. ": " .. self.pct .. "% of resale") or self.tipText end)
   c:set(nil)
   return c
 end

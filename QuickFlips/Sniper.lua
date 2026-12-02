@@ -10,12 +10,12 @@ BINDING_NAME_QUICKFLIPS_NEXT = "Next saved search"
 -- counts the rows it leaves out by reason. st.rows: listed, in Core.rowOrder; st.left: left out, by price.
 local LEFT = { "suffix", "nosuffix", "own", "ilvl", "commodity", "nobuy" }
 local function counts()
-  local n = { found = 0, match = 0, priced = 0, deals = 0, thin = 0, left = {} }
+  local n = { found = 0, match = 0, priced = 0, deals = 0, left = {} }
   for _, r in ipairs(LEFT) do n.left[r] = 0 end
   return n
 end
 -- lastDeals: search name -> its deals at its last run this session (the chips' pills); filter: "match" (every
--- listed row) or "deals" (the ★ and ☆ rows), the funnel's two filters
+-- listed row) or "deals" (the starred rows), the funnel's two filters
 QF.snipe = { i = 0, prev = {}, page = 0, all = {}, byKey = {}, byID = {}, rows = {}, left = {}, n = counts(), lastDeals = {},
   filter = "match" }
 QF.onDeals, QF.onTarget = {}, {}
@@ -112,11 +112,11 @@ end
 local function recount()
   local st = QF.snipe
   local n = st.n
-  n.found, n.match, n.priced, n.deals, n.thin = #st.all, #st.rows, 0, 0, 0
+  n.found, n.match, n.priced, n.deals = #st.all, #st.rows, 0, 0
   for _, r in ipairs(LEFT) do n.left[r] = 0 end
   for _, d in ipairs(st.rows) do
-    if d.f and d.f.v then n.priced = n.priced + 1 end
-    if d.v.star == "full" then n.deals = n.deals + 1 elseif d.v.star == "hollow" then n.thin = n.thin + 1 end
+    if d.v.V or d.v.r then n.priced = n.priced + 1 end -- a base to judge against (docs/V31_SPEC.md 7.4)
+    if d.v.star == "full" then n.deals = n.deals + 1 end
   end
   for _, d in ipairs(st.left) do n.left[d.left] = n.left[d.left] + 1 end
 end
@@ -172,9 +172,10 @@ local function judge(d, c)
     d.f = QF.fair(d.key, id, c, row.min, fx)
     d.v = QF.verdict(row.min, d.f, QF.ruleOf(s), c, fx.vendor)
     d.st = d.f.st
-    if d.loading then
-      d.v.star, d.v.why, d.v.rank = nil, "loading", d.f.v and 3 or 4
-      d.v.sort = d.f.v and d.v.pct or row.min
+    if d.loading then -- by its base, so a rank-3 row always sorts by %
+      local base = d.v.V or d.v.r
+      d.v.star, d.v.why, d.v.rank = nil, "loading", base and 3 or 4
+      d.v.sort = base and d.v.pct or row.min
     elseif d.left then
       d.v.star = nil
     end
@@ -192,15 +193,15 @@ end
 -- The new deals already printed this session: ItemKey string and price.
 local told = {}
 
--- "New deal: [name] 2g 69s 69c (39% of fair value, about +3g 69s). Press <key> at the auction house.", once per deal
--- per session; a vendor flip without a fair value reads "(vendor flip, about +16s)".
+-- "New deal: [name] 2g 69s 69c (39% of resale, about +3g 69s). Press <key> at the auction house.", once per deal
+-- per session; a vendor flip without a resale reads "(vendor flip, about +16s)".
 local function tell(d)
   local id = d.row.key .. "@" .. d.row.min
   if told[id] then return end
   told[id] = true
   local q, ui, key = ITEM_QUALITY_COLORS[d.quality], QF.ui, GetBindingKey("QUICKFLIPS_NEXT")
   print("|cffffd100QuickFlips|r New deal: " .. (q and q.hex or "|cffffffff") .. "[" .. d.name .. "]|r " .. QF.money(d.row.min, "exact")
-    .. " (" .. (d.v.pct and (d.v.pct .. "% of fair value, ") or "vendor flip, ") .. "about " .. ui.signed(d.v.sort) .. "). Press "
+    .. " (" .. (d.v.pct and (d.v.pct .. "% of resale, ") or "vendor flip, ") .. "about " .. ui.signed(d.v.sort) .. "). Press "
     .. (key or "Next") .. " at the auction house.")
 end
 
@@ -548,6 +549,7 @@ end)
 
 -- New history (Data.lua wiped its memos first) or new asks: every row again, with no sound.
 QF.onScanDone(function() rejudge(QF.snipe.all, true) end)
+QF.onMarket(function() rejudge(QF.snipe.all, true) end) -- rows judged while the last scan was read now judge in full
 local ASKS = { post = true, sold = true, expired = true, cancel = true }
 QF.onLog(function(r) if ASKS[r.e] then rejudge(QF.snipe.all, true) end end)
 

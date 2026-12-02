@@ -1667,7 +1667,7 @@ end
 local EVR = { Thin = 1, Some = 2, Solid = 3 }
 function C.stealGate(x)
   if x.vendor and x.p <= 1.25 * x.vendor then return "vendor" end
-  if x.cls == "horrible" then return "suffix" end
+  if x.cls == "horrible" or ((x.q or 0) < 3 and x.cls == "mid") then return "suffix" end -- Uncommon: good suffixes only
   if (x.q or 0) < 3 and x.cls == "unknown" then return "unknown" end
   if x.flooded then return "flooded" end
   if not x.r or (EVR[x.rEv] or 0) < 2 then return "evidence" end

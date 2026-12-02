@@ -2215,7 +2215,9 @@ T("stealGate_order: each gate alone at its boundary, then the first that fails",
   for q = 2, 4 do eq(C.stealGate(x({ cls = "horrible", q = q })), "suffix", "horrible at q " .. q) end
   eq(C.stealGate(x({ cls = "unknown", q = 2 })), "unknown"); eq(C.stealGate(x({ cls = "unknown", q = 3 })), nil)
   eq(C.stealGate(x({ cls = "unknown", q = 4 })), nil); eq(C.stealGate(x({ cls = "none", q = 2 })), nil, "no suffix")
-  eq(C.stealGate(x({ cls = "mid" })), nil, "mid passes")
+  eq(C.stealGate(x({ cls = "mid", q = 2 })), "suffix", "Uncommon: good suffixes only"); eq(C.stealGate(x({ cls = "mid", q = 1 })), "suffix")
+  eq(C.stealGate(x({ cls = "mid", q = 3 })), nil, "a Rare mid passes"); eq(C.stealGate(x({ cls = "mid", q = 4 })), nil, "an Epic mid passes")
+  eq(C.stealGate(x({ cls = "mid", q = 2, flooded = true })), "suffix", "before the flood gate")
   eq(C.stealGate(x({ flooded = true })), "flooded")
   eq(C.stealGate(x({ rEv = "Thin" })), "evidence"); eq(C.stealGate(x({ rEv = "Solid" })), nil)
   eq(C.stealGate(x({ p = 60000 })), nil, "p = maxPct x r"); eq(C.stealGate(x({ p = 60001 })), "price")

@@ -1915,7 +1915,7 @@ do
   for id, x in pairs(FACTS) do
     QF.setItem(id, { class = x[1], sub = x[2], inv = x[3], q = x[4], req = x[5], ilvl = x[6], vendor = x[7] })
   end
-  for _, s in ipairs({ { 9304, "of the Defender", "b104" }, { 9301, "of the Monkey", "b100" }, { 9310, "of the Owl", "b106" },
+  for _, s in ipairs({ { 9304, "of the Defender", "b104" }, { 9301, "of the Monkey", "b100" }, { 9310, "of the Sorcerer", "b106" },
     { 9315, "of the Defender", "b104" }, { 9316, "of Frost Protection", "b120" } }) do
     QF.learnSuffix(NAMES[s[1]] .. " " .. s[2], NAMES[s[1]], false, s[1] .. ":" .. s[3])
   end
@@ -1925,8 +1925,9 @@ do
     "of the Boar", "of the Gorilla" }
   local function sfc()
     local cls = { ["4.4"] = { ["of the Defender"] = "good", ["of the Monkey"] = "horrible" },
-      ["4.2"] = { ["of the Monkey"] = "good", ["of Agility"] = "mid", ["of the Bear"] = "mid", ["of Stamina"] = "good" },
-      ["4.1"] = { ["of the Owl"] = "good", ["of Frost Protection"] = "good" }, ["4.0"] = {}, ["W.2H"] = { ["of the Quickblade"] = "good" } }
+      ["4.2"] = { ["of the Monkey"] = "good", ["of Agility"] = "good", ["of the Bear"] = "mid", ["of the Tiger"] = "good", ["of Stamina"] = "mid" },
+      ["4.1"] = { ["of the Sorcerer"] = "good", ["of the Elder"] = "good", ["of Nature's Wrath"] = "good", ["of the Owl"] = "mid",
+        ["of Frost Protection"] = "horrible" }, ["4.0"] = {}, ["W.2H"] = { ["of the Quickblade"] = "good" } } -- as on the real file
     local why = { ["4.4"] = { ["of the Defender"] = { ns = 11, sr = 1.3, nf = 40, factor = 1.2 } }, ["4.2"] = {}, ["4.1"] = {}, ["4.0"] = {},
       ["W.2H"] = { ["of the Quickblade"] = { ns = 0, nf = 40, factor = 1.2 } } }
     for i, n in ipairs(JEWEL) do cls["4.0"][n], why["4.0"][n] = "good", { ns = 6, sr = 2 - i / 20, nf = 0 } end
@@ -1958,15 +1959,15 @@ do
   add(9309, "of the Quickblade", { p = 12000, p2 = 50500, v = 52000, n = 4, ratio = 1.3, bucket = "R.2.50",
     rIn = { fair = 52000, next = 50500, better = 50500, betterName = "of the Tiger" } })
   add(9302, "of the Bear", { p = 21000, p2 = 66000, v = 67600, n = 3, cls = "mid", rIn = { fair = 67600, sale = 68000, ns = 7, salesFrom = "item", next = 50000, mine = 50000 } })
-  add(9308, "of Stamina", { p = 25500, p2 = 62000, v = 61000, bucket = "U.4.2.30", rIn = { fair = 61000, next = 62000, sim = 60000 } })
-  add(9310, "of the Owl", { p = 5000, p2 = 25000, v = 20000, n = 3, bucket = "U.4.1.40", rIn = { fair = 20000, sale = 19900, ns = 3, salesFrom = "item", next = 25000 } })
+  add(9308, "of the Tiger", { p = 25500, p2 = 62000, v = 61000, bucket = "U.4.2.30", rIn = { fair = 61000, next = 62000, sim = 60000 } })
+  add(9310, "of the Sorcerer", { p = 5000, p2 = 25000, v = 20000, n = 3, bucket = "U.4.1.40", rIn = { fair = 20000, sale = 19900, ns = 3, salesFrom = "item", next = 25000 } })
   -- left out: one per gate, and the longest words
   add(9305, nil, { p = 10000, p2 = 50000, v = 51000, n = 3 })
   add(9303, "of the Monkey", { p = 16000, p2 = 60000, v = 61000, n = 3, cls = "horrible" })
   add(9311, "of the Owl", { p = 10000, p2 = 40000, v = 29200, n = 4, cls = "unknown", rIn = { fair = 29200, next = 40000 } })
   add(9312, "of the Monkey", { p = 20000, p2 = 35000, v = 34900, n = 12, ratio = 2.1, flooded = true })
   add(9313, nil, { p = 100, p2 = 150, v = 40400, n = 5 })
-  add(9314, "of the Owl", { p = 700000, p2 = 1200000, v = 2000000, rIn = { fair = 2000000, next = 1200000, better = 999999, betterName = "of Frost Protection" } })
+  add(9314, "of the Elder", { p = 700000, p2 = 1200000, v = 2000000, rIn = { fair = 2000000, next = 1200000, better = 999999, betterName = "of Nature's Wrath" } })
   -- your flips by bucket (14 days): plate 50-60 flooded and covered, plate 40-49, cloth, leather, Rare armor
   local FLIPS = {}
   local function flips(key, n, profit, daysAgo)
@@ -2098,7 +2099,7 @@ do
   state("explore_left_out", explore(function(p) click(p.leftLink) end))
   state("explore_left_long", explore(function(p)
     click(p.leftLink)
-    rowOfKey("9314|of the Owl")
+    rowOfKey("9314|of the Elder")
   end))
   state("explore_left_selected", explore(function(p)
     click(p.leftLink)

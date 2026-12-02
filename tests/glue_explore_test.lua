@@ -901,16 +901,16 @@ end)
 
 T("explore_steals_gates: each trap left out with its gate; the 1s 50c entry with - cells; the steals ranked by profit", function()
   fresh()
-  eq(keysShown(), "9004|of the Defender,9024|of the Monkey,9019|0,9001|of Agility,9002|of the Bear,9025|of the Bear")
+  eq(keysShown(), "9004|of the Defender,9024|of the Monkey,9019|0,9002|of the Bear,9025|of the Bear")
   for i = 2, #X.L.steals do ok(X.L.steals[i - 1].profit >= X.L.steals[i].profit, "by profit") end
   local G0 = { ["9005|0"] = "vendor", ["9003|of the Monkey"] = "suffix", ["9016|of the Whale"] = "suffix", ["9013|of the Owl"] = "unknown",
     ["9017|of the Boar"] = "unknown", ["9018|of the Eagle"] = "unknown", ["9026|of the Monkey"] = "flooded", ["9021|0"] = "evidence",
-    ["9001|of the Monkey"] = "price", ["9024|of Agility"] = "price" }
+    ["9001|of the Monkey"] = "price", ["9024|of Agility"] = "suffix", ["9001|of Agility"] = "suffix" }
   for k, g in pairs(G0) do eq(entry(k).gate, g, k) end
-  eq(#X.L.left, 10, "every trap"); eq(X.L.under, 16)
+  eq(#X.L.left, 11, "every trap"); eq(X.L.under, 16)
   eq(entry(DEF).cls, "good"); eq(entry(DEF).gate, nil, "the good-suffix steal passes")
   eq(entry("9019|0").q, 3); eq(entry("9019|0").gate, nil, "the Rare one, no suffix")
-  eq(entry("9001|of Agility").cls, "mid"); eq(entry("9001|of Agility").gate, nil, "a mid suffix passes")
+  eq(entry("9001|of Agility").cls, "mid"); eq(entry("9001|of Agility").gate, "suffix", "an Uncommon mid suffix is left out")
   -- the first steal's row: its cells and words
   local r = rowOf(DEF)
   ok(fits(r.name.__text, "Lofty Legguards of the Defender"), plain(r.name.__text))
@@ -919,13 +919,12 @@ T("explore_steals_gates: each trap left out with its gate; the 1s 50c entry with
   ok(fits(r.line2.__text, "Resale: fair value " .. m(69600, "price") .. " (12 sales)"), plain(r.line2.__text))
   eq(r.vchip.__shown, true); eq(r.pips.__shown, true)
   ok(fits(rowOf("9025|of the Bear").line2.__text, "Resale: Monkey version lists at " .. m(25000, "price")), "the better term")
-  ok(fits(rowOf("9001|of Agility").line2.__text, "Resale: sells for " .. m(55000, "price") .. " (3 sales)"), "the sales term")
   -- badges: Good suffix, Rare, N listed, Supply up
   local function badges(row) local t = {}; for _, b in ipairs(row.badges) do if b.on then t[#t + 1] = b.kind end end; return table.concat(t, ",") end
   -- the whole name first: badges drop for it in order quality, N listed, Good suffix; Supply up never drops
   eq(badges(rowOf(DEF)), "", "the whole name wins over its badges"); eq(plain(rowOf(DEF).name.__text), "Lofty Legguards of the Defender")
   eq(badges(rowOf("9019|0")), "rare,crowd", "a short name keeps both"); eq(badges(rowOf("9002|of the Bear")), "good")
-  eq(badges(rowOf("9001|of Agility")), "crowd", "a mid suffix: no Good suffix"); eq(badges(rowOf("9025|of the Bear")), "supply")
+  eq(badges(rowOf("9025|of the Bear")), "supply")
   ok(plain(rowOf("9025|of the Bear").name.__text):find("%.%.%. of the Bear$"), "a cut name keeps its suffix: " .. plain(rowOf("9025|of the Bear").name.__text))
   -- Supply up: every ratio from 1.25x, its number from 1.5x (under 10 listed is not flooded)
   local ax = entry("9019|0")
@@ -937,10 +936,19 @@ T("explore_steals_gates: each trap left out with its gate; the 1s 50c entry with
   ax.ratio = r0
   page().steals.refresh()
   ok(sb, "1.8x with " .. ax.n .. " listed is marked"); ok(ax.n < 10, "under 10 listed")
+  local function supplyBadge(ratio) -- the Supply badge's words at a ratio, nil when off
+    ax.ratio = ratio
+    page().steals.refresh()
+    local w
+    for _, b in ipairs(rowOf("9019|0").badges) do if b.kind == "supply" and b.on then w = plain(b.label.__text) end end
+    ax.ratio = r0
+    page().steals.refresh()
+    return w
+  end
+  eq(supplyBadge(1.2499), nil); eq(supplyBadge(1.25), "Supply up", "from exactly 1.25x")
+  eq(supplyBadge(1.4999), "Supply up"); eq(supplyBadge(1.5), "Supply 1.5x", "its number from exactly 1.5x")
   ok(tipOf(rowOf("9002|of the Bear")):find("No sales seen", 1, true) == nil, "the Bear's resale has its sales")
-  local tip = tipOf(rowOf("9001|of Agility"))
-  ok(tip:find("An average suffix for leather: it passes, but sells for less than the good ones.", 1, true), tip)
-  tip = tipOf(rowOf(DEF))
+  local tip = tipOf(rowOf(DEF))
   ok(tip:find("Resale " .. m(69600, "price") .. " · Solid evidence", 1, true), tip)
   ok(tip:find("Of the Defender sells well on plate: 0.9x the item's usual price (7 sales).", 1, true), tip)
   ok(tip:find("| Fair value " .. m(69600, "price") .. " |", 1, true), "fair value, not 'from listings': " .. tip)
@@ -953,6 +961,14 @@ T("explore_steals_gates: each trap left out with its gate; the 1s 50c entry with
   eq(ev.vchip.__shown, false); eq(ev.pips.__shown, false)
   eq(plain(ev.line2.__text), "Left out: no resale value with enough data")
   eq(plain(strip().resale.__text), "Resale -"); eq(plain(strip().profit.__text), "")
+  -- an Uncommon mid suffix: left out, its sales term in the strip, no Good suffix badge, no "it passes" line
+  local mid = sel("9001|of Agility")
+  ok(fits(mid.line2.__text, "Left out: an average suffix for leather"), plain(mid.line2.__text))
+  eq(badges(mid), "crowd", "a mid suffix: no Good suffix")
+  ok(plain(strip().why.__text):find("^Sells for " .. m(55000, "price") .. " %(3 sales%)%."), "the sales term: " .. plain(strip().why.__text))
+  tip = tipOf(mid)
+  ok(tip:find("Left out: an average suffix for leather", 1, true), tip)
+  ok(not tip:find("it passes", 1, true), "no 'it passes' line on a left-out row: " .. tip)
   click(page().leftLink)
 end)
 
@@ -960,11 +976,11 @@ T("explore_left_out_toggle: N, the toggle, the tooltip counts, the reasons; a le
   fresh()
   local s0 = sent()
   local link = page().leftLink
-  eq(plain(link.__text), "Show the ones left out (10)")
-  eq(tipOf(link), "Left out: 10 of 16 underpriced listings: 1 at the vendor price, 2 with a bad suffix, 3 with too little suffix data, "
-    .. "1 flooded, 1 with no resale value, 2 not cheap against resale. Sends nothing.")
+  eq(plain(link.__text), "Show the ones left out (11)")
+  eq(tipOf(link), "Left out: 11 of 16 underpriced listings: 1 at the vendor price, 4 with a bad or average suffix, 3 with too little suffix data, "
+    .. "1 flooded, 1 with no resale value, 1 not cheap against resale. Sends nothing.")
   click(link)
-  eq(plain(link.__text), "Back to the steals (6)")
+  eq(plain(link.__text), "Back to the steals (5)")
   for i = 2, #X.L.leftSorted do
     local a, b = X.L.leftSorted[i - 1], X.L.leftSorted[i]
     ok(a.gain - a.p >= b.gain - b.p, "profit against fair, highest first")
@@ -973,8 +989,8 @@ T("explore_left_out_toggle: N, the toggle, the tooltip counts, the reasons; a le
     ["9016|of the Whale"] = "a bad suffix for two-handed weapons", ["9013|of the Owl"] = "too little data on this suffix",
     ["9026|of the Monkey"] = "flooded, 2.1x usual supply (12 listed)", ["9021|0"] = "no resale value with enough data",
     ["9001|of the Monkey"] = ("%d%% of resale, over your At most 60%%"):format(Core.band(entry("9001|of the Monkey").p, entry("9001|of the Monkey").r)),
-    ["9024|of Agility"] = ("%d%% of resale, over your At most 60%%"):format(Core.band(entry("9024|of Agility").p, entry("9024|of Agility").r)),
-    ["9018|of the Eagle"] = "too little data on this suffix" }
+    ["9024|of Agility"] = "an average suffix for leather",
+    ["9018|of the Eagle"] = "too little data on this suffix", ["9001|of Agility"] = "an average suffix for leather" }
   for k, w in pairs(words) do
     local r = sel(k)
     ok(fits(r.line2.__text, "Left out: " .. w), k .. ": " .. plain(r.line2.__text))
@@ -982,6 +998,8 @@ T("explore_left_out_toggle: N, the toggle, the tooltip counts, the reasons; a le
   -- the strip: the gate in full, no Check now, no Buy
   sel("9013|of the Owl")
   eq(status(), "Left out: too little data on this suffix for mail.")
+  eq(plain(strip().why.__text), "Owl on similar items lists at " .. m(10000, "price") .. ". Fair value " .. m(entry("9013|of the Owl").v, "price")
+    .. ". No sales seen: from listings only.", "the sim term's short suffix word")
   eq(strip().check.__shown, false); eq(page().buy.__shown, false); eq(strip().note.__shown, false)
   local q0 = count("C_AuctionHouse.SendSearchQuery")
   onClick(strip().check) -- forced: a left-out row never sends
@@ -990,7 +1008,7 @@ T("explore_left_out_toggle: N, the toggle, the tooltip counts, the reasons; a le
   eq(status(), "Left out: flooded, 2.1x usual supply (12 listed).")
   ok(plain(page().footnote.__text):find("^Left out of Steals, with the reason for each"), "the left-out footnote: " .. plain(page().footnote.__text))
   click(link)
-  eq(plain(link.__text), "Show the ones left out (10)"); eq(strip().check.__shown, true); eq(page().buy.__shown, true)
+  eq(plain(link.__text), "Show the ones left out (11)"); eq(strip().check.__shown, true); eq(page().buy.__shown, true)
   eq(sent(), s0, "the link, the rows and their hovers send nothing")
 end)
 
@@ -1020,7 +1038,7 @@ T("explore_rule_boxes: At most and Min profit change Steals and N; a tighter At 
   click(page().leftLink)
   ok(fits(line, "Left out: only " .. plain(QF.money(pe.profit, "signed")) .. " profit, under your Min profit"), plain(line))
   setBox(page().atMost, "60"); setBox(page().minProfit, "1")
-  eq(#X.L.steals, 6)
+  eq(#X.L.steals, 5)
   -- armed for the Bear at a live 25,000: 50.1% of its resale; At most 50 re-judges it (the scan's 21,000 still passes)
   arm(BEAR, { res(9002, 103, 25000, 801), res(9002, 103, 66000, 802) })
   eq(QF.snipe.status, "target"); eq(QF.snipe.target.buyout, 25000)
@@ -1324,6 +1342,27 @@ T("explore_add_to_snipe: sends nothing; one search with the card's fields; a tak
   eq(s.name, "Plate 50-60 good suffixes"); eq(table.concat(s.suffixes, ","), "of the Defender"); eq(s.minLevel, 50); eq(s.maxLevel, 60)
   eq(sent(), s0, "sends nothing")
   fire("AUCTION_HOUSE_SHOW")
+  -- a double click on the first card's Add to Snipe saves once: after a save the cards keep their places until the
+  -- next pass or a rule box change (the saved card is covered now and would sort last)
+  QF.db.searches, X.V.saved = { plate() }, {}
+  fresh()
+  ideas()
+  local first, name1, n1 = page().cards[1], plain(page().cards[1].name.__text), #QF.db.searches
+  eq(first.badges[2].on, false, "the first card is not covered yet: " .. shownCards())
+  click(first.add); click(first.add)
+  eq(#QF.db.searches, n1 + 1, "a double click saves once")
+  eq(plain(page().cards[1].name.__text), name1, "the saved card keeps its place"); eq(page().cards[1].add.__enabled, false)
+  X.stale = true; show() -- the next pass: by score again (both covered now)
+  ok(plain(page().cards[1].name.__text) ~= name1, "sorted again after a pass: " .. shownCards())
+  QF.db.searches, X.V.saved = { plate() }, {}
+  fresh()
+  ideas()
+  first = page().cards[1]
+  eq(plain(first.name.__text), name1, "uncovered first again")
+  click(first.add)
+  eq(plain(page().cards[1].name.__text), name1, "kept in place")
+  setBox(page().atMost, "60") -- a rule box change: by score again
+  ok(plain(page().cards[1].name.__text) ~= name1, "sorted again after a box change: " .. shownCards())
   QF.db.searches = { plate() }
   click(tab("Explore")); pump()
   steals()
@@ -1388,7 +1427,7 @@ T("explore_states: stale at 3 days, running, no steals (both bodies, the Rare an
   eq(#X.L.steals, 0)
   eq(page().card.title.__text, "No steals in your last scan right now")
   local g, parts = X.L.gates, {}
-  for _, k in ipairs({ { "vendor", "at the vendor price" }, { "suffix", "with a bad suffix" }, { "unknown", "with too little suffix data" },
+  for _, k in ipairs({ { "vendor", "at the vendor price" }, { "suffix", "with a bad or average suffix" }, { "unknown", "with too little suffix data" },
     { "flooded", "flooded" }, { "evidence", "with no resale value" } }) do
     if (g[k[1]] or 0) > 0 then parts[#parts + 1] = g[k[1]] .. " " .. k[2] end
   end
@@ -1423,7 +1462,7 @@ T("explore_states: stale at 3 days, running, no steals (both bodies, the Rare an
   fire("AUCTION_HOUSE_CLOSED")
   slash("ledger")
   click(tab("Explore")); pump()
-  eq(#shownRows(page().steals), 6, "the steals read")
+  eq(#shownRows(page().steals), 5, "the steals read")
   eq(strip().check.__enabled, false); eq(buyText(), "Open the Auction House")
   ideas()
   eq(cardBy("Leather 30-39 · good suffixes").edit.__enabled, false); eq(cardBy("Leather 30-39 · good suffixes").add.__enabled, true)
@@ -1511,9 +1550,9 @@ T("explore_sends_nothing: the section switch, rows, the link, the boxes, hovers,
 end)
 
 T("snipe_it_same_suffix_only: Buy arms the steal's own suffix name (any part); a part with no name never; 0 matches only 0", function()
-  arm("9001|of Agility", { res(9001, 100, 15000, 1501), res(9001, 102, 24000, 1502), res(9001, 999, 9000, 1503) })
-  eq(QF.snipe.status, "target"); eq(QF.snipe.target.buyout, 24000, "Agility's cheapest, not the Monkey's 15,000")
-  eq(QF.snipe.opened.seen.n, 1); eq(QF.snipe.opened.seen.other, 2, "the Monkey and the unnamed part")
+  arm("9024|of the Monkey", { res(9024, 102, 3000, 1501), res(9024, 100, 5000, 1502), res(9024, 100, 40000, 1506), res(9024, 999, 2000, 1503) })
+  eq(QF.snipe.status, "target"); eq(QF.snipe.target.buyout, 5000, "the Monkey's cheapest, not Agility's 3,000")
+  eq(QF.snipe.opened.seen.n, 2); eq(QF.snipe.opened.seen.other, 2, "Agility and the unnamed part")
   arm("9019|0", { res(9019, 100, 8000, 1504), res(9019, nil, 10000, 1505) })
   eq(QF.snipe.opened.onlySfx, "0")
   eq(QF.snipe.target and QF.snipe.target.buyout, 10000, "no suffix matches only part 0")
@@ -1623,6 +1662,16 @@ T("explore_resale_terms: a cluster's next copy; similar items' sales; same-or-be
   QF.db.items[9030] = nil; QF.loadItems()
   QF.fire(QF.onLog, {}); QF.fairChanged(); fresh()
   eq(mine, 50000, "the lower of your two copies"); eq(nx, 50000)
+  -- your copies of one suffix name under two suffix parts (Monkey is b100 and b101): the lowest, whichever comes first
+  local function mineOf(at)
+    local c = QF.ctx()
+    c.mine = { [9001] = { prices = {}, at = at } }
+    local fx = QF.factsFor(9001, nil, nil, true)
+    fx.sfx = "of the Monkey"
+    return QF.fair("9001", 9001, c, 19500, fx).rIn.mine
+  end
+  eq(mineOf({ ["b100:79000"] = 1, ["b101:30000"] = 1 }), 30000, "b101's copy is the lower")
+  eq(mineOf({ ["b100:19500"] = 1, ["b101:30000"] = 1 }), 19500, "b100's copy is the lower")
 end)
 
 T("explore_live_gates: the live judge's own class, vendor, flood, profit at the live price, a missing or Thin resale; stacks at unit prices; a looser rule says so", function()
@@ -1724,6 +1773,34 @@ T("explore_bought_lasts: out of Steals for every pass of the same snapshot; a ne
   for _, e in ipairs(X.L.steals) do still = still or e.key == "9024|of the Monkey" end
   table.remove(QF.db.log); X.bought = {}; X.V.bought = nil; QF.fire(QF.onLog, {}); QF.fairChanged()
   ok(still, "the Monkey stays a steal after buying the Agility")
+  -- another auction bought or logged while Explore's Buy is pending: the steal is not marked bought
+  arm(DEF, { res(9004, 104, 20000, 4501) })
+  click(page().buy)
+  ok(X.V.buying, "pending")
+  fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 9999)
+  eq(X.bought[DEF], nil, "another auction's purchase: the steal stays"); ok(X.V.buying ~= nil, "Explore's Buy still pending")
+  r = { e = "buy", t = NOW, id = 9998, name = "x", amt = 5, key = "9001:b100", house = "F" }
+  table.insert(QF.db.log, r); QF.fire(QF.onLog, r)
+  eq(X.bought[DEF], nil, "another auction logged: the steal stays")
+  table.remove(QF.db.log)
+  fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 4501)
+  eq(X.bought[DEF], true, "its own auction: bought")
+  X.V.bought, X.bought = nil, {}
+  QF.fire(QF.onLog, {}); QF.fairChanged()
+  fresh()
+end)
+
+T("explore_check_again: a new Check now forgets the last answer; the listing gone, the strip is back to the scan's numbers", function()
+  arm(BEAR, { res(9002, 103, 25000, 881), res(9002, 103, 66000, 882) })
+  eq(QF.snipe.status, "target")
+  ok(plain(strip().resale.__text):find("^Live price " .. m(25000, "price")), plain(strip().resale.__text))
+  W.time = W.time + 1
+  check()
+  answer({})
+  runTickers()
+  eq(QF.snipe.status, "nolisting"); eq(status(), "Sold out: someone bought it")
+  ok(plain(strip().resale.__text):find("^Resale "), "not the last answer's live price: " .. plain(strip().resale.__text))
+  QF.snipe.target = nil
   fresh()
 end)
 
@@ -1734,7 +1811,27 @@ T("explore_edges: the flood window (today never a prior day, 7 days back); the r
   QF.db.h.F["9026"] = Core.encode(keep); QF.fairChanged(); fresh()
   local e = entry("9026|of the Monkey")
   QF.db.h.F["9026"] = old; QF.fairChanged()
-  eq(e.flooded, false, "3 prior days: not judged"); eq(e.ratio, nil)
+  eq(e.flooded, false, "3 prior days: not judged"); eq(e.ratio, nil); eq(e.priceRatio, nil, "3 prior days: no price ratio")
+  -- every key with 3 prior days: the cards' supply trend says too few days; with 4 it has a number
+  local function cardWords(days)
+    local h0 = {}
+    for hk, str in pairs(QF.db.h.F) do
+      h0[hk] = str
+      local t = {}
+      for _, p in ipairs(Core.decode(str)) do if p.d >= d0 - days then t[#t + 1] = p end end
+      QF.db.h.F[hk] = Core.encode(t)
+    end
+    QF.fairChanged(); fresh(); ideas()
+    local w = {}
+    for _, c in ipairs(page().cards) do if c.__shown then w[#w + 1] = plain(c.sat.__text) end end
+    for hk, str in pairs(h0) do QF.db.h.F[hk] = str end
+    QF.fairChanged(); steals()
+    return table.concat(w, " / ")
+  end
+  local w3, w4 = cardWords(3), cardWords(4)
+  ok(w3 ~= "" and not w3:find("supply %d") and w3:find("supply: too few days of data", 1, true), "3 prior days: " .. w3)
+  ok(w4:find("supply %d") and not w4:find("too few days", 1, true), "4 prior days: " .. w4)
+  fresh()
   -- a different count on the window's first day moves the median: the 7 prior days, d0 - 7 to d0 - 1
   local pts = Core.decode(old)
   for _, p in ipairs(pts) do if p.d == d0 - 7 then p.n = 100 elseif p.d >= d0 - 3 and p.d < d0 then p.n = 9 end end

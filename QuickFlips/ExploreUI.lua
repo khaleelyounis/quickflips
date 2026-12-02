@@ -296,7 +296,7 @@ end
 function UNIT.show(j) -- the end: the refilter and repaint, alone in a frame of their own (run)
   J = nil
   job:SetScript("OnUpdate", nil)
-  X.state = "done"
+  X.state, X.V.pin = "done", nil
   if j.ids then -- the dirty run's entries in place of its items' old ones
     local keep = {}
     for _, e in ipairs(X.entries) do if not j.ids[e.id] then keep[#keep + 1] = e end end
@@ -495,7 +495,16 @@ local function makeCards()
     return a.key < b.key
   end)
   local cards, keys = {}, {}
-  for i = 1, math.min(5, #list) do cards[i], keys[i] = list[i], list[i].key end
+  if V.pin then -- after Add to Snipe: the same cards in the same places, so a double click saves once (10.6)
+    local byKey = {}
+    for _, c in ipairs(list) do byKey[c.key] = c end
+    for i, c in ipairs(L.cards) do
+      if not byKey[c.key] then cards = {}; break end
+      cards[i] = byKey[c.key]
+    end
+  end
+  if #cards == 0 then for i = 1, math.min(5, #list) do cards[i] = list[i] end end
+  for i, c in ipairs(cards) do keys[i] = c.key end
   table.sort(keys)
   local sig = table.concat(keys, ",")
   if sig ~= L.sig then V.saved = {} end -- Add to Snipe's Saved lasts until the cards change
@@ -538,7 +547,7 @@ local function termWords(term, t, sfx)
   if term == "sales" then return "sells for " .. m(math.floor(t.sale), "price") .. salesNote(t) end
   if term == "next" then return "next copy lists at " .. m(t.next, "price") end
   if term == "better" then return short(t.betterName) .. " version lists at " .. m(t.better, "price") end
-  if term == "sim" then return (sfx and (sfx .. " on similar items lists at ") or "similar items list at ") .. m(t.sim, "price") end
+  if term == "sim" then return (sfx and (short(sfx) .. " on similar items lists at ") or "similar items list at ") .. m(t.sim, "price") end
   return "fair value " .. m(t.fair, "price") .. (t.sale and salesNote(t) or "")
 end
 local function reasonOf(e) return termWords(e.rTerm, e.rIn, e.sfx) end
@@ -547,7 +556,7 @@ local function poolOf(e) return Core.sfxPool(e.class, e.sub) end
 -- A left-out entry's gate in words (8.5); full adds the strip's extra words.
 local function gateWords(e, gate, full)
   if gate == "vendor" then return "a vendor pays " .. m(e.vendor, "price") end
-  if gate == "suffix" then return "a bad suffix for " .. poolWord(poolOf(e)) end
+  if gate == "suffix" then return (e.cls == "mid" and "an average suffix for " or "a bad suffix for ") .. poolWord(poolOf(e)) end
   if gate == "unknown" then
     local pool = poolOf(e)
     return "too little data on this suffix" .. ((full and pool) and (" for " .. poolWord(pool)) or "")
@@ -559,7 +568,7 @@ local function gateWords(e, gate, full)
   return termWords(e.rTerm, e.rIn, e.sfx)
 end
 local GATE_ORDER = { "vendor", "suffix", "unknown", "flooded", "evidence" }
-local GATE_COUNT = { vendor = "at the vendor price", suffix = "with a bad suffix", unknown = "with too little suffix data",
+local GATE_COUNT = { vendor = "at the vendor price", suffix = "with a bad or average suffix", unknown = "with too little suffix data",
   flooded = "flooded", evidence = "with no resale value" }
 local function countsOf(g)
   local p = {}
@@ -769,6 +778,7 @@ local function addToSnipe(cd)
   local s = searchOf(cd)
   table.insert(QF.db.searches, s)
   V.saved[cd.key] = s.name
+  V.pin = true -- until the next pass or a rule box change
   refilter()
   refresh()
 end
@@ -853,6 +863,7 @@ local function numBox(parent, w, lo, hi, get, set)
     if v and v == math.floor(v) and v >= lo and v <= hi then set(v) end
     self:SetText(tostring(get()))
     V.note = nil -- "Busy: press again" lasts until the next click
+    V.pin = nil
     refilter()
     rejudge()
     refresh()
@@ -1167,8 +1178,8 @@ local function rowTip(e)
   else GameTooltip:AddLine("Resale: " .. reasonOf(e), 1, 1, 1, true) end
   GameTooltip:AddLine("Fair value " .. m(e.v, "price"), 0.76, 0.74, 0.7, true)
   if e.r and not (e.rIn or NONE).sale then GameTooltip:AddLine("No sales seen: the resale is from listings only.", 0.76, 0.74, 0.7, true) end
-  if e.cls == "mid" then
-    GameTooltip:AddLine("An average suffix for " .. poolWord(poolOf(e)) .. ": it passes, but sells for less than the good ones.", 1, 1, 1, true)
+  if e.cls == "mid" and not V.showLeft then -- a Rare or Epic: Uncommon steals take good suffixes only
+    GameTooltip:AddLine("An average suffix for " .. poolWord(poolOf(e)) .. ": it passes on a Rare or Epic, but sells for less than the good ones.", 1, 1, 1, true)
   end
   local on, _, tips = badgeTips(e)
   for _, k in ipairs({ "good", "crowd", "supply" }) do if on[k] and tips[k] then GameTooltip:AddLine(tips[k], 1, 1, 1, true) end end

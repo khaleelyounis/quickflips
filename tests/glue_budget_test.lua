@@ -1,7 +1,9 @@
 -- The saved-file budget (Lua 5.1), from the repo root: lua5.1 tests/glue_budget_test.lua
--- Drives the real Data.lua and Scan.lua through 14 days of two full scans a day (12:00 and 13:00 server time) at
--- today's size, with every item reaching the 10-sale cap: the worst case for db.sales. After every scan the snapshot
--- stays at or under 0.8 MB and the whole saved file at or under 3 MB. Takes a minute or so. Exit code 1 on any failure.
+-- Drives the real Data.lua and Scan.lua through 14 days of a login (its upkeep) and two full scans a day (12:00 and
+-- 13:00 server time) at today's size, every listed group selling every day: the worst case for db.sales (14 days per
+-- item + suffix, no count cap). After every scan the snapshot stays at or under 0.8 MB and the whole saved file at or
+-- under 3 MB; after every upkeep db.sales stays at or under 0.65 MB, its oldest days dropped first. Takes a minute or
+-- so. Exit code 1 on any failure.
 local root = (arg and arg[0] or ""):match("^(.*)[/\\]tests[/\\][^/\\]+%.lua$") or "."
 local ADDON = root .. "/QuickFlips/"
 local svSize = dofile(root .. "/tests/tools/sv_size.lua")
@@ -64,12 +66,12 @@ local function newDay() -- every price moves within 10%, every listing is posted
     end
   end
 end
-local function sell(day) -- between A and B: every suffix group whose index is day mod 4 loses its first listing,
-  for _, it in ipairs(items) do -- every plain item its 3 cheapest; nothing new in those groups
+local function sell() -- between A and B: every suffix group loses its first listing, every plain item its 3 cheapest
+  for _, it in ipairs(items) do
     if it.plain then
       for i = 1, 3 do it.groups[1].list[i].gone = true end
     else
-      for g, grp in ipairs(it.groups) do if (g - 1) % 4 == day % 4 then grp.list[1].gone = true end end
+      for _, grp in ipairs(it.groups) do grp.list[1].gone = true end
     end
   end
 end
@@ -157,18 +159,35 @@ local function part(name) return svSize({ [name] = db[name] }) - svSize({}) end 
 
 local DAY0 = 20790
 w.time = DAY0 * 86400
+for _, f in ipairs(w.frames) do f.loadedOnce = f.events.ADDON_LOADED end -- the frame a login fires ADDON_LOADED at again
 fire("ADDON_LOADED", "QuickFlips")
 fire("AUCTION_HOUSE_SHOW")
 frames()
 
-T("14 days of two scans a day at today's size: snapshot <= 0.8 MB, saved file <= 3 MB after every scan", function()
+local function days() -- db.sales.F's oldest and newest sale days
+  local lo, hi
+  for _, v in pairs(db.sales.F or {}) do
+    for e in v:gmatch("[^,]+") do local d = tonumber(e:match("^(%d+)")); lo, hi = math.min(lo or d, d), math.max(hi or d, d) end
+  end
+  return lo, hi
+end
+
+T("14 days of a login and two scans a day: snapshot <= 0.8 MB, saved file <= 3 MB, sales <= 0.65 MB after every upkeep", function()
   print("day      h     snap    items    sales    sfx    total (MB, with 0.16 MB for the parts not simulated)")
   local clock = os.clock()
   for d = 1, 14 do
     newDay()
+    w.time, w.hour = (DAY0 + d) * 86400 + 11 * 3600, 11
+    local lo0, hi0 = days()
+    for _, f in ipairs(w.frames) do if f.scripts.OnEvent and f.loadedOnce then f.events.ADDON_LOADED = true end end
+    fire("ADDON_LOADED", "QuickFlips") -- a login: the daily upkeep
+    frames()
+    local lo, hi = days()
+    ok(part("sales") <= 0.65 * MB, "day " .. d .. ": sales " .. part("sales") .. " B after the upkeep")
+    ok(hi == hi0, "day " .. d .. ": the newest day kept"); ok(not lo0 or lo >= lo0, "day " .. d .. ": only the oldest days dropped")
     w.time, w.hour = (DAY0 + d) * 86400 + 12 * 3600, 12
     scan("day " .. d .. " 12:00")
-    sell(d)
+    sell()
     w.time, w.hour = w.time + 3600, 13
     scan("day " .. d .. " 13:00")
     local h, snap, it, sales, sfx = part("h"), part("snap"), part("items"), part("sales"), part("sfx")
@@ -176,14 +195,11 @@ T("14 days of two scans a day at today's size: snapshot <= 0.8 MB, saved file <=
       (svSize(db) + PAD) / MB))
   end
   print(("largest after any scan: snapshot %.3f MB, saved file %.3f MB"):format(worst.snap / MB, worst.total / MB))
-  local n, full = 0, 0
-  for _, v in pairs(db.sales.F) do
-    n = n + 1
-    if #ns.Core.salesList(v, QF.today()) == 10 then full = full + 1 end
-  end
-  print(("%d items with sales, %d at the 10-sale cap; snapshot %d listings; %.1f s for 28 scans"):format(n, full,
+  local n, lo, hi = 0, days()
+  for _ in pairs(db.sales.F) do n = n + 1 end
+  print(("%d items with sales, days %d-%d kept; snapshot %d listings; %.1f s for 28 scans"):format(n, lo - DAY0, hi - DAY0,
     db.snap.F.n, os.clock() - clock))
-  ok(full >= 3900, "the worst case for sales: every item at the cap")
+  ok(n >= 3900, "the worst case for sales: every item sells")
 end)
 
 print(("glue_budget_test: %d passed, %d failed"):format(passed, failed))

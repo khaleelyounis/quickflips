@@ -2429,5 +2429,30 @@ T("two scans with a post made between them: the fair value after the second leav
   for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = nil, nil end
 end)
 
+T("market_memo and keysOf_depth: the memo after a scan, d1 the newest scanned day before d0; depth, lo1, lo2 and copies", function()
+  local meds = { [60000] = { req = 50 } }
+  for i = 1, 3 do meds[60000 + i] = { req = 50, p = 100000 } end
+  local P = plateWorld(meds)
+  local QF, C = P.QF, P.Core
+  for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = 4, 7 end
+  P.env.C_Item.GetItemInfoInstant = function(id) if ITEMS[id] then return id, "", "", "", 0, ITEMS[id], id >= 60000 and 4 or 0 end end
+  P.advance(3600)
+  P.fire("AUCTION_HOUSE_SHOW")
+  P.rows = { item(60001, 30000), item(60001, 31000), item(60001, 45000), item(60000, 90000), item(60002, 100000) }
+  QF.startScan(); runScan(P)
+  P.advance(2 * 86400) -- a day with no scan between
+  QF.startScan(); runScan(P)
+  local snap, m = QF.db.snap.F, QF.sup.F
+  ok(m and m.t == snap.t, "the memo is the last scan's, built by the login job after it")
+  eq(m.d0, C.day(snap.t)); eq(m.d1, m.d0 - 2, "d1: the newest day with a scan, not d0 - 1")
+  ok(m.s["60001"] and m.s["60001"][m.d0] and m.s["60001"][m.d1], "keyed by the history key, both days")
+  local s0, s1 = QF.supplyOf("F", "60001")
+  eq(s0.known, true); eq(s1.known, true)
+  eq(QF.marketReady("F"), true)
+  local f = QF.fair("60001", 60001, QF.ctx(), 30000, QF.factsFor(60001))
+  eq(f.j.depth, 3, "every listing of the item"); eq(f.j.lo1, 30000); eq(f.j.lo2, 31000); eq(f.j.copies, 3)
+  for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = nil, nil end
+end)
+
 print(("%d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

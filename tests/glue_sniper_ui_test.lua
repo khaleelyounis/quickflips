@@ -2580,6 +2580,55 @@ T("judging reads: the itemID's h key, the row's price and facts; the vendor pric
   S.items[107] = nil
 end)
 
+T("one_judge_snipe: a row failing listed stays listed with no star; a grouped row; the noun; the deals filter", function()
+  setAH(true)
+  local r = snipeTable().rows
+  local star = entry(122, 30000, 100000, { search = PLATE })
+  local listed = entry(120, 30000, { v = 100000, copies = 3 }, { search = PLATE })
+  local grouped = entry(121, 30000, 100000, { search = PLATE })
+  grouped.f.name = "?" -- a browse row of an item with suffixes, itemSuffix 0
+  grouped.v = QF.verdict(30000, grouped.f, QF.ruleOf(PLATE))
+  draw({ rows = { star, listed, grouped } })
+  eq(star.v.star, "full"); eq(listed.v.star, nil); eq(listed.v.gate, "listed"); eq(grouped.v.why, "nosfx")
+  eq(r[2].star.__shown, false); eq(r[2].meta.__text, "Too many listed", "listed, with its word")
+  eq(r[3].meta.__text, "Suffix not known yet", "never too little data")
+  eq((tipOf(r[1].vchip) or ""):find("% of resale", 1, true) ~= nil, true, "the row's noun: " .. tostring(tipOf(r[1].vchip)))
+  draw({ rows = { star, listed, grouped }, filter = "deals" })
+  local n = 0
+  for _, x in ipairs(r) do if x.__shown and x.item then n = n + 1 end end
+  eq(n, 1, "the deals filter: the star only"); eq(r[1].item, star)
+  draw({ page = 0 })
+end)
+
+T("snipe_sort_loading: a loading row with a base sorts by % among the gated rows; one without a base is rank 4", function()
+  local a = entry(130, 40000, { v = 100000, copies = 3 }, { search = PLATE }) -- gated, 40%
+  local b = entry(131, 30000, 100000, { search = PLATE, loading = true }) -- loading, a base: 30%
+  local c = entry(132, 20000, { v = 100000, r = false, newest = false }, { search = PLATE, loading = true }) -- no base
+  eq(b.v.rank, 3); eq(b.v.why, "loading"); eq(c.v.rank, 4)
+  local list = { c, a, b }
+  table.sort(list, Core.rowOrder)
+  eq(list[1].id .. "," .. list[2].id .. "," .. list[3].id, "131,130,132", "by % of the base, then no base")
+end)
+
+T("snipe_rejudge_market: rows judged before the market is ready say so, then star once QF.onMarket fires", function()
+  db.searches = { search { name = "M" } }
+  MARKET["140"] = 100000
+  S.browse = { browseRow(140, 20000) }
+  S.reading = true
+  setAH(true)
+  QF.snipe.current, QF.snipe.i, QF.snipe.waiting = nil, 0, nil
+  G.QuickFlips_Next()
+  browse()
+  judge()
+  local d = QF.snipe.rows[1]
+  eq(d.v.star, nil); eq(d.v.gate, "reading")
+  S.reading = nil
+  for _, fn in ipairs(QF.onMarket) do fn() end
+  judge()
+  d = QF.snipe.rows[1]
+  eq(d.id, 140); eq(d.v.star, "full", "judged again by the market memo")
+end)
+
 T("refreshes create no frames, font strings or textures", function()
   local function created()
     local n = 0

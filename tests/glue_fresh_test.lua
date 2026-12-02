@@ -677,5 +677,23 @@ T("/reload: a saved setting wins over its default", function()
   eq(s1.QF.db.opt.keepDays, 10, "set in session 1"); eq(s2.QF.db.opt.keepDays, 10, "kept after the reload")
 end)
 
+T("first install: no star anywhere; no Good buy up to without a fair value", function()
+  ok(not has(s1, "★") and not has(s1, "Passes this search's rule"), "no star")
+  ok(not has(s1, "Good buy up to = "), "no Good buy up to line")
+end)
+
+-- a v2 file a day later: its sales strings
+local SALES = "20775:5000,20780:6000"
+local d3 = s1.dump:gsub('%["pruned"%] = %d+', '["pruned"] = 20780', 1)
+d3 = d3:gsub('%["sales"%] = {\n    %["F"%] = {\n    },', '["sales"] = {\n    ["F"] = {\n      ["9001"] = "' .. SALES .. '",\n    },', 1)
+local s3 = session(d3)
+T("upkeep on a v2 file changes no sales string; a saved Thin rule reads as Some", function()
+  noProblems(s3)
+  eq(s3.QF.db.pruned, s3.QF.today(), "the upkeep ran")
+  eq(s3.QF.db.sales.F["9001"], SALES, "14 days kept, the string unchanged")
+  local s = { name = "Old thin", maxPct = 0.6, minProfit = 10000, minEv = "Thin" } -- the session's own steps want no search
+  eq(s3.QF.ruleOf(s).minEv, "Some", "read as Some"); eq(s.minEv, "Thin", "the saved search is not changed")
+end)
+
 print(("glue_fresh_test: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

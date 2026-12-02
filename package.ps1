@@ -24,5 +24,19 @@ if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
 Write-Host "Built $zip"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $z = [System.IO.Compression.ZipFile]::OpenRead($zip)
-try { $z.Entries | Where-Object { $_.Name } | ForEach-Object { Write-Host ("  {0}  ({1} bytes)" -f $_.FullName, $_.Length) } }
+$crlf = @()
+try {
+  foreach ($e in ($z.Entries | Where-Object { $_.Name })) {
+    Write-Host ("  {0}  ({1} bytes)" -f $e.FullName, $e.Length)
+    if ($e.Name -match '\.(tga|blp|png|jpg|zip)$') { continue }
+    $ms = New-Object System.IO.MemoryStream
+    $s = $e.Open()
+    try { $s.CopyTo($ms) } finally { $s.Dispose() }
+    if ([Array]::IndexOf($ms.ToArray(), [byte]13) -ge 0) { $crlf += $e.FullName }
+  }
+}
 finally { $z.Dispose() }
+if ($crlf) {
+  Remove-Item -LiteralPath $zip
+  throw ("CR bytes in " + ($crlf -join ', ') + ' (the zip must be LF only; check .gitattributes). Zip removed.')
+}

@@ -1248,6 +1248,7 @@ T("explore_v31_ideas: a group passing every bar shows with 0 flips; a flooded on
   for i = 2, #X.L.cards do ok(X.L.cards[i - 1].score >= X.L.cards[i].score, "ranked by score") end
   b = {}
   b["U.4.2.10"] = group({ flL = 20 }) -- one bar: flooded
+  b["U.4.2.30"] = group({ flL = 20, S = 40 }) -- one bar too, more sales: before it
   b["U.4.2.20"] = group({ flL = 20, crowdL = 30 }) -- two
   b["U.4.3.30"] = group({ flL = 20, crowdL = 30, floors = { a = 0.5 } }) -- three
   b["U.4.3.40"] = group({ flL = 20, crowdL = 30, floors = { a = 0.5 }, deals = {} }) -- four: not shown
@@ -1256,11 +1257,11 @@ T("explore_v31_ideas: a group passing every bar shows with 0 flips; a flooded on
   eq(#X.L.cards, 0)
   local near = {}
   for i, cd in ipairs(X.L.nearCards) do near[i] = cd.key .. ":" .. table.concat(cd.fails, "+") end
-  eq(table.concat(near, " "), "U.4.2.10:flooded U.4.2.20:flooded+listed U.4.3.30:flooded+sliding+listed", "fewest bars first, 3 at most")
+  eq(table.concat(near, " "), "U.4.2.30:flooded U.4.2.10:flooded U.4.2.20:flooded+listed", "fewest bars first, then most sales; 3 at most")
   local c = page().card
   eq(c.title.__text, "No search ideas yet"); ok(c.body.__text:find("Closest:$"), c.body.__text)
   for i = 1, 3 do eq(c.near[i].__shown, true); ok(plain(c.near[i].l1.__text) ~= "", "near miss " .. i .. ": its name") end
-  eq(plain(c.near[1].l1.__text), "Leather 10-19 · good suffixes"); eq(plain(c.near[1].l2.__text), "50% of its listings flooded")
+  eq(plain(c.near[1].l1.__text), "Leather 30-39 · good suffixes"); eq(plain(c.near[1].l2.__text), "50% of its listings flooded")
   X.stale = true
   steals()
 end)
@@ -1994,6 +1995,15 @@ T("explore_v31_near: fewest gates, then profit, then key; 3 at most; a no-V entr
     local full = "over your At most, under your Min profit, too many listed, flooded, supply growing, prices sliding, yours did not sell"
     eq(r.tipText, full)
     ok(plain(r.l2.__text) ~= full and plain(r.l2.__text):find("%.%.%.$"), "cut: " .. plain(r.l2.__text))
+    -- two gates with one word (no sale, too few days of supply history) say it once
+    X.entries = { e("k", 10000, 30000, nil, { s0 = { known = false } }) }
+    setBox(page().atMost, "60")
+    eq(table.concat(X.entries[1].fails, "+"), "evidence+known")
+    eq(page().card.near[1].tipText, "too little data", "one word once")
+    -- Explore asks for Some evidence, not Solid: a Some resale with a sale under it is a steal
+    X.entries = { e("s", 10000, 30000, 49900, {}) }
+    setBox(page().atMost, "60")
+    eq(X.entries[1].x.rEv, "Some"); eq(#X.L.steals, 1, "Some evidence is enough in Explore")
   end)
   X.entries = real
   setBox(page().atMost, "60")
@@ -2078,6 +2088,8 @@ T("explore_v31_gates: each gate's long words from x, the worse of d0 and d1; evi
   eq(long("listed", { depth = 27, copies = 3, cls = "good" }), "too many listed: 27 of this item, 3 of this suffix")
   eq(long("price", { p = 53, base = 100 }), "53% of resale, over your At most 60%")
   eq(QF.gateWords("price", { p = 53, base = 100 }, { maxPct = 0.5 }, "long"), "53% of resale, over your 50% limit")
+  eq(QF.gateWords("price", { p = 120, base = 100 }, { maxPct = 0 }, "word"), "above resale", "At most 0: resale itself is the limit")
+  eq(QF.gateWords("price", { p = 120, base = 100 }, { maxPct = 0 }, "long"), "120% of resale: above resale")
   -- the left-out link counts evidence and known under one word
   fresh()
   local real = X.entries

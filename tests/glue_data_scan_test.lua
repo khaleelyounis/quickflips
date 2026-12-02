@@ -2492,6 +2492,16 @@ T("the judge's facts on the real Data path: reading, pets in the memo, depth / l
   local m = QF.sup.F
   ok(m.s["p:1234"] and m.s["p:1234"][m.d0], "the pet's d0 point")
   eq(QF.supplyOf("F", "p:1234").n, 3, "the pet's own supply, not 'nothing listed'")
+  -- a key with no gear group (the pet) takes the same facts: its listings low first, a cap from its own 7-day sales
+  local ip, b36p = QF.db.snap.F.i, C.b36
+  ip["p:1234"] = "0=" .. b36p(400 * 4) .. "," .. b36p(450 * 4) .. "," .. b36p(700 * 4)
+  QF.db.sales.F["p:1234"] = (today - 1) .. ":401," .. (today - 2) .. ":402," .. today .. ":403"
+  QF.fairChanged()
+  local fp = QF.fair("p:1234", nil, QF.ctx(), 400)
+  eq(fp.gear, false); eq(fp.j.lo1, 400); eq(fp.j.lo2, 450); eq(fp.j.depth, 3)
+  eq(fp.j.n7, 3); eq(fp.j.copyCap, 3, "3 sales in 7 days: a cap of 3, not 2")
+  ip["p:1234"], QF.db.sales.F["p:1234"] = nil, nil
+  QF.fairChanged()
   -- depth, lo1, lo2 and copies: every listing of the item, yours too, in token order (not sorted)
   local i, b36 = QF.db.snap.F.i, C.b36
   local was = i["60001"]

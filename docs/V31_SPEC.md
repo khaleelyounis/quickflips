@@ -1,6 +1,6 @@
 # QuickFlips Explore v3.1 and one judge (build spec)
 
-Status: written 2026-12-02 for ledger items 258 and 260-266. Item 259 (Sell keeps fair value) is a constraint: Sell is not touched. The bars are the settled v3.1 calibration, with item 266 replacing its evidence rule (262): **1 real sale is enough**. Every number below was measured on a copy of the owner's saved file (house F: snapshot 12-02 06:21, 10,038 judged entries, 8 history days, 2 days of seen sales). Code citations are `file:line` at HEAD `3f46b6d`. "**new**" marks anything that does not exist yet. "Decision:" lines are choices this spec makes where the ledger is silent; the owner can override them.
+Status: written 2026-12-02 for ledger items 258 and 260-267. Item 259 (Sell keeps fair value) is a constraint: Sell is not touched. The bars are the settled v3.1 calibration, with item 266 replacing its evidence rule (262): **1 real sale is enough**. Every number below was measured on a copy of the owner's saved file (house F: snapshot 12-02 06:21, 10,038 judged entries, 8 history days, 2 days of seen sales). Code citations are `file:line` at HEAD `3f46b6d`. "**new**" marks anything that does not exist yet. "Decision:" lines are choices this spec makes where the ledger is silent; the owner can override them.
 
 **What changes, in one paragraph.** A steal must rest on at least one real sale in 14 days, and its price and profit are judged against the sale value V = min(resale, newest such sale). Seven saturation bars leave out anything listed too deep, flooded, growing, sliding or failing for you, each held on the last scan's day and the scanned day before it. Search ideas come from market data alone and must pass a saturation cut; your flips only rank them. Snipe, Price check and the tooltip use the **same judge** as Explore (one pure function), so a star, a Good buy up to and an Explore steal always agree. Failing rows are never hidden: they say why in plain words. Sales are kept 14 days per item + suffix under a byte bound.
 
@@ -11,6 +11,7 @@ Status: written 2026-12-02 for ledger items 258 and 260-266. Item 259 (Sell keep
 - **P13:** a restricted call (`PlaceBid`, `PostItem`, `CancelAuction`, `StartCommoditiesPurchase`, `ConfirmPostItem`) sits alone in its button's OnClick with only pure reads; bookkeeping goes in PostClick; never pcall it. One click or key press = at most one server request or AH action. Nothing here adds a request.
 - No hooks on `C_AuctionHouse` or `AuctionHouseFrame`; Blizzard frames untouched; no new globals; no named frames. No Auctionator code, API or data.
 - Whole-scan work is time-sliced (5 ms per frame); no unit over 2 ms on the real file.
+  Limit (for the owner to accept, or to ask for the split): on the real file a few units pass 2 ms: the login job's first keys unit (the one-time ledger build, 8-9 ms), 54-76 of 30,842 Explore item units (2-10 ms: the first name of a large similar-items group computes the pass's fair memo; the v3 base had 28-34 such units) and Explore's show unit (refilter, cards, repaint: 19-22 ms, v3 accepted 16 ms). Every job still stops at its 5 ms check, so a frame runs over only by its last unit. Splitting these needs re-entrant memo builds, not a minimal change.
 - `Core.lua` stays pure (no WoW API; `tests/run.lua`'s purity test).
 - No other player's name in any file, test, fixture or output.
 - No authoring-tool markers anywhere; deliberate limits are commented `-- Limit: ...`; no temporary-folder paths in repo files. Plain short commit messages.
@@ -34,7 +35,7 @@ Status: written 2026-12-02 for ledger items 258 and 260-266. Item 259 (Sell keep
 | File | Change |
 |---|---|
 | `Core.lua` | **new** `C.BAR`, `C.IDEA`, `C.GATES`, `C.GATE_AT`, `C.saleEvidence`, `C.judgeX`, `C.goodBuyAt`, `C.growth`, `C.floorRatio`, `C.supplyDay`, `C.groupTrend`, `C.crowdedKey`, `C.ideaBars`, `C.salesBytes`, `C.salesCut`, `C.SALES_BYTES`. **Changed** `C.stealGate` (gates, order, `all`), `C.verdict` (judges by V through `C.judgeX` and `C.stealGate`; no hollow star), `C.ideaScore` (no `shown`), `C.salesPush` (14 days per item + suffix, optional `from`), `C.upkeep` (byte bound). `C.goodBuy`, `C.profit`, `C.resale`, `C.supply`, `C.sfxClass`, `C.ruler` unchanged. |
-| `Data.lua` | `keysOf` adds `depth`, `lo1`, `lo2`, `mineN`; `gearFair` and the non-gear branch of `QF.fair` add `f.j` (5.2); `QF.verdict` gains the market facts and an optional live resale; `QF.goodBuy` returns `g, gate, x` (a thin wrapper on `Core.goodBuyAt`); **new** `QF.gateWords(gate, x, rule, form)`; `QF.ruleOf` reads a saved `minEv = "Thin"` as Some; the login job gains the market phases moved from Explore (5.3) and the sales byte trim (13); the tooltip block (10); the `/qf opt` help words (8). |
+| `Data.lua` | `keysOf` adds `depth`, `lo1`, `lo2`, `mineN`; `gearFair` and the non-gear branch of `QF.fair` add `f.j` (5.2); `QF.verdict` gains the market facts and an optional live resale; `QF.goodBuy` returns `g, gate, x` (a thin wrapper on `Core.goodBuyAt`); **new** `QF.fairAtLow` (7.3); **new** `QF.gateWords(gate, x, rule, form)`; `QF.ruleOf` reads a saved `minEv = "Thin"` as Some; the login job gains the market phases moved from Explore (5.3) and the sales byte trim (13); the tooltip block (10); the `/qf opt` help words (8). |
 | `ExploreUI.lua` | Job phases `classes`, `classify`, `supply` move out (5.3); `flood`, `X.sup`, `X.tot` go (it reads `QF.sup`); `judgeName`, `gateOf`, `refilter`, `judgeLive` judge through `QF.verdict` / `Core.stealGate(e.x)`; the ideas pick is rewritten (12); new left-out words and near misses on the empty cards (11.4, 14). |
 | `Sniper.lua` | `judge` keeps its `QF.verdict` call; its loading override and `recount` key off the base, not `f.v` (8); rejudges on `QF.onMarket`; the chat line says "% of resale". |
 | `UI.lua` | Snipe's reason, meta, verdict and closest words come from `QF.gateWords`; heads "Resale" / "% resale" and their tooltips; the star cell is empty on failing rows; the vchip takes a noun (8); the thin-evidence link and the editor's Thin choice go (7.1). The ruler and `ZONE_TIPS` stay on fair value. |
@@ -66,7 +67,7 @@ Price and profit are judged against V: price <= At most x V (At most 0 = at most
 In `gearFair` (Data.lua:659), after `f.rIn` / `f.r` / `f.rEv` (Data.lua:723-726): `lists = { own.keys[s].outs }`, plus `items[i][s].outs` for every similar item `i >= 2` when `s ~= "0"`. In the non-gear branch (Data.lua:752): one list built from `Core.salesList(db.sales[house][hk], today)` (each as `{ out = "seen", t = d * 86400, ask = p }`) and `c.outs` sold entries of the item. `from = today - 13`, `from7 = today - 6`.
 
 ### 4.4 Measured (house F, default rule 60% / 1g)
-- Of 521 underpriced listings: vendor 154, suffix 116, unknown 19, **too little data 189**, price 40, profit 2, **shown 1**.
+- Of 521 underpriced listings: vendor 154, suffix 117, unknown 19, **too little data 188**, price 40, profit 2, **shown 1**. (Before 267 these read suffix 116 and too little data 189: Petrified Band, an Uncommon ring with no suffix, now fails `suffix` first.)
 - The one steal: **Wanderer's Cloak of Holy Wrath** (cloth, Uncommon, level 48) at 2g 91s; R 4g 89s (term `sim`); no sale of its own key, 1 sale of "of Holy Wrath" on 1 similar item; V 4g 89s; 9 listed, 1 copy; supply too thin to judge (calm); growth 0.46 / 0.22; floor 1.05 / 1.09.
 - 12 eligible keys have 3+ distinct own-key sales; none is at <= 60% of its V. That is why the calibration's E-item rule (3 sales) gave 0 and 266 gives 1.
 - Similar-item sales for suffixed Rare and Epic keys: 8 such entries on the real file (7 Green Lens variants and Phasing Boots of Nature Resistance), with 0 same-suffix sales on similar items, so allowing that path changes nothing today.
@@ -134,7 +135,7 @@ Today `ExploreUI.lua` builds the suffix classes (`UNIT.classes`, `UNIT.classify`
 |---|---|---|---|
 | 1 | `reading` | `ready == false` | the memo is building (5.3) |
 | 2 | `vendor` | `vendor and p <= 1.25 * vendor` | v3 |
-| 3 | `suffix` | `cls == "horrible"`, or `q < 3 and cls == "mid"` | v3 |
+| 3 | `suffix` | `cls == "horrible"`, or `q < 3 and cls` is `"mid"` or `"none"` (no suffix) | v3, 267 |
 | 4 | `unknown` | `q < 3 and cls == "unknown"` | v3 |
 | 5 | `evidence` | `not r or rEv` under Some `or not V` | 4.1 |
 | 6 | `price` | `p > (maxPct > 0 and maxPct or 1) * V` | the rule |
@@ -150,7 +151,7 @@ A nil measure passes its bar (too few days to compute it; `known` is what refuse
 
 **Hysteresis**: `flooded`, `growing` and `sliding` must hold on today's snapshot day `d0` **and** `d1`, the newest scanned day before it (5.3). `known` is d0 only. `d0` is the day of the house's fresh snapshot, not the calendar day. No scanned day before `d0`: the d1 measures are nil and pass (a first scan is judged on `d0` alone; `known` still refuses thin supply history).
 
-**S-slide leaves the listing out**: `slide0 = C.floorRatio(floorNow, s0.lows)` with `floorNow = (p and p == lo1) and lo2 or lo1` (the item's low now without this one copy; a live price under the snapshot's low is not in it, so `lo1` stays). `p` nil: `lo1`. On `d1` the day's own `min` is used: `slide1 = s1.floorR`, **except when `p and s1.min and p <= s1.min`**: then `slide1 = nil` (passes). Auctions run 12-48 h, so the judged copy may be d1's low, and `db.h` keeps only `min` and `med` per day, so d1's low without that copy cannot be known. On the real file 1,097 of 10,038 entries have a d1 low equal to their price; 29 of them failed `sliding` on d1 alone, none of which is otherwise a steal. Limit: a slide shown only by that copy on d1 is missed; d0 still checks it without the copy.
+**S-slide leaves the listing out**: `slide0 = C.floorRatio(floorNow, s0.lows)` with `floorNow = lo1`, or `lo2` when `p == lo1` (the item's low now without this one copy; a live price under the snapshot's low is not in it, so `lo1` stays). A lone copy has no `lo2`: floorNow is nil and `slide0` passes (an `(p == lo1) and lo2 or lo1` expression would give `lo1` back, the copy judging itself). `p` nil: `lo1`. On `d1` the day's own `min` is used: `slide1 = s1.floorR`, **except when `p and s1.min and p <= s1.min`**: then `slide1 = nil` (passes). Auctions run 12-48 h, so the judged copy may be d1's low, and `db.h` keeps only `min` and `med` per day, so d1's low without that copy cannot be known. On the real file 1,097 of 10,038 entries have a d1 low equal to their price; 29 of them failed `sliding` on d1 alone, none of which is otherwise a steal. Limit: a slide shown only by that copy on d1 is missed; d0 still checks it without the copy.
 
 **No exceptions**: v3's "a flooded idea shows with 10 own flips" is removed (12.3); no gate has an override.
 
@@ -188,6 +189,8 @@ Builds `o` as today plus `r`, `nosfx = f.name == "?"` (gearFair's grouped case, 
 3. `o.vendor and g <= C.BAR.vendor * o.vendor`: `nil, "vendor"`. Else `g`.
 
 `QF.goodBuy` is a thin wrapper: no `f.v` -> nil (no line, as today); else it builds `o` as `QF.verdict` does (terms, `vendor`, `m`), `x = Core.judgeX(f.j, nil, {}, o)`, and returns `Core.goodBuyAt(x, rule, o)` plus `x`. The tooltip's Resale line and Price check's "Resale X" words read `x.base` / `x.V` / `x.r` from it and never recompute V.
+
+With no price (the tooltip, Price check with no price typed) the `f` it gets is **`QF.fairAtLow(hk, id, c, fx)`**: `QF.fair` at the cheapest listed copy (`f.rIn.next` of the price-free `f`), so that copy is left out of its own next copy, as Explore and Snipe judge a listing. Without it the next-copy term is the cheapest copy itself: on the real file the steal's tooltip read Resale 2g 90s and Good buy up to 1g 42s while Explore had 4g 89s and 2g 93s. The tooltip's Fair value line stays price-free.
 
 So Good buy up to = the lower of At most x V and (V after the cut - lost deposit - Min profit), rounded down to silver, and none, with its reason, when any price-free gate fails. The vendor test needs `g`, so it is reported after the price-free gates (the only place the order differs from `C.GATES`).
 
@@ -375,24 +378,28 @@ One gate per call: `gate` a name from `C.GATES`, `x` the judge's facts (`v.x`, `
 |---|---|---|
 | reading | reading your last scan | reading your last scan: judged when it ends |
 | vendor | vendor price | a vendor pays 1g 20s, about this price |
-| suffix | bad suffix / average suffix | a bad suffix for plate / an average suffix for plate (Uncommon items need a good one) |
+| suffix | bad suffix / average suffix / no good suffix | a bad suffix for plate / an average suffix for plate (Uncommon items need a good one) / no suffix: Uncommon items need a good one |
 | unknown | too little suffix data | too little data on this suffix for plate |
 | evidence | too little data | by cause, from `x`: no `x.r` -> "no resale value"; `x.rEv` under Some -> "the resale rests on thin data"; else "no sale of this item + suffix, or of this suffix on similar items, in 14 days" (no suffix: "no sale of this item in 14 days") |
 | price | Explore: over your At most; a saved search or the default: over your 50% limit | 53% of resale, over your At most 50% / over your 50% limit (At most 0: "above resale") |
 | profit | Explore: under your Min profit; a saved search or the default: under your 1g minimum | only +40s profit, under your Min profit 1g / under your 1g minimum |
-| known | too little data | too few days of supply history (no fresh snapshot: "no scan in the last 3 days") |
+| known | too little data | too few days of supply history |
 | listed | too many listed | too many listed: 27 of this item, 3 of this suffix |
 | flooded | flooded | flooded, 1.4x usual supply |
 | growing | supply growing | supply growing, 1.8x in 2 days |
 | sliding | prices sliding | prices sliding, 12% under usual |
 | yours | yours did not sell | yours did not sell this week |
+**No scan in the last 3 days** (`x.fresh == false`): `unknown`, `evidence` and `known` all read "no recent scan" / "no scan in the last 3 days". Without a fresh snapshot the suffix classes, the supply memo and gear's fair values are gone, so the missing scan is the one cause; naming "too little suffix data" or "too little data" would send the player looking for data instead of a Scan. `vendor` and `suffix` keep their words (a vendor price and a missing suffix are still true).
+
+267 sits in the shared judge, so Uncommon gear with no suffix never stars in Snipe or Price check either: "No good suffix" there too.
+
 Numbers in long forms come from `x` (the worse of d0 and d1 for flooded, growing, sliding). Pool words as v3 12.3. Explore's box names (At most, Min profit) appear only with `rule.src == "explore"`; Snipe's editor fields are "Price at most" / "Profit at least" and Price check has no boxes, so they get the limit itself.
 
 ### 14.2 Snipe and Price check reason words
 `minev`: "Some evidence: you ask Solid"; `noprice`: `QF.fairWhy(f)`; `nosfx`: "Suffix not known yet" (Snipe) / today's "for any suffix: pick one" (Price check); `loading`: "Loading name...".
 
 ### 14.3 Explore count words (left-out link tooltip, "No steals" card)
-vendor "at the vendor price" · suffix "with a bad or average suffix" · unknown "with too little suffix data" · evidence + known "with too little data" · price + profit "not cheap against resale" · listed "with too many listed" · flooded "flooded" · growing "with supply growing" · sliding "with prices sliding" · yours "where yours did not sell". Expected today: "520 of 521: 154 at the vendor price, 116 with a bad or average suffix, 19 with too little suffix data, 189 with too little data, 42 not cheap against resale".
+vendor "at the vendor price" · suffix "with a bad, average or no suffix" · unknown "with too little suffix data" · evidence + known "with too little data" · price + profit "not cheap against resale" · listed "with too many listed" · flooded "flooded" · growing "with supply growing" · sliding "with prices sliding" · yours "where yours did not sell". Expected today: "520 of 521: 154 at the vendor price, 117 with a bad, average or no suffix, 19 with too little suffix data, 188 with too little data, 42 not cheap against resale". Snipe's "No deals" card uses the same words (UI.lua).
 
 ### 14.4 Idea bar words
 sales "N sales seen on K items (10 on 8 needed)" or "sales on 1 day (2 needed)" · sellthrough "sells 0.6x as fast as the market" · deals "1 bargain, on 1 day (2 on 2 days needed)" or "bargains worth under 1g" · flooded "21% of its listings flooded" · supply "supply 1.3x usual" · growing "supply growing" · sliding "prices sliding" · listed "68% of listings on crowded items".
@@ -535,13 +542,13 @@ Line 10: "- adds Fair value, Resale and Good buy up to lines to item tooltips,";
 3. Click a failing row: the verdict line's long reason; Buy behaves as before.
 4. Snipe editor: "Price at most N% of resale", Evidence at least offers Some and Solid only.
 5. Price check: the steal from Explore gives the same verdict and profit; type a price over your limit: "Not a deal: over your 60% limit." (hover the line for "N% of resale, over your 60% limit"); no price: "Resale X: good buy up to Y" or "no good buy: <reason>".
-6. Tooltip over the same item in bags: Resale line; Good buy up to matches Price check under the default rule; over a Snipe row, its search's numbers.
+6. Tooltip over the same item in bags: Resale line; Good buy up to matches Price check with no price typed under the default rule (both judge the cheapest listed copy, 7.3) and, for the Explore steal, Explore's Good buy up to (2g 93s on today's data); over a Snipe row, its search's numbers.
 7. Explore Steals: expected 1 (Wanderer's Cloak of Holy Wrath on today's data); its reason line names the newest sale; Show the ones left out: each new reason appears somewhere (short on the row, long on hover).
 8. Set At most to 30: no steals. If any underpriced listing is still left out by a check, the card gives the counts and up to 3 closest with reasons; if only the boxes keep listings out, it says "N listings under fair value, none at At most 30% ...: lower them to see more." (no closest).
 9. Search ideas: "No search ideas yet" with 3 closest groups and why (expected on today's data); after more scan days, cards may appear: none flooded.
 10. Ledger: still "fair value" on its chips.
 11. Sell: same words and fair-value model, no resale anywhere; on busy items the suggestion may move a little as more sales are kept (13.6).
-12. Do not scan for 3 days (or use a copy of the saved file with an old scan): nothing stars in Snipe, Price check or the tooltip; rows say "too little data", hover "no scan in the last 3 days". Scan once: stars return.
+12. Do not scan for 3 days (or use a copy of the saved file with an old scan): nothing stars in Snipe, Price check or the tooltip; rows say "No recent scan" (hover "no scan in the last 3 days"), or an earlier reason such as "Vendor price" or "No good suffix"; the tooltip says "none: no recent scan". Scan once: stars return.
 13. Sizes 100, 115, 130%: nothing overlaps or spills in any tab.
 14. `/qf stats` after a day: sales grow past 10 per item; the file size line is printed.
 

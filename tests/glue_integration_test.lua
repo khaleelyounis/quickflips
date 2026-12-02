@@ -1649,8 +1649,25 @@ T("price check: the answer repaints live and arms Snipe's Buy on your suffix onl
   clearLive()
   pprice("2", "69", "69")
   penter("Lofty Legguards of the Defender")
-  click(pc().check)
-  answer({ res(LOFTY, "of the Beast", 30000), res(LOFTY, "of the Defender", 31000), res(LOFTY, "of Magic", 60000) })
+  -- a newer sale under the listing's resale: the status names V, the value it was judged on, not the resale
+  local realFair = QF.fair
+  QF.fair = function(hk, id, c, price, fx) -- the listing's judgement only; a copy, so no memo keeps it
+    local f = realFair(hk, id, c, price, fx)
+    if price ~= 31000 or not (f and f.j) then return f end
+    local g, j = {}, {}
+    for k, v in pairs(f) do g[k] = v end
+    for k, v in pairs(f.j) do j[k] = v end
+    j.newest, g.j = 48050, j
+    return g
+  end
+  local fine, err = pcall(function()
+    click(pc().check)
+    answer({ res(LOFTY, "of the Beast", 30000), res(LOFTY, "of the Defender", 31000), res(LOFTY, "of Magic", 60000) })
+    eq(plain(pc().status.__text), "Checked: 3 listings, 3 suffixes. Buy is ready in Snipe at 3g 10s 00c: resale 4g 80s without it.",
+      "over the Good buy up to above (the page's fair value counts the listing): what it was judged on, V floored to silver")
+  end)
+  QF.fair = realFair
+  if not fine then error(err, 0) end
   eq(QF.snipe.target and QF.snipe.target.buyout, 31000, "the Defender, not the cheaper Beast")
   eq(QF.snipe.opened.seen.n, 1, "only your suffix counted")
   local LS = pc().listed
@@ -1658,8 +1675,6 @@ T("price check: the answer repaints live and arms Snipe's Buy on your suffix onl
   local r1 = LS.sfxRows[1]
   eq(plain(r1.name.__text), "of the Defender", "your suffix first"); ok(gold(r1.name), "in gold")
   eq(r1.cells[1].__text .. " " .. r1.cells[2].__text, "×1 3g 10s")
-  eq(plain(pc().status.__text), "Checked: 3 listings, 3 suffixes. Buy is ready in Snipe at 3g 10s 00c: resale 4g 87s without it.",
-    "over the Good buy up to above (the page's fair value counts the listing): what it was judged on")
   eq(pshown(pc().buyLink), true, "Buy it in Snipe >")
   eq(PS().f.key and PS().f.key.n, 1, "the fair value read again, with the answer's Defender")
   local s0 = sent()

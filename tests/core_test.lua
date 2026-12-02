@@ -620,6 +620,8 @@ T("verdict: star, price, profit, minev, no price, vendor flips, sort keys (again
   eq(ab.why, "price", "above V: At most 0 is V itself"); eq(ab.rank, 3)
   eq(C.verdict(26969, { v = 69900, ev = "Some", j = jx(69900) }, { minEv = "Solid" }, LOFTY_O).why, "minev")
   eq(C.verdict(26969, { v = 69900, ev = "Solid", j = jx(69900, { rEv = "Solid" }) }, { minEv = "Solid" }, LOFTY_O).star, "full")
+  local nb = C.verdict(26969, { v = 69900, ev = "Some", j = jx(nil, { newest = false }) }, PLATE, LOFTY_O)
+  eq(nb.why, "evidence"); eq(nb.rank, 4, "a fair value but no resale or sale: no base, ranked with the unpriced"); eq(nb.sort, 26969)
   local np = C.verdict(500, { why = "none" }, PLATE, LOFTY_O)
   eq(np.rank, 4); eq(np.why, "noprice"); eq(np.sort, 500); eq(np.pct, nil); eq(np.profit, nil)
   local fl = C.verdict(26969, { why = "none" }, PLATE, { cut = 0.05, deposit = 0, vendor = 30000 })
@@ -2407,6 +2409,12 @@ T("supplyDay: no scan, nothing listed, ratio, growth, floorR, known, min", funct
   eq(s3.ratio, nil, "3 prior days"); eq(s3.known, false, "3 prior with n 10"); eq(s3.floorR, 0.9, "3 lows")
   thin[101].n = 9; eq(C.supplyDay(thin, tot, 101).known, true, "n 9")
   thin[97] = { n = 10, min = 100 }; thin[101].n = 10; eq(C.supplyDay(thin, tot, 101).known, true, "4 prior days")
+  -- no ratio (none listed on the prior days), 10 listed now: known by the 4 prior days alone; a day with no scan is no prior day
+  local zero, zt = { [101] = { n = 10, min = 90 } }, { [101] = 1000 }
+  for d = 97, 100 do zero[d], zt[d] = { n = 0 }, 1000 end
+  local z = C.supplyDay(zero, zt, 101)
+  eq(z.ratio, nil); eq(z.known, true, "exactly 4 prior days")
+  zt[97] = nil; eq(C.supplyDay(zero, zt, 101).known, false, "a point on a day with no scan does not count")
   local two = { [99] = { n = 1, min = 100 }, [100] = { n = 1, min = 100 }, [101] = { n = 1, min = 50 } }
   eq(C.supplyDay(two, tot, 101).floorR, nil, "2 lows")
 end)
@@ -2446,7 +2454,7 @@ T("ideaBars_bounds: each bar on both sides; flips never save a group; L 0", func
   eq(#fails(), 0); eq((C.ideaBars(B(), 0.1, 2)), true)
   eq(bar("sales", { S = 9 }), true); eq(bar("sales", { S = 10 }), false)
   eq(bar("sales", { skeys = 7 }), true); eq(bar("sales", { skeys = 8 }), false)
-  eq(C.needDays(2), 2); eq(C.needDays(7), 4); eq(C.needDays(14), 8)
+  eq(C.needDays(2), 2); eq(C.needDays(7), 4); eq(C.needDays(14), 8); eq(C.needDays(5), 3, "4/7 of 5 rounds to 3")
   local d3 = { [1] = true, [2] = true, [3] = true }
   eq(bar("sales", { sdays = d3 }, nil, 4), true, "needDays - 1"); d3[4] = true; eq(bar("sales", { sdays = d3 }, nil, 4), false)
   eq(bar("sellthrough", {}, 0.2 / 0.999), true, "0.999x"); eq(bar("sellthrough", {}, 0.2), false, "1.0x")
@@ -2483,6 +2491,7 @@ T("salesCut: nil under the cap; the oldest day whose days to today fit; today al
   eq(C.salesCut({ [100] = 10, [101] = 10 }, 20, 101), nil)
   eq(C.salesCut({ [98] = 10, [100] = 10, [101] = 10 }, 25, 101), 100); eq(C.salesCut({ [98] = 10, [100] = 10, [101] = 10 }, 29, 101), 100)
   eq(C.salesCut({ [99] = 5, [101] = 30 }, 20, 101), 101, "today alone over: today")
+  eq(C.salesCut({ [99] = 5, [100] = 5, [101] = 5 }, 10, 101), 100, "exactly the cap fits")
   local by = C.salesBytes("100:5000,100:7000:b1,101:9", {})
   eq(by[100], 9 + 12); eq(by[101], 6)
 end)

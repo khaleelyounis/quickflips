@@ -2039,5 +2039,32 @@ T("explore_under_hover_no_loop: hovering an Underpriced row that is not selected
   r.__scripts.OnLeave(r)
 end)
 
+T("explore_under_hover_repaints: hovering a row that is not selected gives it the fresh fair value and repaints its cells", function()
+  under("9005|0")
+  local v0 = entry(MONKEY).v
+  W.time = NOW + 6 * 3600 + 1
+  QF.fairChanged()
+  local cut = QF.db.snap.F.i["9001"]
+  QF.db.live.F["9001"] = { ["of the Monkey"] = W.time .. ":2:40000,41000" }
+  QF.fairChanged()
+  X.at = W.time
+  click(tab("Snipe")); click(tab("Explore")); pump()
+  local r
+  for _, row in ipairs(shownRows(page().under)) do if row.item.key == MONKEY then r = row end end
+  ok(r, "Monkey shown")
+  ok(not r.sel.__shown, "Monkey not selected")
+  local e = r.item
+  eq(e.v, v0, "stale before the hover")
+  tipOf(r)
+  ok(e.v ~= v0, "the hover took the fresh v: " .. e.v)
+  eq(plain(r.cells[3].__text), m(e.v), "and repainted the row")
+  r.__scripts.OnLeave(r)
+  QF.db.live.F["9001"] = nil
+  QF.db.snap.F.i["9001"] = cut
+  W.time = NOW
+  QF.fairChanged()
+  click(tab("Explore"))
+end)
+
 print(("glue_explore_test: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

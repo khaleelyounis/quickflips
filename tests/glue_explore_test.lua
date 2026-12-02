@@ -47,7 +47,9 @@ function M.SetScript(f, k, fn) f.__scripts[k] = fn end
 function M.GetScript(f, k) return f.__scripts[k] end
 function M.GetParent(f) return f.__parent end
 function M.Show(f) if not f.__shown then f.__shown = true; if f.__scripts.OnShow and M.IsVisible(f) then f.__scripts.OnShow(f) end end end
-function M.Hide(f) if f.__shown then f.__shown = false; if f.__scripts.OnHide then f.__scripts.OnHide(f) end end end
+function M.SetOwner(f, owner) f.__owner = owner end -- the game: owned from SetOwner until Hide
+function M.IsOwned(f, owner) return f.__owner == owner end
+function M.Hide(f) f.__owner = nil; if f.__shown then f.__shown = false; if f.__scripts.OnHide then f.__scripts.OnHide(f) end end end
 function M.SetShown(f, v) if v then M.Show(f) else M.Hide(f) end end
 function M.IsShown(f) return f.__shown end
 function M.Enable(f) f.__enabled = true end
@@ -2023,5 +2025,19 @@ T("explore_late_name_dirty_old_rows: a name arriving while a dirty run re-judges
   eq(fs0, ",2,", "nameless"); ok(still, "the old row still shown")
   eq(fs, ",", "the old row's Name text tested with the late name")
 end)
+T("explore_under_hover_no_loop: hovering an Underpriced row that is not selected repaints it once; the repaint re-opening that row's tooltip does not repaint again", function()
+  local sel = under(MONKEY)
+  local r
+  for _, row in ipairs(shownRows(page().under)) do if row ~= sel then r = row end end
+  ok(r, "a second row")
+  local tip = tipOf(r) -- in the game this looped until the stack overflowed
+  ok(tip:find("Sends nothing", 1, true), "its tooltip: " .. tip)
+  ok(G.GameTooltip:IsOwned(r), "the hovered row owns the tooltip")
+  r.__scripts.OnLeave(r)
+  ok(not G.GameTooltip:IsOwned(r), "and not after it leaves")
+  ok(tipOf(r):find("Sends nothing", 1, true), "a second hover works too")
+  r.__scripts.OnLeave(r)
+end)
+
 print(("glue_explore_test: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

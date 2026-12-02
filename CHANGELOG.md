@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1 - 2026-12-02
+
+- Fixed: hovering a row in Explore > Underpriced could freeze the tab with a "stack overflow" Lua error.
+- README.txt inside the zip names the download link for new versions.
+
 ## 0.3.0 - 2026-12-01
 
 - New Price check tab (replaces Market): type any item from your scans, pick its suffix and a price, press Enter, and see the verdict, Good buy up to, the fair value and where it comes from, how much the price moves, how fast it sells, how crowded it is, what is listed and your own history with it.
@@ -10,7 +15,6 @@
 - The login summary counts stale lots and points to Ledger > Unsold; the Ledger card's tooltip shows what you spent today against your daily cap.
 - Explore stays smooth when many item names load at once: it refreshes once per frame and keeps its saved-search matches up to date.
 - After updating, run one Scan so Price check knows item names.
-- README.txt inside the zip names the download link for new versions.
 
 ## 0.2.0 - 2026-12-01
 

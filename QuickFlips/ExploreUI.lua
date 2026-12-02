@@ -1083,6 +1083,7 @@ local function cardOf(p)
   return c
 end
 
+local tipBusy -- the repaint below re-opens this same tooltip (UI.lua box.refresh), which must not repaint again
 local function idleTip(e, r) -- the Underpriced row's own tooltip (8.6)
   local lf = (V.sel.under == e.key and e.live) or liveFair(e)
   local f = lf.f
@@ -1093,7 +1094,9 @@ local function idleTip(e, r) -- the Underpriced row's own tooltip (8.6)
   if e.n >= 2 then GameTooltip:AddLine(e.n .. " listed by other sellers", 1, 1, 1, true) end
   if hasSearches() and e.fs == "," then GameTooltip:AddLine(notInWhy(e), 1, 1, 1, true) end
   GameTooltip:AddLine("Click to see it below. Sends nothing.", 0.76, 0.74, 0.7, true)
-  if r and V.sel.under ~= e.key then P.under.refresh() end -- its cells at the fresh value
+  if r and not tipBusy and V.sel.under ~= e.key then -- its cells at the fresh value
+    tipBusy = true; P.under.refresh(); tipBusy = false
+  end
   return true
 end
 

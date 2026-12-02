@@ -564,6 +564,7 @@ local function lmedian(list) -- unfloored (the values are logarithms)
   local s = sortedCopy(list)
   return n % 2 == 1 and s[(n + 1) / 2] or (s[n / 2] + s[n / 2 + 1]) / 2
 end
+C.medianRaw = lmedian -- unfloored, the mean of the middle two; nil for an empty list
 
 local function shrink(m, n, prior, K)
   if not m then return prior end
@@ -1576,26 +1577,7 @@ function C.sellNearby(o)
   return { g1 = g1, g3 = g3, total = g1.n + g3.listings }
 end
 
--- Explore (docs/V2_PHASE5_SPEC.md 6) ---------------------------------------------------------------------
--- The 5-level band: required level when known (> 0), else item level, else nil. Returns lo, hi, kind.
-function C.exploreBand(req, ilvl)
-  local x, kind = req and req > 0 and req or nil, "req"
-  if not x then x, kind = ilvl and ilvl > 0 and ilvl or nil, "ilvl" end
-  if not x then return nil end
-  local b = x - x % 5
-  return math.max(1, b), b + 4, kind
-end
-
--- An idea's group: "class.sub.slot.quality.band" (sub for armor and weapons, slot for armor with Robe as Chest, band
--- lo, "i" .. lo for item level, "-" for none). Returns the key and the band.
-function C.exploreGroupKey(fx)
-  local gear, armor = fx.class == 4 or fx.class == 2, fx.class == 4
-  local inv = armor and (fx.inv == 20 and 5 or fx.inv) or 0
-  local lo, hi, kind = C.exploreBand(fx.req, fx.ilvl)
-  local band = not lo and "-" or kind == "req" and lo or ("i" .. lo)
-  return fx.class .. "." .. (gear and fx.sub or 0) .. "." .. (inv or 0) .. "." .. (fx.q or 0) .. "." .. band, lo, hi, kind
-end
-
+-- Explore (docs/V3_EXPLORE_SPEC.md) ----------------------------------------------------------------------
 -- Would saved search s return listing it = { class, sub, inv, q, req, ilvl, sfx, name }? q: the search as Snipe sends
 -- it ({ classes = itemClassFilters, qualities = set, minLevel, maxLevel }). true, or false and the failing step: type,
 -- quality, level (as sent), name (Name has, plain and case-blind; an unknown name passes), ilvl, suffix (Snipe's own).
@@ -1613,128 +1595,93 @@ function C.searchFinds(s, q, it)
   return true
 end
 
--- Armor's Type: Cloth .. Shields as themselves, every other subclass Jewelry & other (0).
-local function armorType(sub) return C.TYPE_NAMES[sub] and sub or 0 end
 
--- The ideas among Explore's entries (cheapest other listing at or under fair, Some+): at most F.maxPct of fair and
--- F.minProfit profit (entry.gain - entry.p), then quality, type (F.cls, F.sub; armor's Jewelry & other holds every
--- other subclass), slot (Robe as Chest), required level (unknown is out once set), suffix ("0": none), Like (a ",i,"
--- found by that search, or "flipped": F.flipped[key]). Profit order, then key; unsorted: in the entries' order (a
--- caller that sorts or groups them itself skips the sort: over every candidate it is most of a refilter's time).
-function C.exploreFilter(entries, F, unsorted)
-  local out = {}
-  for _, e in ipairs(entries) do
-    if e.p <= F.maxPct * e.v and e.gain - e.p >= F.minProfit and (e.q or 0) >= (F.qmin or 0)
-      and (not F.cls or (e.class == F.cls and (F.sub == nil or (e.class == 4 and armorType(e.sub) or e.sub) == F.sub)))
-      and (not F.inv or (e.inv == 20 and 5 or e.inv) == F.inv)
-      and (not (F.reqLo or F.reqHi) or (e.req and e.req >= (F.reqLo or 0) and e.req <= (F.reqHi or math.huge)))
-      and (not F.sfx or (F.sfx == "0" and e.sfx == nil) or e.sfx == F.sfx)
-      and (not F.like or (F.like == "flipped" and (F.flipped or {})[e.key]) or (F.like ~= "flipped" and e.fs:find(F.like, 1, true))) then
-      out[#out + 1] = e
-    end
+-- Resale value (rule R, 4.4): what a copy bought now relists and sells for. t = { fair, sale, ns, salesFrom, next,
+-- better, sim } in copper (fair: whole silver). min(fair, median sale, next copy - 1s); with no solid sales (3 or more
+-- of this item + suffix) the cheapest same-or-better suffix and the same suffix on similar items, each - 1s, cap it
+-- too. Whole silver and the term that set it (a tie keeps the earlier term), or nil (none, or under 1s).
+function C.resale(t)
+  if not (t and t.fair) then return nil end
+  local r, term = t.fair, "fair"
+  local function cap(v, name) if v and v < r then r, term = v, name end end
+  cap(t.sale, "sales"); cap(t.next and t.next - 100, "next")
+  if not (t.sale and t.salesFrom == "item" and t.ns >= 3) then
+    cap(t.better and t.better - 100, "better"); cap(t.sim and t.sim - 100, "sim")
   end
-  if unsorted then return out end
-  table.sort(out, function(a, b)
-    local x, y = a.gain - a.p, b.gain - b.p
-    if x ~= y then return x > y end
-    return a.key < b.key
-  end)
-  return out
+  r = C.floorSilver(math.floor(r))
+  if r <= 0 then return nil end
+  return r, term
 end
 
--- Where the flips are: one group per e.g { g, n, total, ideas (profit order), notIn (fs ","), best }, most total first.
-function C.exploreGroups(ideas)
-  local by, out = {}, {}
-  for _, e in ipairs(ideas) do
-    local g = by[e.g]
-    if not g then
-      g = { g = e.g, n = 0, total = 0, ideas = {}, notIn = 0 }
-      by[e.g], out[#out + 1] = g, g
-    end
-    g.n, g.total = g.n + 1, g.total + (e.gain - e.p)
-    g.ideas[#g.ideas + 1] = e
-    if e.fs == "," then g.notIn = g.notIn + 1 end
-  end
-  for _, g in ipairs(out) do g.best = g.ideas[1] end
-  table.sort(out, function(a, b)
-    if a.total ~= b.total then return a.total > b.total end
-    return a.g < b.g
-  end)
-  return out
+-- A suffix's class in its pool (5.3): by its sale ratio with 5 or more sales, else by its ask factor with 20 or more
+-- samples, else unknown.
+function C.sfxClass(ns, sr, factor, nf)
+  if ns >= 5 and sr then return sr >= 0.8 and "good" or sr < 0.4 and "horrible" or "mid" end
+  if factor and nf >= 20 then return factor >= 1.1 and "good" or factor < 0.75 and "horrible" or "mid" end
+  return "unknown"
 end
 
--- A price gap in one item + suffix: the cheapest k (1-3) at most 60% of the next listing, which is within 110% of
--- fair; relist 1s under it; profit = k x (relist less the cut and one lost deposit) - what the k cost. The k with
--- the most profit at or over minProfit: { k, buy, next, relist, profit }, or nil.
-local PS = { "p", "p2", "p3", "p4" } -- no table per call: refilter tries every candidate
-function C.priceGap(e, cut, minProfit)
-  local best
-  for k = 1, 3 do
-    local nx = e[PS[k + 1]]
-    if not nx then break end
-    if e[PS[k]] <= 0.6 * nx and nx <= 1.1 * e.v then
-      local relist, buy = nx - 100, 0
-      for i = 1, k do buy = buy + e[PS[i]] end
-      local profit = k * (math.floor(relist * (1 - cut)) - e.dep) - buy
-      if profit >= minProfit and (not best or profit > best.profit) then
-        best = { k = k, buy = buy, next = nx, relist = relist, profit = profit }
-      end
-    end
-  end
-  return best
+-- Same or better (5.5): by the type's ask factor when this suffix has one, else by class (unknown and none rank nothing).
+C.SFX_RANK = { good = 2, mid = 1, horrible = 0 }
+function C.sameOrBetter(myF, theirF, myCls, theirCls)
+  if myF then return theirF ~= nil and theirF >= myF end
+  local a, b = C.SFX_RANK[myCls], C.SFX_RANK[theirCls]
+  return a ~= nil and b ~= nil and b >= a
 end
 
--- Sells fast: sales = { { d, p, g, own } }; days = today - the oldest scan-seen sale's day + 1 (your own only when no
--- scan-seen sale is left), clamped 1-14, for every group. Groups { g, n, perDay, typical, days, words }, by per day,
--- then n, then g.
-function C.sellsFast(sales, today)
-  local seen, own
-  for _, s in ipairs(sales) do
-    if s.own then own = math.min(own or s.d, s.d) else seen = math.min(seen or s.d, s.d) end
-  end
-  local first = seen or own
-  local days = first and math.max(1, math.min(14, today - first + 1)) or 1
-  local by, out = {}, {}
-  for _, s in ipairs(sales) do
-    local g = by[s.g]
-    if not g then
-      g = { g = s.g, n = 0, prices = {} }
-      by[s.g], out[#out + 1] = g, g
-    end
-    g.n = g.n + 1
-    g.prices[g.n] = s.p
-  end
-  for _, g in ipairs(out) do
-    g.perDay, g.typical, g.days = g.n / days, C.median(g.prices), days
-    local m = g.n .. (g.n == 1 and " sale" or " sales") .. " seen in " .. days .. (days == 1 and " day" or " days")
-    g.words = g.perDay >= 1 and ("about " .. math.floor(g.perDay + 0.5) .. " a day (" .. m .. ")") or m
-  end
-  table.sort(out, function(a, b)
-    if a.perDay ~= b.perDay then return a.perDay > b.perDay end
-    if a.n ~= b.n then return a.n > b.n end
-    return a.g < b.g
-  end)
-  return out
+-- Suffix pools (5.1): armor by its subclass, weapons by role; other weapons (fishing poles, misc) have none.
+C.WEAPON_ROLE = { [0] = "1H", [4] = "1H", [7] = "1H", [13] = "1H", [15] = "1H", [1] = "2H", [5] = "2H", [6] = "2H", [8] = "2H",
+  [10] = "staff", [2] = "ranged", [3] = "ranged", [16] = "ranged", [18] = "ranged", [19] = "wand" }
+function C.sfxPool(class, sub)
+  if class == 4 and sub then return "4." .. sub end
+  if class == 2 and C.WEAPON_ROLE[sub] then return "W." .. C.WEAPON_ROLE[sub] end
 end
 
--- "Not in your searches": what search s wants at the step it failed (6.4), for "Closest: your Plate search, which
--- wants <words>".
-function C.searchWants(s, step)
-  if step == "type" then return "other types or slots" end
-  if step == "quality" then
-    local q, run = qualityRun(s)
-    return run and (QNAMES[q[1]] .. " or better") or andList(names(q, QNAMES), "or")
-  end
-  local function range(lo, hi, top)
-    lo, hi = lo or 0, hi or 0
-    return (lo > 0 and lo or 1) .. "-" .. (hi > 0 and hi or top)
-  end
-  if step == "level" then return "required level " .. range(s.minLevel, s.maxLevel, 60) end
-  if step == "name" then return 'a name with "' .. (s.text or "") .. '"' end
-  if step == "ilvl" then
-    local lo, hi = s.ilvlMin or 0, s.ilvlMax or 0
-    return "item level " .. (hi > 0 and ((lo > 0 and lo or 1) .. "-" .. hi) or (lo .. "+"))
-  end
-  local sfx = s.suffixes or {}
-  return #sfx > 4 and ("one of its " .. #sfx .. " suffixes") or andList(sfx, "or")
+-- Flooding (6.2): n listings now of tot; prior = { { n, tot } } for the 7 days before that have a point. ratio = the
+-- share now over the median share then (4 days at least); flooded at 1.5x and 10+ listings; thin then and thin now
+-- (usual under 5 and under 10 now): no judgement. Returns ratio, flooded, usual.
+function C.supply(n, tot, prior)
+  if not n or not tot or tot <= 0 or #prior < 4 then return nil, false end
+  local shares, raw = {}, {}
+  for i, p in ipairs(prior) do shares[i], raw[i] = p.n / p.tot, p.n end
+  local usual = C.medianRaw(raw)
+  if usual < 5 and n < 10 then return nil, false, usual end
+  local base = C.medianRaw(shares)
+  if base <= 0 then return nil, false, usual end
+  local ratio = (n / tot) / base
+  return ratio, ratio >= 1.5 and n >= 10, usual
+end
+
+-- A search idea's 10-level band (10.1): 1-9, 10-19 .. 40-49, 50-60; nil without a required level.
+function C.reqBand10(req)
+  if not req or req <= 0 then return nil end
+  if req < 10 then return 1, 9 end
+  if req >= 50 then return 50, 60 end
+  local lo = req - req % 10
+  return lo, lo + 9
+end
+
+-- The steal gates (8.2), in order: nil when x passes, else the first that fails. x = { p, r, profit, rEv, cls, q,
+-- vendor, flooded, maxPct, minProfit }; profit is set whenever r is.
+local EVR = { Thin = 1, Some = 2, Solid = 3 }
+function C.stealGate(x)
+  if x.vendor and x.p <= 1.25 * x.vendor then return "vendor" end
+  if x.cls == "horrible" then return "suffix" end
+  if (x.q or 0) < 3 and x.cls == "unknown" then return "unknown" end
+  if x.flooded then return "flooded" end
+  if not x.r or (EVR[x.rEv] or 0) < 2 then return "evidence" end
+  if x.p > x.maxPct * x.r then return "price" end
+  if x.profit < x.minProfit then return "profit" end
+end
+
+-- A search idea's score (10.3): deals per day x typical profit (gold) x min(2, sell-through / market) x (1 - flooded
+-- share). b = { U (steals now), flips, profits, L (listings), S (seen sales), flL (listings on flooded items) }.
+-- Returns score, shown (10 or more flips, or 2 or more steals now), and its parts.
+function C.ideaScore(b, mST, days)
+  local profit = C.medianRaw(b.profits) or 0
+  local st = b.L > 0 and b.S / b.L or 0
+  local flood = b.L > 0 and b.flL / b.L or 0
+  local w = mST > 0 and math.min(2, st / mST) or 0
+  local score = (b.U + b.flips / days) * profit / 10000 * w * (1 - flood)
+  return score, score > 0 and (b.flips >= 10 or b.U >= 2), { profit = profit, st = st, flood = flood }
 end

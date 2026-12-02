@@ -1156,6 +1156,10 @@ local function buildStrip(p)
   P.buy:SetPoint("TOPLEFT", 458, -68)
   s.note = ui.text(s, 12, "sec")
   s.note:SetPoint("TOPLEFT", 458, -118)
+  s.note:SetWidth(270)
+  s.note:SetJustifyH("LEFT")
+  s.note:SetWordWrap(true)
+  s.note:SetMaxLines(2)
   s.note:SetText("Buy buys this one listing from another seller.")
 end
 

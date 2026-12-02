@@ -1896,200 +1896,263 @@ state("snipe_caps", function() -- an item cap under the armed buyout; unsold sto
   snipe({ opened = rowOf(9209) })
 end)
 QF.db.opt.itemCap, QF.db.opt.tiedCap, QF.db.opt.dailyCap = 0, 0, 0
--- Explore (docs/V2_PHASE5_SPEC.md 17): the mockup's groups (the Plate rows are the real sample; the rest illustrative),
--- a pass's results put straight into QF.explore (the job is glue_explore_test's) and QF.fair answering for its entries
+-- Explore v3 (docs/V3_EXPLORE_SPEC.md 16): a pass's results put straight into QF.explore (the job is
+-- glue_explore_test's): entries with their resale, class, flood and gate; the idea buckets; QF.sfc; your flips
 do
-  local X, realFair = QF.explore, QF.fair
-  G.C_AuctionHouse.MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end
-  local EF = {}
+  local X, realLedger = QF.explore, QF.ledger
+  local snapT = QF.db.snap.F.t
+  local d0 = Core.day(snapT)
   local NAMES = { [9301] = "Nightscape Tunic", [9302] = "Guardian Armor", [9303] = "Templar Legplates", [9304] = "Lofty Legguards",
-    [9305] = "Ravager's Greatsword", [9306] = "Band of the Unbroken Covenant", [9307] = "Pattern: Mooncloth Robe", [9308] = "Shadowhide Vest",
-    [9309] = "Exceptionally Long-Named Ceremonial Battle Greatsword" }
+    [9305] = "Ravager's Greatsword", [9306] = "Band of the Unbroken Covenant", [9308] = "Shadowhide Vest",
+    [9309] = "Exceptionally Long-Named Ceremonial Battle Greatsword", [9310] = "Frostwoven Gloves", [9311] = "Chain Hauberk",
+    [9312] = "Wolfstalker Boots", [9313] = "Silver Band", [9314] = "Mooncloth Robe", [9315] = "Revenant Legplates", [9316] = "Jade Pendant" }
   local FACTS = { -- id = class, sub, inv, q, req, ilvl, vendor
-    [9301] = { 4, 2, 5, 2, 36, 41, 10000 }, [9302] = { 4, 2, 5, 2, 37, 42, 10000 }, [9303] = { 4, 4, 7, 2, 52, 57, 12000 },
-    [9304] = { 4, 4, 7, 2, 50, 55, 12670 }, [9305] = { 2, 8, 17, 2, nil, 57, 9000 }, [9306] = { 4, 0, 11, 3, 58, 63, 8000 },
-    [9307] = { 9, 2, 0, 2, nil, nil, 2000 }, [9308] = { 4, 2, 5, 2, 38, 43, 10000 }, [9309] = { 2, 8, 17, 2, nil, 58, 9000 } }
+    [9301] = { 4, 2, 5, 2, 36, 41, 10000 }, [9302] = { 4, 2, 20, 2, 37, 42, 10000 }, [9303] = { 4, 4, 7, 2, 52, 57, 12000 },
+    [9304] = { 4, 4, 7, 2, 50, 55, 12670 }, [9305] = { 2, 8, 17, 2, 47, 52, 9000 }, [9306] = { 4, 0, 11, 3, 58, 63, 8000 },
+    [9308] = { 4, 2, 5, 2, 38, 43, 10000 }, [9309] = { 2, 8, 17, 3, 58, 63, 9000 }, [9310] = { 4, 1, 10, 2, 44, 49, 3000 },
+    [9311] = { 4, 3, 5, 2, 31, 36, 6000 }, [9312] = { 4, 2, 8, 2, 46, 51, 1400 }, [9313] = { 4, 0, 11, 2, 40, 45, 20 },
+    [9314] = { 4, 1, 20, 2, 58, 63, 9000 }, [9315] = { 4, 4, 7, 2, 45, 50, 9000 }, [9316] = { 4, 0, 2, 2, 55, 60, 5000 } }
+  for id, x in pairs(FACTS) do
+    QF.setItem(id, { class = x[1], sub = x[2], inv = x[3], q = x[4], req = x[5], ilvl = x[6], vendor = x[7] })
+  end
+  for _, s in ipairs({ { 9304, "of the Defender", "b104" }, { 9301, "of the Monkey", "b100" }, { 9310, "of the Owl", "b106" },
+    { 9315, "of the Defender", "b104" }, { 9316, "of Frost Protection", "b120" } }) do
+    QF.learnSuffix(NAMES[s[1]] .. " " .. s[2], NAMES[s[1]], false, s[1] .. ":" .. s[3])
+  end
+  -- the suffix classes at this snapshot: jewelry has 16 good names (the longest Suffixes line)
+  local JEWEL = { "of Frost Protection", "of Nature's Wrath", "of Holy Wrath", "of the Physician", "of the Elder", "of the Knight",
+    "of the Champion", "of the Owl", "of the Eagle", "of the Falcon", "of the Monkey", "of the Tiger", "of the Bear", "of the Wolf",
+    "of the Boar", "of the Gorilla" }
+  local function sfc()
+    local cls = { ["4.4"] = { ["of the Defender"] = "good", ["of the Monkey"] = "horrible" },
+      ["4.2"] = { ["of the Monkey"] = "good", ["of Agility"] = "mid", ["of the Bear"] = "mid", ["of Stamina"] = "good" },
+      ["4.1"] = { ["of the Owl"] = "good", ["of Frost Protection"] = "good" }, ["4.0"] = {}, ["W.2H"] = { ["of the Quickblade"] = "good" } }
+    local why = { ["4.4"] = { ["of the Defender"] = { ns = 11, sr = 1.3, nf = 40, factor = 1.2 } }, ["4.2"] = {}, ["4.1"] = {}, ["4.0"] = {},
+      ["W.2H"] = { ["of the Quickblade"] = { ns = 0, nf = 40, factor = 1.2 } } }
+    for i, n in ipairs(JEWEL) do cls["4.0"][n], why["4.0"][n] = "good", { ns = 6, sr = 2 - i / 20, nf = 0 } end
+    QF.sfc.F = { t = snapT, cls = cls, why = why }
+  end
   local entries = {}
-  local function add(id, sfx, ps, v, fs, n)
+  local function add(id, sfx, t)
     local x = FACTS[id]
-    local g, lo, hi, kind = Core.exploreGroupKey({ class = x[1], sub = x[2], inv = x[3], q = x[4], req = x[5], ilvl = x[6] })
-    local dep = math.floor(x[7] * 0.2)
-    local e = { key = id .. "|" .. (sfx or "0"), id = id, sfx = sfx, parts = { b1 = true }, p = ps[1], p2 = ps[2], p3 = ps[3], p4 = ps[4],
-      n = n or #ps, mine = 0, v = v, ev = "Some", dep = dep, str = 0.5, st = { str = 0.5 }, g = g, class = x[1], sub = x[2], inv = x[3],
-      q = x[4], req = x[5], ilvl = x[6], lo = lo, hi = hi, kind = kind, vendor = x[7], fs = fs or "," }
-    e.gain = Core.profit(0, v, { cut = 0.05, deposit = dep, str = 0.5 })
+    local e = { key = id .. "|" .. (sfx or "0"), id = id, sfx = sfx, name = sfx or "0", parts = { b1 = true }, mine = 0, ev = "Some",
+      dep = math.floor(x[7] * 0.2), str = 0.5, st = { str = 0.5 }, class = x[1], sub = x[2], inv = x[3], q = x[4], req = x[5],
+      ilvl = x[6], vendor = x[7], cls = sfx and "good" or "none", flooded = false }
+    for k, v in pairs(t) do e[k] = v end
+    e.n = e.n or 2
+    e.rIn = e.rIn or { fair = e.v, next = e.p2 }
+    e.r, e.rTerm = Core.resale(e.rIn)
+    e.rEv = e.rEv or (e.rIn.sale and "Solid" or "Some")
+    local o = { cut = 0.05, deposit = e.dep, str = 0.5 }
+    e.gain, e.profit = Core.profit(0, e.v, o), e.r and Core.profit(e.p, e.r, o)
+    e.gate0 = Core.stealGate({ p = e.p, r = e.r, profit = e.profit, rEv = e.rEv, cls = e.cls, q = e.q, vendor = e.vendor,
+      flooded = e.flooded, maxPct = math.huge, minProfit = -math.huge })
     entries[#entries + 1] = e
-    EF[e.key] = { v = v, ev = "Some", gear = false, wm = 4, nm = 4, wo = 3, no = 3, ws = 0, ns = 0, lo = math.floor(v * 0.6),
-      hi = math.floor(v * 1.4), p25 = math.floor(v * 0.9), p75 = math.floor(v * 1.1), st = { str = 0.5 } }
     return e
   end
-  add(9301, "of the Monkey", { 19500, 24000, 79000, 95000 }, 86500)
-  add(9301, "of Agility", { 24000, 70000 }, 79000)
-  add(9308, "of the Whale", { 33000, 70000 }, 72000)
-  add(9302, "of the Bear", { 21000, 64000 }, 66000)
-  add(9308, "of Stamina", { 25500, 60000 }, 61000)
-  add(9303, "of the Monkey", { 15000, 60000, 62000 }, 61000)
-  add(9304, "of the Defender", { 20000, 70000 }, 70000, ",1,")
-  add(9305, nil, { 10000, 50000, 52000 }, 51000)
-  add(9309, "of the Quickblade", { 9500, 50500 }, 52000)
-  add(9306, "of Nature's Wrath", { 30000, 90000 }, 95000)
-  add(9307, nil, { 3000, 9000 }, 9500)
+  -- steals
+  add(9304, "of the Defender", { p = 20000, p2 = 70000, v = 69600, bucket = "U.4.4.50", rIn = { fair = 69600, sale = 70000, ns = 12, salesFrom = "item", next = 70000 } })
+  add(9301, "of the Monkey", { p = 19500, p2 = 50000, v = 81300, n = 5, ratio = 0.9, priceRatio = 0.95, bucket = "U.4.2.30",
+    rIn = { fair = 81300, sale = 80000, ns = 8, salesFrom = "item", next = 50000 } })
+  add(9306, nil, { p = 30000, p2 = 90000, v = 95000, bucket = "R.4.50" })
+  add(9309, "of the Quickblade", { p = 12000, p2 = 50500, v = 52000, n = 4, ratio = 1.3, bucket = "R.2.50",
+    rIn = { fair = 52000, next = 50500, better = 50500, betterName = "of the Tiger" } })
+  add(9302, "of the Bear", { p = 21000, p2 = 66000, v = 67600, n = 3, cls = "mid", rIn = { fair = 67600, sale = 68000, ns = 7, salesFrom = "item", next = 50000, mine = 50000 } })
+  add(9308, "of Stamina", { p = 25500, p2 = 62000, v = 61000, bucket = "U.4.2.30", rIn = { fair = 61000, next = 62000, sim = 60000 } })
+  add(9310, "of the Owl", { p = 5000, p2 = 25000, v = 20000, n = 3, bucket = "U.4.1.40", rIn = { fair = 20000, sale = 19900, ns = 3, salesFrom = "item", next = 25000 } })
+  -- left out: one per gate, and the longest words
+  add(9305, nil, { p = 10000, p2 = 50000, v = 51000, n = 3 })
+  add(9303, "of the Monkey", { p = 16000, p2 = 60000, v = 61000, n = 3, cls = "horrible" })
+  add(9311, "of the Owl", { p = 10000, p2 = 40000, v = 29200, n = 4, cls = "unknown", rIn = { fair = 29200, next = 40000 } })
+  add(9312, "of the Monkey", { p = 20000, p2 = 35000, v = 34900, n = 12, ratio = 2.1, flooded = true })
+  add(9313, nil, { p = 100, p2 = 150, v = 40400, n = 5 })
+  add(9314, "of the Owl", { p = 700000, p2 = 1200000, v = 2000000, rIn = { fair = 2000000, next = 1200000, better = 999999, betterName = "of Frost Protection" } })
+  -- your flips by bucket (14 days): plate 50-60 flooded and covered, plate 40-49, cloth, leather, Rare armor
+  local FLIPS = {}
+  local function flips(key, n, profit, daysAgo)
+    for i = 1, n do FLIPS[#FLIPS + 1] = { key = key, profit = profit, sellT = NOW - math.floor((daysAgo or 7) * D) + i, house = "F" } end
+  end
+  flips("9304:b104", 164, 37800, 14); flips("9315:b104", 40, 30000); flips("9310:b106", 12, 15000); flips("9301:b100", 10, 20000)
+  flips("9306", 10, 50000)
+  local BUCKETS = { -- L, S, flL, items
+    ["U.4.4.50"] = { 900, 68, 459, { 9304, 9303 } }, ["U.4.4.40"] = { 300, 12, 30, { 9315 } }, ["U.4.1.40"] = { 120, 6, 0, { 9310 } },
+    ["U.4.2.30"] = { 200, 8, 20, { 9301, 9308 } }, ["R.4.50"] = { 80, 1, 0, { 9306 } }, ["R.2.50"] = { 40, 1, 0, { 9309 } } }
   local function reset()
-    X.state, X.house, X.snapT, X.n, X.simX, X.today, X.at, X.stale = "done", "F", QF.db.snap.F.t, 104517, QF.db.opt.sim, QF.today(), NOW, nil
-    X.entries, X.names, X.byGroup, X.cheap, X.groupOf, X.bySim, X.byId, X.dirty = entries, NAMES, {}, {}, {}, {}, {}, {}
+    X.state, X.house, X.snapT, X.n, X.simX, X.today, X.at, X.stale, X.d0 = "done", "F", snapT, 87776, QF.db.opt.sim, QF.today(), NOW, nil, d0
+    X.entries, X.names, X.bySim, X.byId, X.dirty, X.bought = entries, NAMES, {}, {}, {}, {}
     X.total, X.done, X.keys, X.noName, X.noFacts = 3800, 3800, 22392, 41, 3
-    for _, e in ipairs(entries) do
-      X.byGroup[e.g] = X.byGroup[e.g] or {}; X.byGroup[e.g][e.id] = true
-      X.cheap[e.id] = X.cheap[e.id] or {}; X.cheap[e.id][e.sfx or "0"] = e.p
-      e.live = nil
+    X.b, X.tot, X.sup, X.fl, X.mL, X.mS = {}, {}, {}, {}, 87776, 1914
+    for k, b in pairs(BUCKETS) do
+      local items = {}
+      for _, id in ipairs(b[4]) do items[id] = true end
+      X.b[k] = { L = b[1], S = b[2], flL = b[3], items = items }
     end
-    X.sales = {}
-    for i, s in ipairs({ { 9308, TODAY - 2, 40000 }, { 9308, TODAY - 1, 42000 }, { 9308, TODAY, 41000 }, { 9304, TODAY - 1, 60000 },
-      { 9304, TODAY, 61000 }, { 9304, TODAY, 59000 }, { 9307, TODAY, 9000 } }) do
-      local e = entries[1]
-      for _, x in ipairs(entries) do if x.id == s[1] then e = x end end
-      X.sales[i] = { d = s[2], price = s[3], id = s[1], g = e.g, sfx = e.sfx, key = e.key, class = e.class, sub = e.sub, inv = e.inv,
-        q = e.q, req = e.req, ilvl = e.ilvl, p = 0, v = 1, gain = 0, fs = e.fs }
+    for d = d0 - 7, d0 do X.tot[d] = 10000 end -- supply by day: 0.9 .. 1.2 of usual; prices 11% under usual
+    for id in pairs(FACTS) do
+      X.sup[id] = {}
+      for d = d0 - 7, d0 do X.sup[id][d] = { n = d == d0 and 12 or (d % 2 == 0 and 9 or 11), med = 10000 } end
+      X.fl[id] = { nil, false, 0.89 }
     end
+    for _, e in ipairs(entries) do X.byId[e.id] = X.byId[e.id] or {}; table.insert(X.byId[e.id], e); e.judged, e.bought = nil, nil end
+    X.fl[9312] = { 2.1, true, 0.89 }
+    local V = X.V
+    V.section, V.showLeft, V.sel, V.saved, V.d, V.de, V.buying, V.failed, V.bought, V.note = "steals", nil, {}, {}, nil, nil, nil, nil, nil, nil
+    X.F.maxPct, X.F.minProfit = 0.6, 10000
+    st.opened, st.target, st.status = nil, nil, nil
+    sfc()
   end
   local function pg() return QF.ui.pages.explore end
-  local function rowOfKey(tbl, k) for _, r in ipairs(tbl.rows) do if r.__shown and r.item and (r.item.key == k or r.item.g == k) then return r end end end
+  local function rowOfKey(k) -- the row of an entry, the list scrolled until it shows
+    local tbl = pg().steals
+    for _ = 1, 20 do
+      for _, r in ipairs(tbl.rows) do if r.__shown and r.item and r.item.key == k then return r end end
+      tbl.__scripts.OnMouseWheel(tbl, -1)
+    end
+    error("no row " .. k, 0)
+  end
+  local function repaint() pg().__scripts.OnShow(pg()) end
+  local noFlips
   local function explore(fn)
     return function()
-      QF.fair = function(hk, id, c, price, fx)
-        return EF[id .. "|" .. (fx and fx.sfx or "0")] or realFair(hk, id, c, price, fx)
-      end
       local sub = G.C_Item.GetItemSubClassInfo
       G.C_Item.GetItemSubClassInfo = function(class, s) if class == 2 and s == 8 then return "Two-Handed Swords" end return sub(class, s) end
+      QF.ledger = function()
+        local led, t = realLedger(), {}
+        for k, v in pairs(led) do t[k] = v end
+        t.flips = noFlips and {} or FLIPS
+        return t
+      end
+      QF.db.searches = { unpack(SEARCHES) } -- Add to Snipe saves into a copy
       reset()
-      if not press("Explore") then return "no Explore tab" end
-      local skip = fn and fn(pg())
+      pg().steals.offset = 0
+      if not press("Explore") then G.C_Item.GetItemSubClassInfo = sub; return "no Explore tab" end
+      repaint()
+      local ok, skip = pcall(fn or function() end, pg())
       G.C_Item.GetItemSubClassInfo = sub
+      if not ok then error(skip, 0) end
       return skip
     end
   end
-  local function view(i) click(pg().views.parts[i]) end
-  QF.db.searches = SEARCHES
-  state("explore_groups", explore())
-  state("explore_preview2", explore(function(p) click(p.preview.rows.rows[2]) end))
-  state("explore_long_title", explore(function(p)
-    local r = rowOfKey(p.groups, "2.8.0.2.i55")
-    if not r then return "no swords group" end
-    click(r)
-  end))
-  state("explore_long_preview", explore(function(p) -- the longest name with all three badges: N listed dropped
-    local r = rowOfKey(p.groups, "2.8.0.2.i55")
-    for _, e in ipairs(entries) do if e.id == 9309 then e.n = 4; QF.db.searches = SEARCHES end end
-    click(r)
-    click(p.preview.rows.rows[1])
-  end))
-  for _, e in ipairs(entries) do if e.id == 9309 then e.n = 2 end end
-  state("explore_filters_longest", explore(function(p)
-    SEARCHES[#SEARCHES + 1] = search("Twenty chars name xx", {})
-    local function pick(b, text)
-      click(b)
-      for _ = 1, 20 do
-        for _, r in ipairs(p.pick.rows) do if r.__shown and r.item and r.item.text == text then click(r); return end end
-        p.pick.__scripts.OnMouseWheel(p.pick, -1)
-      end
-      p.pick:Hide()
-    end
-    pick(p.filters.like, "Twenty chars name xx")
-    QF.db.suffixSeen["of Nature's Wrath"] = TODAY
-    pick(p.filters.type, "Jewelry & other"); pick(p.filters.slot, "Off-hand"); pick(p.filters.sfx, "of Nature's Wrath")
-    p.filters.reqLo.__text = "60"; p.filters.reqLo.__scripts.OnEditFocusLost(p.filters.reqLo)
-    p.filters.reqHi.__text = "60"; p.filters.reqHi.__scripts.OnEditFocusLost(p.filters.reqHi)
-    for _, b in ipairs(p.views.parts) do b.count:SetText("999+") end
-  end))
-  table.remove(SEARCHES)
-  QF.explore.state = "idle" -- the next show starts the filters over: a fresh session's
-  local function fresh() -- filters back to their defaults (a /reload)
-    local p = pg()
-    for _, b in ipairs({ { p.filters.like, "None" }, { p.filters.type, "Any" }, { p.filters.slot, "Any" }, { p.filters.sfx, "Any" } }) do
-      if p.filters[1] then end
-    end
+  local function box(b, v) b.__text = v; b.__scripts.OnEditFocusLost(b) end
+  local function ideas(p) click(p.sections.parts[2]) end
+  local function check(p, key)
+    if key then click(rowOfKey(key)) end
+    CLOCK = CLOCK + 1
+    click(p.strip.check)
   end
-  fresh()
-  state("explore_open_group", explore(function(p)
-    local function pick(b, text)
-      click(b)
-      for _, r in ipairs(p.pick.rows) do if r.__shown and r.item and r.item.text == text then click(r); return end end
-      p.pick:Hide()
-    end
-    pick(p.filters.like, "None"); pick(p.filters.type, "Any"); pick(p.filters.slot, "Any"); pick(p.filters.sfx, "Any")
-    p.filters.reqLo.__text = ""; p.filters.reqLo.__scripts.OnEditFocusLost(p.filters.reqLo)
-    p.filters.reqHi.__text = ""; p.filters.reqHi.__scripts.OnEditFocusLost(p.filters.reqHi)
-    click(rowOfKey(p.groups, "4.2.5.2.35"))
-    click(p.preview.open)
+  local function armed(p, key, buyout, judged)
+    check(p, key)
+    local d = X.V.d
+    st.target = { auctionID = 501, buyout = buyout, link = link(9110), name = NAMES[d.id], key = d.id .. ":0:0:0", t = CLOCK }
+    st.status = "target"
+    if judged then X.V.de.judged = judged end
+    redraw()
+  end
+  state("explore_steals", explore())
+  state("explore_steal_long", explore(function(p) -- the longest name with all four badges: the quality badge dropped first
+    click(rowOfKey("9309|of the Quickblade"))
   end))
-  state("explore_under", explore(function(p)
-    click(p.groupBar.back)
-    view(2)
-    click(rowOfKey(p.under, "9301|of the Monkey"))
+  state("explore_steal_checking", explore(function(p) check(p) end))
+  state("explore_steal_armed", explore(function(p) armed(p, nil, 123456) end))
+  state("explore_steal_capped", explore(function(p)
+    QF.db.opt.dailyCap = 10
+    armed(p, nil, 123456)
   end))
-  state("explore_under_badges", explore(function(p)
-    view(2)
-    for _, e in ipairs(entries) do if e.id == 9309 then e.n = 4 end end
-    for _ = 1, 10 do
-      if rowOfKey(p.under, "9309|of the Quickblade") then break end
-      p.under.__scripts.OnMouseWheel(p.under, -1)
-    end
-    click(rowOfKey(p.under, "9309|of the Quickblade"))
+  QF.db.opt.dailyCap = 0
+  state("explore_steal_notdeal", explore(function(p)
+    check(p)
+    st.status = "notdeal"
+    X.V.de.judged = { unit = 30000, units = { 30000, 22000 }, r = 21900, term = "next", t = { fair = 95000, next = 22000 }, profit = -9800,
+      gate = "price" }
+    redraw()
   end))
-  for _, e in ipairs(entries) do if e.id == 9309 then e.n = 2 end end
-  state("explore_gaps", explore(function(p) view(3); click(rowOfKey(p.gaps, "9301|of the Monkey")) end))
-  state("explore_gaps_long", explore(function(p) -- k 3: the Buy lines merge; a story of 2 lines
-    for _, e in ipairs(entries) do if e.key == "9306|of Nature's Wrath" then e.p, e.p2, e.p3, e.p4 = 10000, 11000, 12000, 90000 end end
-    view(3)
-    click(rowOfKey(p.gaps, "9306|of Nature's Wrath"))
+  state("explore_steal_live", explore(function(p)
+    armed(p, nil, 45000, { unit = 45000, units = { 45000, 80000 }, r = 79900, term = "next", t = { fair = 95000, next = 80000 }, profit = 28800 })
   end))
-  for _, e in ipairs(entries) do if e.key == "9306|of Nature's Wrath" then e.p, e.p2, e.p3, e.p4 = 30000, 90000, nil, nil end end
-  state("explore_sells", explore(function(p) view(4) end))
-  state("explore_sells_empty", explore(function(p) X.sales = {}; view(1); view(4) end))
-  state("explore_none", explore(function(p)
-    view(1)
-    p.minProfit.__text = "99"; p.minProfit.__scripts.OnEditFocusLost(p.minProfit)
+  state("explore_buying", explore(function(p)
+    armed(p, nil, 20000)
+    click(p.buy)
+    redraw()
   end))
-  state("explore_nosearches", explore(function(p)
-    p.minProfit.__text = "1"; p.minProfit.__scripts.OnEditFocusLost(p.minProfit)
-    QF.db.searches = {}
-    view(1)
+  elapse(11) -- the purchase's 10 s timeout: no Buying... left over
+  state("explore_bought", explore(function(p)
+    local e = entries[1]
+    X.bought[e.key], X.V.bought, X.V.sel.steals = true, { e = e, amt = 20000 }, e.key
+    repaint()
   end))
-  QF.db.searches = SEARCHES
-  state("explore_like", explore(function(p)
-    click(p.filters.like)
-    for _, r in ipairs(p.pick.rows) do if r.__shown and r.item and r.item.text == "Plate" then click(r) end end
+  state("explore_buy_failed", explore(function(p)
+    check(p)
+    X.V.failed = X.V.d
+    redraw()
   end))
-  state("explore_pick_suffix", explore(function(p)
-    click(p.filters.like)
-    for _, r in ipairs(p.pick.rows) do if r.__shown and r.item and r.item.text == "None" then click(r) end end
-    click(p.filters.sfx)
+  state("explore_busy", explore(function(p)
+    X.V.note = "A commodity: buy it in Blizzard's Buy tab."
+    redraw()
   end))
+  state("explore_left_out", explore(function(p) click(p.leftLink) end))
+  state("explore_left_long", explore(function(p)
+    click(p.leftLink)
+    rowOfKey("9314|of the Owl")
+  end))
+  state("explore_left_selected", explore(function(p)
+    click(p.leftLink)
+    click(rowOfKey("9311|of the Owl"))
+  end))
+  state("explore_ideas", explore(function(p) ideas(p) end))
+  state("explore_idea_long", explore(function(p) -- the longest name with both badges
+    ideas(p)
+    local cd = X.L.cards[1]
+    cd.key, cd.parts.flood, cd.cover = "U.4.0.50", 0.64, { s = SEARCHES[1], share = 0.93 }
+    redraw()
+  end))
+  state("explore_idea_flooded_reason", explore(function(p) -- a flooded, covered card: all four lines at their longest
+    ideas(p)
+    local cd = X.L.cards[1]
+    cd.key, cd.parts.flood, cd.parts.profit, cd.parts.st, cd.flips, cd.U, cd.days = "U.4.0.50", 0.64, 999900, 0.075, 164, 12, 14
+    cd.cover = { s = SEARCHES[1], share = 0.93 }
+    redraw()
+  end))
+  state("explore_idea_saved", explore(function(p)
+    ideas(p)
+    click(p.cards[2].add)
+  end))
+  state("explore_steals_none_left", explore(function(p) -- the longest body: every gate and the Rare and Epic line
+    box(p.atMost, "1")
+    local L = X.L
+    L.under, L.left, L.gates, L.rare, L.rareSteals = 507, {}, { vendor = 154, suffix = 28, unknown = 19, flooded = 94, evidence = 1, price = 200, profit = 12 }, 35, 0
+    for i = 1, 507 do L.left[i] = entries[8] end
+    redraw()
+  end))
+  state("explore_steals_none_empty", explore(function(p) box(p.minProfit, "999") end))
+  noFlips = true
+  state("explore_ideas_none", explore(function(p)
+    X.mS = 0 -- no seen sales: no idea scores
+    repaint()
+    ideas(p)
+  end))
+  noFlips = nil
   state("explore_running", explore(function(p)
     X.state, X.done = "running", 1560
-    p.__scripts.OnShow(p)
-    for _, fn in ipairs(QF.ui.onTick) do fn() end
+    repaint()
   end))
   X.state = "done"
   local realSnap = QF.db.snap.F
   state("explore_stale", explore(function(p)
     QF.db.snap.F = { t = (TODAY - 4) * D + 3600, n = 87605, u = "", i = {} }
-    p.__scripts.OnShow(p)
+    repaint()
   end))
   state("explore_stale3", explore(function(p)
     QF.db.snap.F = { t = (TODAY - 3) * D + 3600, n = 87605, u = "", i = {} }
-    p.__scripts.OnShow(p)
+    repaint()
   end))
   state("explore_noscan", explore(function(p)
     QF.db.snap.F = nil
-    p.__scripts.OnShow(p)
+    repaint()
   end))
   QF.db.snap.F = realSnap
   state("snipe_from_explore", explore(function(p)
-    view(2)
-    click(rowOfKey(p.under, "9304|of the Defender"))
-    CLOCK = CLOCK + 1
-    click(p.detail.snipe)
+    check(p, "9304|of the Defender")
+    if not press("Snipe") then return "no Snipe tab" end
   end))
   state("snipe_from_explore_armed", function()
     st.target = { auctionID = 501, buyout = 20000, link = link(9110), name = "Lofty Legguards of the Defender", key = "9304:0:0:0", t = CLOCK }
@@ -2102,17 +2165,17 @@ do
     redraw()
   end)
   state("explore_closed", explore(function(p)
+    QF.ledger = realLedger -- the Ledger tab reads the real flips
     M.Hide(AH)
     fire("AUCTION_HOUSE_CLOSED")
     slash("ledger")
     if not press("Explore") then return "no Explore tab" end
-    view(2)
-    for _ = 1, 10 do p.under.__scripts.OnMouseWheel(p.under, 1) end
-    click(rowOfKey(p.under, "9301|of the Monkey"))
+    repaint()
   end))
   M.Show(AH)
   fire("AUCTION_HOUSE_SHOW")
-  QF.fair = realFair
+  QF.ledger, QF.db.searches = realLedger, SEARCHES
+  QF.sfc.F = nil
   QF.explore.state = "idle"
   click(QF.panel.tabBar.tabs.snipe)
   snipe()

@@ -6,7 +6,7 @@ This is the last phase of the plan. It adds:
 - a login summary;
 - spending caps.
 
-The user wants everything built (2026-11-25). The approved mockups are `<scratch>\design\project\Ideas.dc.html` and `Alerts.dc.html`. Copy their structure, not their CSS.
+The user wants everything built (2026-11-25). The approved mockups are `Ideas.dc.html` and `Alerts.dc.html` (not kept in the repo). Copy their structure, not their CSS.
 
 Read first:
 - `docs/GLUE_SPEC.md` rules 1-7;

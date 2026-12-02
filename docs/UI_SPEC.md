@@ -1,10 +1,10 @@
 # QuickFlips UI pass 1: look like the approved design
 
-The user approved a classic-WoW design on 2026-11-24 (design canvas "QuickFlips UI"). The in-game UI built in phases 2-3 works but is plain text lists, and the user called it "horrid". This pass rebuilds the **look and layout** of the AH panel, the ledger and the search editor to match that design. Behaviour, data and rules stay as they are.
+The user approved a classic-WoW design on 2026-11-24. The in-game UI built in phases 2-3 works but is plain text lists, and the user called it "horrid". This pass rebuilds the **look and layout** of the AH panel, the ledger and the search editor to match that design. Behaviour, data and rules stay as they are.
 
 Read first: `docs/GLUE_SPEC.md` ("Non-negotiable rules" 1-7: they all still apply), `docs/LEDGER_SPEC.md`, and the current `QuickFlips/UI.lua`, `QuickFlips/LedgerUI.lua`, `QuickFlips/Sniper.lua`, `QuickFlips/Mail.lua`.
 
-The design files are HTML mockups (CSS, sample data) exported from the design canvas into a temporary scratch folder, not kept in the repo:
+The approved mockups are HTML files (CSS, sample data), not kept in the repo:
 - `Main.dc.html`: the Snipe view docked beside the AH;
 - `Ledger.dc.html`: the Ledger view;
 - `SearchEditor.dc.html`: the saved-search editor.

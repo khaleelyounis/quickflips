@@ -9,7 +9,7 @@ Read first:
 - `QuickFlips/Core.lua`, which already has `C.stats` (str, salesPerDay, listings, trend, volatility), `C.daysToSell`, `C.marketValue`, `C.deal` and `C.maxBuy`;
 - `Scan.lua` (`commitKey`, `finish`), `Data.lua` (`QF.market`, `quote`, the tooltip block) and `UI.lua`/`LedgerUI.lua` (tabs, `makeTable`).
 
-The approved mockups (HTML with sample data) are in `<scratch>\design\project\`:
+The approved mockups (HTML with sample data, not kept in the repo) are:
 - `Market.dc.html`, the Market view;
 - `Tooltip.dc.html`, the tooltip lines.
 

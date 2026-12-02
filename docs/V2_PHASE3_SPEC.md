@@ -48,7 +48,7 @@ User facts that size this phase: UI scale 0.64 (Size 100/115/130% all fit; the 7
 | 185 | Own cancels are not sales: a cancel of your own auction is excluded from the scan's sale pairing. | 14 |
 | 186 | Tests and acceptance (design 7, phase 3), layout preview states, suites green, luac clean, mutation-checked. | 16, 17 |
 | 187 | In-game checklist `docs/V2_PHASE3_TEST.md`. | 18 |
-| 188 | The Your auctions board published to the design canvas page "Redesign (v2)" (the chair). | - |
+| 188 | The Your auctions board in the approved v2 design (the maintainer). | - |
 | V27 | Fresh-eyes verification of phase 3 passes. | 17.6 |
 
 ---

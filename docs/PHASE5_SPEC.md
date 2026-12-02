@@ -1,6 +1,6 @@
 # QuickFlips phase 5: selling tools (Sell tab)
 
-Phase 5 of the plan: post from QuickFlips with a suggested price and duration, watch your own auctions for undercuts, and cancel with one click. The user wants everything built (2026-11-25). The approved mockup is `<scratch>\design\project\Sell.dc.html`. Copy its structure, not its CSS.
+Phase 5 of the plan: post from QuickFlips with a suggested price and duration, watch your own auctions for undercuts, and cancel with one click. The user wants everything built (2026-11-25). The approved mockup is `Sell.dc.html` (not kept in the repo). Copy its structure, not its CSS.
 
 Read first:
 - `docs/GLUE_SPEC.md`, all of it, with "Non-negotiable rules" 1-7 above all. Rule 1 (P13) is the heart of this phase:

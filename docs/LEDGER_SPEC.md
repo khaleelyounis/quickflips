@@ -13,7 +13,7 @@ Builds on `docs/CORE_SPEC.md` (pure `ns.Core`, `ns.Ledger`) and `docs/GLUE_SPEC.
   - `ERR_AUCTION_SOLD_S = "A buyer has been found for your auction of %s."`
 - Blizzard's own inbox code: `...\mail\MailFrame.lua`. Header: `packageIcon, stationeryIcon, sender, subject, money, CODAmount, daysLeft, itemCount, wasRead, wasReturned, textCreated, canReply, isGM = GetInboxHeaderInfo(i)`. Invoice: `invoiceType, itemName, playerName, bid, buyout, deposit, consignment, moneyDelay, etaHour, etaMin, count, commerceAuction = GetInboxInvoiceInfo(i)`.
 - API docs: `...\docs\` (`AuctionHouseDocumentation.lua`: `OwnedAuctionInfo` has `timeLeftSeconds` (nilable) and `timeLeft` (band, nilable); `C_AuctionHouse.GetTimeLeftBandInfo(band)` returns `timeLeftMinSeconds, timeLeftMaxSeconds`. `ItemDocumentation.lua`: `C_Item.GetItemInfo`, `C_Item.GetItemInfoInstant`, `C_Item.RequestLoadItemDataByID`).
-- `...` = a temporary local scratch folder (not kept in the repo).
+- `...` = a local copy of those sources (not kept in the repo).
 - Probe facts: mail subjects can read "Retrieving data" until loaded, so re-read on `MAIL_INBOX_UPDATE`. Expired mail has no invoice. Reading headers does not mark mail read. Sold/won invoices have never been seen in game (P10 open), so **amounts come from the header `money`, never from the invoice**.
 - Never read the local Auctionator, Baganator or Syndicator folders.
 

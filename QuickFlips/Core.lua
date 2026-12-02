@@ -338,7 +338,7 @@ function C.snapDiff(old, new, gap, mine, was)
   return r
 end
 
--- Scan-detected sales (db.sales): "day:price[:group]" joined by ",", oldest first; 14 days, the 10 newest.
+-- Scan-detected sales (db.sales): "day:price[:group]" joined by ",", oldest first; every sale of the last 14 days.
 function C.salesList(str, today)
   local out = {}
   for e in (str or ""):gmatch("[^,]+") do
@@ -349,22 +349,50 @@ function C.salesList(str, today)
   return out
 end
 
--- adds = { { p = price, g = group } }, dated today.
-function C.salesPush(str, today, adds)
-  local all, parts = C.salesList(str, today), {}
-  for _, a in ipairs(adds or {}) do all[#all + 1] = { d = today, p = a.p, g = a.g } end
-  for i = math.max(1, #all - 9), #all do
-    local e = all[i]
-    parts[#parts + 1] = ("%.0f:%.0f"):format(e.d, e.p) .. ((e.g and e.g ~= "0") and (":" .. e.g) or "")
+-- adds = { { p = price, g = group } }, dated today; from (optional): days before it go too (the byte bound).
+function C.salesPush(str, today, adds, from)
+  local parts = {}
+  for _, e in ipairs(C.salesList(str, today)) do
+    if e.d >= (from or 0) then parts[#parts + 1] = e end
+  end
+  for _, a in ipairs(adds or {}) do parts[#parts + 1] = { d = today, p = a.p, g = a.g } end
+  for i, e in ipairs(parts) do
+    parts[i] = ("%.0f:%.0f"):format(e.d, e.p) .. ((e.g and e.g ~= "0") and (":" .. e.g) or "")
   end
   return table.concat(parts, ",")
 end
 
--- One house's old db.sold (prices per link key) into its sales map, every price dated today, 10 per item.
+-- One house's sales are held to SALES_BYTES (docs/V31_SPEC.md 13.2): each entry's text and its comma, per day.
+C.SALES_BYTES = 560000
+function C.salesBytes(str, byDay)
+  for e in (str or ""):gmatch("[^,]+") do
+    local d = tonumber(e:match("^(%d+)"))
+    if d then byDay[d] = (byDay[d] or 0) + #e + 1 end
+  end
+  return byDay
+end
+
+-- The oldest day from which the bytes up to today fit cap, or nil when they all fit. Limit: today's sales alone can
+-- pass the bound (from = today keeps them).
+function C.salesCut(byDay, cap, today)
+  local days, total = {}, 0
+  for d, b in pairs(byDay) do days[#days + 1], total = d, total + b end
+  if total <= cap then return nil end
+  table.sort(days, function(a, b) return a > b end)
+  local sum, from = 0, today
+  for _, d in ipairs(days) do
+    sum = sum + byDay[d]
+    if sum > cap then return from end
+    from = d
+  end
+  return from
+end
+
+-- One house's old db.sold (prices per link key) into its sales map, every price dated today.
 function C.soldToSales(sold, sales, today)
   local keys = {}
   for k in pairs(sold or {}) do keys[#keys + 1] = k end
-  table.sort(keys) -- the same 10 survive on every run
+  table.sort(keys) -- the same order on every run
   for _, k in ipairs(keys) do
     local hk, adds = tostring(C.itemIDFromKey(k) or k), {}
     for p in sold[k]:gmatch("%d+") do adds[#adds + 1] = { p = tonumber(p), g = k:match("^%d+:(.+)$") or "0" } end
@@ -375,16 +403,23 @@ function C.soldToSales(sold, sales, today)
 end
 
 -- The one-time migration and the daily prune in one synchronous pass (Data.lua runs the same steps in 5 ms slices):
--- history per base item, trimmed and pruned; sales pruned; db.sold converted and removed; stale snapshots removed;
--- v = 2 last. A second run changes nothing.
+-- history per base item, trimmed and pruned; sales pruned to 14 days, then to SALES_BYTES by whole days (oldest
+-- first); db.sold converted and removed; stale snapshots removed; v = 2 last. A second run changes nothing.
 function C.upkeep(db, today, keepDays)
   db.h, db.sales = db.h or {}, db.sales or {}
   for _, house in ipairs({ "F", "G" }) do
-    local h, sales = {}, {}
+    local h, sales, byDay = {}, {}, {}
     for k, v in pairs(db.h[house] or {}) do h[k] = C.trimHistory(k, v, today, keepDays) end
     for k, v in pairs(db.sales[house] or {}) do
       local s = C.salesPush(v, today, {})
-      if s ~= "" then sales[k] = s end
+      if s ~= "" then sales[k] = s; C.salesBytes(s, byDay) end
+    end
+    local from = C.salesCut(byDay, C.SALES_BYTES, today)
+    if from then
+      for k, v in pairs(sales) do
+        local s = C.salesPush(v, today, {}, from)
+        sales[k] = s ~= "" and s or nil
+      end
     end
     db.h[house], db.sales[house] = h, sales
   end
@@ -748,31 +783,147 @@ function C.goodBuy(fair, rule, o)
   if g > 0 then return g end
 end
 
--- rule = { maxPct, minProfit, minEv, vendor }; o = { cut, deposit, str, vendor }.
--- rank 1 star, 2 hollow star (Thin), 3 priced non-deal, 4 no price.
+-- The one judge (docs/V31_SPEC.md 4-7) ---------------------------------------------------------------------------
+-- The calibrated bars: steals (and Snipe, Price check, the tooltip) and search ideas.
+C.BAR = { evDays = 14, ev7 = 7, vendor = 1.25, depth = 20, copies = 2, flood = 1.25, growth = 1.5, slide = 0.90,
+  ownDays = 7, knownDays = 4, knownN = 10, lows = 3 }
+C.IDEA = { S = 10, keys = 8, dayFrac = 4 / 7, minDays = 2, st = 1.0, deals = 2, dealDays = 2, dealProfit = 10000,
+  snipePct = 0.60, snipeCopies = 2, flood = 0.25, supply = 1.25, growth = 0.25, floor = 0.90, crowd = 0.50,
+  crowdN = 5, crowdX = 2, max = 5 }
+C.GATES = { "reading", "vendor", "suffix", "unknown", "evidence", "price", "profit", "known", "listed", "flooded",
+  "growing", "sliding", "yours" }
+C.GATE_AT = {}
+for i, g in ipairs(C.GATES) do C.GATE_AT[g] = i end
+
+-- Real sales in lists (arrays of outs { out, t, ask }) on days >= from: seen or sold, one per (day, price) within each
+-- list. n over all lists; newest = the lowest price on the newest day (at: the list it came from); n7 = lists[1]'s
+-- (the own key's) on days >= from7.
+function C.saleEvidence(lists, from, from7)
+  local n, n7, nd, newest, at = 0, 0, nil, nil, nil
+  for i, outs in ipairs(lists) do
+    local seen = {}
+    for _, o in ipairs(outs) do
+      local d = math.floor(o.t / 86400)
+      local k = d .. ":" .. o.ask
+      if (o.out == "seen" or o.out == "sold") and d >= from and not seen[k] then
+        seen[k], n = true, n + 1
+        if i == 1 and d >= from7 then n7 = n7 + 1 end
+        if not nd or d > nd or (d == nd and o.ask < newest) then nd, newest, at = d, o.ask, i end
+      end
+    end
+  end
+  return n, newest, n7, at
+end
+
+-- S-copies' cap (5.2): a suffix-less key (all of the item) may hold its 7-day sales' worth, at least 2; others 2.
+function C.copyCap(name, n7) return name == "0" and math.max(C.BAR.copies, n7 or 0) or C.BAR.copies end
+
+-- Supply growth over 2 days: share now over the share then; nil without both.
+function C.growth(n, tot, n2, tot2)
+  if not (n and tot and n2 and tot2) or tot == 0 or n2 == 0 or tot2 == 0 then return nil end
+  return (n / tot) / (n2 / tot2)
+end
+
+-- A low against the median of the prior days' lows (3 at least).
+function C.floorRatio(low, lows)
+  if not low or low <= 0 or #lows < C.BAR.lows then return nil end
+  return low / C.medianRaw(lows)
+end
+
+-- One item's supply on scanned day d (5.4): series = { [day] = { n, med, min } }, tot = { [day] = all listings }.
+function C.supplyDay(series, tot, d)
+  if not tot[d] then return {} end
+  local p = series and series[d]
+  if not p then return { n = 0, known = true } end
+  local prior, lows = {}, {}
+  for k = d - 7, d - 1 do
+    local q = series[k]
+    if q and (tot[k] or 0) > 0 then
+      prior[#prior + 1] = { n = q.n, tot = tot[k] }
+      if (q.min or 0) > 0 then lows[#lows + 1] = q.min end
+    end
+  end
+  local s = { n = p.n, min = p.min, lows = lows }
+  s.ratio, s.flooded, s.usual = C.supply(p.n, tot[d], prior)
+  s.known = s.ratio ~= nil or #prior >= C.BAR.knownDays or p.n < C.BAR.knownN
+  local q = series[d - 2]
+  s.growth = C.growth(p.n, tot[d], q and q.n, tot[d - 2])
+  s.floorR = C.floorRatio(p.min, lows)
+  return s
+end
+
+-- The judge's facts x (7.1) from j (an item's f.j), the price p (nil: none), rule { maxPct, minProfit } and o = { cut,
+-- deposit, str, vendor, r (a live resale), m = { ready, fresh, s0, s1 } }. V = the sale value, base = V or r.
+function C.judgeX(j, p, rule, o)
+  j = j or {}
+  local m, x = o.m or {}, {}
+  for k, v in pairs(j) do x[k] = v end
+  local r = o.r or j.r
+  local V = r and j.newest and C.floorSilver(math.min(r, j.newest))
+  x.p, x.r, x.V, x.base = p, r, V or nil, V or r
+  x.profit = p and V and C.profit(p, V, o) or nil
+  x.vendor, x.maxPct, x.minProfit = o.vendor, rule.maxPct, rule.minProfit
+  x.ready, x.fresh, x.s0, x.s1 = m.ready, m.fresh, m.s0 or {}, m.s1 or {}
+  -- the item's low now without this copy; on d1 its own low, unless this copy may be it
+  x.slide0 = C.floorRatio((p and p == j.lo1) and j.lo2 or j.lo1, x.s0.lows or {})
+  if not (p and x.s1.min and p <= x.s1.min) then x.slide1 = x.s1.floorR end
+  return x
+end
+
+local function over(v, bar) return v ~= nil and v >= bar end
+
+-- The 13 gates (6.1) in C.GATES order: the first that fails (nil: passes), or with all every one that fails. p nil
+-- skips vendor, price and profit; maxPct nil skips price, minProfit nil profit; V nil both. A nil measure passes.
+function C.stealGate(x, all)
+  local B, s0, s1, q, p, V, out = C.BAR, x.s0 or {}, x.s1 or {}, x.q or 0, x.p, x.V, {}
+  local function fail(g, yes)
+    if yes then out[#out + 1] = g end
+    return yes and not all
+  end
+  if fail("reading", x.ready == false)
+    or fail("vendor", p ~= nil and (x.vendor or 0) > 0 and p <= B.vendor * x.vendor)
+    or fail("suffix", x.cls == "horrible" or (q < 3 and (x.cls == "mid" or x.cls == "none"))) -- Uncommon: a good one
+    or fail("unknown", q < 3 and x.cls == "unknown")
+    or fail("evidence", not x.r or (EV_RANK[x.rEv] or 0) < 2 or not V)
+    or fail("price", p ~= nil and V ~= nil and x.maxPct ~= nil and p > (x.maxPct > 0 and x.maxPct or 1) * V)
+    or fail("profit", p ~= nil and V ~= nil and x.profit ~= nil and x.minProfit ~= nil and x.profit < x.minProfit)
+    or fail("known", not x.fresh or not s0.known)
+    or fail("listed", (x.depth or 0) >= B.depth or (x.copies or 0) > (x.copyCap or B.copies))
+    or fail("flooded", over(s0.ratio, B.flood) or over(s1.ratio, B.flood))
+    or fail("growing", over(s0.growth, B.growth) or over(s1.growth, B.growth))
+    or fail("sliding", (x.slide0 or 1) < B.slide or (x.slide1 or 1) < B.slide)
+    or fail("yours", x.yoursBad == true) then
+    return out[1]
+  end
+  if all then return out end
+end
+
+-- rule = { maxPct, minProfit, minEv, vendor }; o = { cut, deposit, str, vendor, r, m, nosfx } (7.1); f.j the item's
+-- facts. Price and profit against base (V, else the resale); rank 1 star, 3 judged against a base, 4 none (2 unused).
 function C.verdict(price, f, rule, o)
   local v = { flip = o.vendor ~= nil and o.vendor > price, lost = lostDeposit(o) }
   if v.flip then v.flipProfit = o.vendor - price end
-  if f.v then
-    v.pct, v.band = C.band(price, f.v)
-    v.profit = C.profit(price, f.v, o)
+  local x = C.judgeX(f.j, price, { maxPct = rule.maxPct or 0, minProfit = rule.minProfit or 0 }, o)
+  v.x, v.r, v.V = x, x.r, x.V
+  if x.base then
+    v.pct, v.band = C.band(price, x.base)
+    v.profit = C.profit(price, x.base, o)
   end
+  v.gate = C.stealGate(x)
   if v.flip and rule.vendor then
     v.star, v.rank = "full", 1
   elseif not f.v then
     v.rank, v.why = 4, "noprice"
-  elseif price > f.v then
-    v.rank, v.why = 3, "above"
-  elseif (rule.maxPct or 0) > 0 and price > rule.maxPct * f.v then
-    v.rank, v.why = 3, "limit"
-  elseif v.profit < (rule.minProfit or 0) then
-    v.rank, v.why = 3, "profit"
-  elseif EV_RANK[f.ev] < EV_RANK[rule.minEv or "Some"] then
-    if f.ev == "Thin" then v.star, v.rank, v.why = "hollow", 2, "thin" else v.rank, v.why = 3, "evidence" end
+  elseif o.nosfx then
+    v.rank, v.why = 4, "nosfx"
+  elseif v.gate then
+    v.rank, v.why = x.base and 3 or 4, v.gate
+  elseif rule.minEv == "Solid" and x.rEv ~= "Solid" then
+    v.rank, v.why = 3, "minev"
   else
     v.star, v.rank = "full", 1
   end
-  if v.rank <= 2 then
+  if v.rank == 1 then
     v.sort = math.max(v.profit or v.flipProfit, v.flipProfit or v.profit)
   else
     v.sort = v.rank == 3 and v.pct or price
@@ -780,7 +931,18 @@ function C.verdict(price, f, rule, o)
   return v
 end
 
--- Row entries d = { v = verdict, row = { key, min } }: stars by profit, hollow stars, % of fair, then no price.
+-- Good buy up to (7.3) from x = C.judgeX(j, nil, {}, o): the price-free gates first, then C.goodBuy on V, then the vendor
+-- bar on the result. Returns g, or nil and the gate.
+function C.goodBuyAt(x, rule, o)
+  local gate = C.stealGate(x)
+  if gate then return nil, gate end
+  local g = C.goodBuy(x.V, rule, o)
+  if not g then return nil, "profit" end
+  if o.vendor and g <= C.BAR.vendor * o.vendor then return nil, "vendor" end
+  return g
+end
+
+-- Row entries d = { v = verdict, row = { key, min } }: stars by profit, % of the base, then no base.
 function C.rowOrder(a, b)
   local x, y = a.v, b.v
   if x.rank ~= y.rank then return x.rank < y.rank end
@@ -792,14 +954,14 @@ function C.rowOrder(a, b)
   return a.row.key < b.row.key
 end
 
--- Saturation (docs/V2_SELL_FOCUS_SPEC.md 24): a starred row entry (★ or ☆, not left out) whose item + suffix other
--- sellers list 2 or more of: that count (d.seen.n, the row's item search answer, else row.qty, the browse row's total),
+-- Saturation (docs/V2_SELL_FOCUS_SPEC.md 24): a judged row entry (not left out) whose item + suffix other sellers
+-- list 2 or more of: that count (d.seen.n, the row's item search answer, else row.qty, the browse row's total),
 -- else nil; a grouped row (itemSuffix 0 on an item with suffixes, d.f.name "?") counts several suffixes: nil. A
 -- warning only: C.rowOrder never reads it.
 function C.crowd(d)
   local n, k = d.seen and d.seen.n or d.row.qty or 1, d.row.itemKey
   local grouped = d.f and d.f.name == "?" and k and (k.itemSuffix or 0) == 0
-  return not d.left and d.v and d.v.star and not grouped and n >= 2 and n or nil
+  return not d.left and d.v and not grouped and n >= 2 and n or nil
 end
 
 -- Binary search then insert after any equals; returns the position.
@@ -1227,14 +1389,12 @@ function C.searchSummary(s)
   if #q > 0 then p[#p + 1] = run and (QNAMES[q[1]] .. "+") or table.concat(names(q, QNAMES), ", ") end
   local n = #(s.suffixes or {})
   if n > 0 then p[#p + 1] = n == 1 and s.suffixes[1] or (n .. " suffixes") end
-  local ev = s.minEv or "Some"
-  p[#p + 1] = "Deal: " .. ((s.maxPct or 0) > 0 and ("at most " .. pctText(s.maxPct) .. " of fair") or "under fair value") .. ", "
-    .. ((s.minProfit or 0) > 0 and (goldText(s.minProfit) .. "+ profit") or "any profit")
-    .. (ev == "Thin" and ", Thin counts" or ev == "Solid" and ", Solid only" or "")
+  p[#p + 1] = "Deal: " .. ((s.maxPct or 0) > 0 and ("at most " .. pctText(s.maxPct) .. " of resale") or "under resale") .. ", "
+    .. ((s.minProfit or 0) > 0 and (goldText(s.minProfit) .. "+ profit") or "any profit") .. (s.minEv == "Solid" and ", Solid only" or "")
   return table.concat(p, " · ")
 end
 
-local EV_WORDS = { Thin = "Thin evidence or better", Some = "Some evidence or better", Solid = "Solid evidence" }
+local EV_WORDS = { Some = "Some evidence or better", Solid = "Solid evidence" } -- a saved Thin reads as Some
 
 -- The editor's read-back sentence (8.6).
 function C.readBack(s)
@@ -1247,9 +1407,9 @@ function C.readBack(s)
     .. (s.uncollected and ", appearances you haven't collected only" or "") .. ". QuickFlips then keeps "
     .. (#sfx == 0 and "every suffix" or #sfx > 4 and ("items ending in any of your " .. #sfx .. " suffixes")
       or ("items ending in " .. andList(sfx, "or"))) .. ", and stars those priced "
-    .. ((s.maxPct or 0) > 0 and ("at most " .. pctText(s.maxPct) .. " of fair value") or "under fair value") .. " with "
+    .. ((s.maxPct or 0) > 0 and ("at most " .. pctText(s.maxPct) .. " of resale") or "under resale") .. " with "
     .. ((s.minProfit or 0) > 0 and ("at least " .. goldText(s.minProfit) .. " profit") or "any profit") .. " and "
-    .. EV_WORDS[s.minEv or "Some"] .. "."
+    .. (EV_WORDS[s.minEv] or EV_WORDS.Some) .. "."
 end
 
 -- Sell pricing (docs/V2_PHASE3_SPEC.md 6) ---------------------------------------------------------------
@@ -1662,27 +1822,60 @@ function C.reqBand10(req)
   return lo, lo + 9
 end
 
--- The steal gates (8.2), in order: nil when x passes, else the first that fails. x = { p, r, profit, rEv, cls, q,
--- vendor, flooded, maxPct, minProfit }; profit is set whenever r is.
-local EVR = { Thin = 1, Some = 2, Solid = 3 }
-function C.stealGate(x)
-  if x.vendor and x.p <= 1.25 * x.vendor then return "vendor" end
-  if x.cls == "horrible" or ((x.q or 0) < 3 and x.cls == "mid") then return "suffix" end -- Uncommon: good suffixes only
-  if (x.q or 0) < 3 and x.cls == "unknown" then return "unknown" end
-  if x.flooded then return "flooded" end
-  if not x.r or (EVR[x.rEv] or 0) < 2 then return "evidence" end
-  if x.p > x.maxPct * x.r then return "price" end
-  if x.profit < x.minProfit then return "profit" end
-end
-
 -- A search idea's score (10.3): deals per day x typical profit (gold) x min(2, sell-through / market) x (1 - flooded
 -- share). b = { U (steals now), flips, profits, L (listings), S (seen sales), flL (listings on flooded items) }.
--- Returns score, shown (10 or more flips, or 2 or more steals now), and its parts.
+-- Returns score and its parts; it only ranks the ideas that pass C.ideaBars.
 function C.ideaScore(b, mST, days)
   local profit = C.medianRaw(b.profits) or 0
   local st = b.L > 0 and b.S / b.L or 0
   local flood = b.L > 0 and b.flL / b.L or 0
   local w = mST > 0 and math.min(2, st / mST) or 0
   local score = (b.U + b.flips / days) * profit / 10000 * w * (1 - flood)
-  return score, score > 0 and (b.flips >= 10 or b.U >= 2), { profit = profit, st = st, flood = flood }
+  return score, { profit = profit, st = st, flood = flood }
+end
+
+-- A group's supply trend (12.2) from its shares sh[day]: ratio = sh[d] over the median of 4+ prior days (d-7..d-1);
+-- growth = the mean of d-2..d minus the mean of d-7..d-4, each over that median.
+function C.groupTrend(sh, d)
+  local prior = {}
+  for k = d - 7, d - 1 do if sh[k] then prior[#prior + 1] = sh[k] end end
+  if #prior < 4 or not sh[d] then return nil end
+  local u = C.medianRaw(prior)
+  if u <= 0 then return nil end
+  local function mean(a, b)
+    local s, n = 0, 0
+    for k = a, b do if sh[k] then s, n = s + sh[k] / u, n + 1 end end
+    return n > 0 and s / n or nil
+  end
+  local late, early = mean(d - 2, d), mean(d - 7, d - 4)
+  return sh[d] / u, late and early and late - early or nil
+end
+
+-- A crowded key: 5+ copies (yours too), and for a Rare or Epic also more than twice its sales of 7 days.
+function C.crowdedKey(q, copies, s7)
+  return copies >= C.IDEA.crowdN and ((q or 0) < 3 or copies > C.IDEA.crowdX * s7)
+end
+
+-- The days of seen sales an idea needs, from the days the market held any (12.3).
+function C.needDays(held) return math.max(C.IDEA.minDays, math.floor(C.IDEA.dayFrac * held + 0.5)) end
+
+-- A group's bars (12.3): ok, and the failing bars in order. b = { S, skeys, sdays = { [day] = true }, L, deals =
+-- { { d, profit } }, flL, crowdL, ratio0, ratio1, growth0, growth1, floorMed }; mST = the market's sales per listing.
+function C.ideaBars(b, mST, needDays)
+  local I, fails, nd, days, dd, ps = C.IDEA, {}, 0, {}, 0, {}
+  local function f(name, yes) if yes then fails[#fails + 1] = name end end
+  for _ in pairs(b.sdays) do nd = nd + 1 end
+  for i, d in ipairs(b.deals) do
+    ps[i] = d.profit
+    if not days[d.d] then days[d.d], dd = true, dd + 1 end
+  end
+  f("sales", b.S < I.S or b.skeys < I.keys or nd < needDays)
+  f("sellthrough", b.L == 0 or mST <= 0 or (b.S / b.L) / mST < I.st)
+  f("deals", #ps < I.deals or dd < I.dealDays or C.medianRaw(ps) < I.dealProfit)
+  f("flooded", b.L > 0 and b.flL / b.L >= I.flood)
+  f("supply", over(b.ratio0, I.supply) or over(b.ratio1, I.supply))
+  f("growing", over(b.growth0, I.growth) or over(b.growth1, I.growth))
+  f("sliding", (b.floorMed or 1) < I.floor)
+  f("listed", b.L > 0 and b.crowdL / b.L >= I.crowd)
+  return #fails == 0, fails
 end

@@ -2454,7 +2454,7 @@ T("market_memo and keysOf_depth: the memo after a scan, d1 the newest scanned da
   for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = nil, nil end
 end)
 
-T("the judge's facts on the real Data path: reading, pets in the memo, depth / lo2 / copies with yours, n7's window, S-own", function()
+T("the judge's facts on the real Data path: reading, pets in the memo, depth / lo2 / copies with yours, n7's and n14's windows, a suffix's cap, S-own", function()
   local meds = { [60000] = { req = 50 } }
   for i = 1, 3 do meds[60000 + i] = { req = 50, p = 100000 } end
   local P = plateWorld(meds)
@@ -2500,6 +2500,14 @@ T("the judge's facts on the real Data path: reading, pets in the memo, depth / l
   local fp = QF.fair("p:1234", nil, QF.ctx(), 400)
   eq(fp.gear, false); eq(fp.j.lo1, 400); eq(fp.j.lo2, 450); eq(fp.j.depth, 3)
   eq(fp.j.n7, 3); eq(fp.j.copyCap, 3, "3 sales in 7 days: a cap of 3, not 2")
+  -- non-gear's 14-day window (266): a sale 13 days ago counts and passes evidence, one 14 days ago does not
+  ip["p:1234"] = ip["p:1234"] .. ("," .. b36p(500 * 4)):rep(4) -- 7 listed: Some evidence with one sale
+  QF.db.sales.F["p:1234"] = (today - 13) .. ":401," .. (today - 14) .. ":402"
+  QF.fairChanged()
+  fp = QF.fair("p:1234", nil, QF.ctx(), 400)
+  eq(fp.j.n14, 1, "13 days ago in, 14 out"); eq(fp.j.newest, 401); eq(fp.j.n7, 0)
+  local vp = QF.verdict(400, fp, rule, QF.ctx())
+  ok(not table.concat(C.stealGate(vp.x, true), ","):find("evidence", 1, true), "a 13-day-old sale is evidence")
   ip["p:1234"], QF.db.sales.F["p:1234"] = nil, nil
   QF.fairChanged()
   -- depth, lo1, lo2 and copies: every listing of the item, yours too, in token order (not sorted)
@@ -2533,6 +2541,28 @@ T("the judge's facts on the real Data path: reading, pets in the memo, depth / l
   f, v = sold({ 10, 10, 3, 3, 3, 2 })
   eq(f.j.n7, 4); eq(f.j.copyCap, 4)
   ok(not table.concat(C.stealGate(v.x, true), ","):find("listed", 1, true), "4 copies within a cap of 4")
+  -- gear's 14-day window (266): a sale seen 13 days ago counts and passes evidence; your sale 14 days ago does not
+  f, v = sold({ 13 })
+  eq(f.j.n14, 1, "seen 13 days ago: in the window"); eq(f.j.newest, 40001); eq(f.j.n7, 0)
+  ok(not table.concat(C.stealGate(v.x, true), ","):find("evidence", 1, true), "a 13-day-old sale is evidence")
+  QF.db.sales.F["60001"] = nil
+  QF.fairChanged()
+  local cs = QF.ctx()
+  cs.outs = { [60001] = { { out = "sold", t = (today - 14) * 86400 + 43200, key = "60001", ask = 40000 } } }
+  f, v = judged(30000, cs)
+  eq(f.j.n14, 0, "your sale 14 days ago: out of the window"); eq(f.j.newest, nil)
+  ok(table.concat(C.stealGate(v.x, true), ","):find("evidence", 1, true), "no sale in 14 days: evidence fails")
+  -- a suffixed key's cap is 2 whatever its 7-day sales (263)
+  QF.learnSuffix("Item 60001 of the Bear", "Item 60001", true, "60001:b12722")
+  i["60001"] = "b12722=" .. b36(30000 * 4) .. "," .. b36(31000 * 4) .. "," .. b36(45000 * 4)
+  QF.db.sales.F["60001"] = (today - 1) .. ":40001:b12722," .. (today - 2) .. ":40002:b12722," .. (today - 3) .. ":40003:b12722"
+  QF.fairChanged()
+  local fb, cb = QF.factsFor(60001), QF.ctx()
+  fb.sfx = "of the Bear"
+  f = QF.fair("60001", 60001, cb, 30000, fb)
+  v = QF.verdict(30000, f, rule, cb)
+  eq(f.name, "of the Bear"); eq(f.j.n7, 3); eq(f.j.copies, 3); eq(f.j.copyCap, 2, "a suffix: 2, not its 3 sales")
+  ok(table.concat(C.stealGate(v.x, true), ","):find("listed", 1, true), "3 copies over a cap of 2")
   QF.db.sales.F["60001"] = nil
   -- S-own: your expired or cancelled post on this key in the last 7 days
   local function yours(out, ago)

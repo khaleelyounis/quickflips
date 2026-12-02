@@ -3,7 +3,7 @@
 ## IconTexture: Interface\AddOns\QuickFlips\Media\Icon
 ## Notes: Auction house flipping: full-scan market values, tooltips, a manual sniper, Explore, Price check, a Sell tab and a profit ledger. See README.txt.
 ## Author: Khaleel
-## Version: 0.3.0
+## Version: 0.3.1
 ## X-License: MIT
 ## SavedVariables: QuickFlipsDB
 

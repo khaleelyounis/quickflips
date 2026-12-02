@@ -1014,7 +1014,7 @@ T("acceptance 10: the restricted lines exact and set once; Post, Confirm and eve
   ok(src:find("  local ah = AuctionHouseFrame\n  local sf = ah and ah.ItemSellFrame\n  local loc = sf and sf.GetItem and sf:GetItem()\n", 1, true),
     "only ItemSellFrame:GetItem() is read")
   local ui = readFile(ADDON .. "UI.lua")
-  ok(ui:find('buy:SetScript("OnClick", function() local t = QF.snipe.target; if t then C_AuctionHouse.PlaceBid(t.auctionID, t.buyout) end end)', 1, true), "Buy's line")
+  ok(ui:find('b:SetScript("OnClick", function(self) local t = QF.snipe.target; if t and (not self.mine or self.mine()) then C_AuctionHouse.PlaceBid(t.auctionID, t.buyout) end end)', 1, true), "Buy's line")
   -- the hold (9.3): S.armAt written in one place, holdPost called from four; pb.post written only by arm and disableAllPost
   eq(select(2, src:gsub("S%.armAt =", "")), 1, "S.armAt = once")
   ok(src:find("local function holdPost() S.armAt = GetTime() + 1; C_Timer.After(1, function() if paint then paint() end end) end", 1, true), "holdPost as 9.3")

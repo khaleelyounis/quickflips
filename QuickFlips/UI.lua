@@ -35,7 +35,8 @@ local BANDS = { ["Very low"] = { "76eecb", C.ink, "down" }, Low = { "43c09f", C.
 local BADGES = { new = { "2a2200", "6b5600", "ffd100" }, uncollected = { "1e1030", "5a3a80", "d9a8ff" },
   risky = { "2a0806", "7a2018", "ff8a7a" }, vendor = { "0f2207", "2d5a1a", "8fe36f" }, stale = { "2a1a00", "6b4a00", "ffb84a" },
   crowd = { "2a1a00", "6b4a00", "ffb84a" }, notin = { "10202a", "2a5470", "8fd0ff" },
-  yours = { "1e1b18", "4d4842", "e6e0d6" } }
+  yours = { "1e1b18", "4d4842", "e6e0d6" }, rare = { "0a1830", "1f4a80", "5aa8ff" }, epic = { "1e0a2e", "5e2a8a", "c88cff" },
+  supply = { "2a1200", "7a3600", "ff9a40" } }
 -- Glyphs WoW's fonts can't draw, as verified art (4.3). The sort arrow's two states are Blizzard's own tex coords;
 -- if the art points the other way in game, swap these two (open check 11).
 local ARROW, ARROW_UP, ARROW_DOWN = "auctionhouse-ui-sortarrow", { 0, 1, 0, 1 }, { 0, 1, 1, 0 }
@@ -719,7 +720,7 @@ local FAV, FAV_OFF = "auctionhouse-icon-favorite", "auctionhouse-icon-favorite-o
 local STATUS = { closed = "Open the Auction House", busy = "Busy: press again", none = "No saved searches yet",
   opening = "Checking...", target = "Ready to buy", nolisting = "Sold out: someone bought it",
   gone = "Sold out: next one isn't a deal", replaced = "Replaced by another search",
-  othersfx = "Only other suffixes listed now" } -- each fits the 248 px line
+  othersfx = "Only other suffixes listed now", notdeal = "Not a steal at the live price" } -- each fits the 248 px line
 local EVN = { Thin = 1, Some = 2, Solid = 3 }
 -- the detail strip's "4 similar plate legs": a noun per InventoryType
 local NOUNS = { [1] = "helms", [2] = "necks", [3] = "shoulders", [16] = "cloaks", [5] = "chests", [20] = "chests", [9] = "bracers",
@@ -1415,6 +1416,26 @@ local function overCap(price)
   if item > 0 and price > item then return "Over your item cap (" .. cap(item) .. ")" end
 end
 
+-- Every Buy button, Snipe's and Explore's (docs/V3_EXPLORE_SPEC.md 9.4); tick paints each.
+local buys = {}
+
+-- One Buy button's state and label: armed only for its own target (b.mine), fresh (120 s), under the caps, with gold
+-- and the AH open. Returns whether the target is fresh and its own.
+local function paintBuy(b)
+  local st = QF.snipe
+  local t = st.target
+  local mine = not b.mine or b.mine()
+  local fresh = t and mine and GetTime() - t.t <= 120
+  local capped = fresh and not pending and overCap(t.buyout)
+  local poor = fresh and GetMoney() < t.buyout
+  local armed = (fresh and not capped and not pending and QF.ahOpen and not poor) and true or false
+  b:SetEnabled(armed)
+  if armed then b:LockHighlight() else b:UnlockHighlight() end
+  b:SetText(not QF.ahOpen and AH_ONLY or pending and "Buying..." or capped or (fresh and poor and "Not enough gold")
+    or fresh and ("Buy · " .. m(t.buyout, "exact")) or (mine and st.status == "opening" and "Checking...") or b.idle)
+  return fresh
+end
+
 local function layoutNext()
   local label = nextLabel()
   local cap = key()
@@ -1508,17 +1529,12 @@ local function tick()
   statusText:SetText(over and ("|cff" .. C.warn .. "Unsold stock over your cap|r") or statusLine())
   statusTip.tipText = over and ("Your unsold stock is " .. m(tied) .. ", over your " .. m(math.floor(cap * 10000 + 0.5))
     .. " cap (Options). A warning only: Buy still works.") or statusWhy()
-  local st = QF.snipe
-  local t = st.target
-  local fresh = t and GetTime() - t.t <= 120
-  local capped = fresh and not pending and overCap(t.buyout)
-  local poor = fresh and GetMoney() < t.buyout
-  local armed = (fresh and not capped and not pending and QF.ahOpen and not poor) and true or false
-  buy:SetEnabled(armed)
-  if armed then buy:LockHighlight() else buy:UnlockHighlight() end
-  buy:SetText(not QF.ahOpen and AH_ONLY or pending and "Buying..." or capped or (fresh and poor and "Not enough gold")
-    or fresh and ("Buy · " .. m(t.buyout, "exact")) or st.status == "opening" and "Checking..." or "Click a deal to check it, then Buy")
-  nameLine:SetText(fresh and t.name or "")
+  local fresh
+  for _, b in ipairs(buys) do
+    local f = paintBuy(b)
+    if b == buy then fresh = f end
+  end
+  nameLine:SetText(fresh and QF.snipe.target.name or "")
   for _, fn in ipairs(QF.ui.onTick) do fn() end
 end
 
@@ -1563,22 +1579,24 @@ QF.onDeals[#QF.onDeals + 1] = refresh
 QF.onTarget[#QF.onTarget + 1] = refresh
 QF.onScanDone(refresh) -- the first scan ends "Press Scan first" even when no deal list changes
 
--- Buy (rule 1): OnClick holds only the restricted call; all bookkeeping lives in PostClick.
-local function createBuy(p)
-  buy = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
-  buy:RegisterForClicks("LeftButtonUp")
-  buy:SetSize(440, 44)
-  buy:SetPoint("TOPRIGHT", -12, -566)
-  buy:SetNormalFontObject("GameFontNormalLarge")
-  buy:SetHighlightFontObject("GameFontHighlightLarge")
-  buy:SetDisabledFontObject("GameFontDisableLarge")
-  buy:SetText("Buy")
-  buy:GetFontString():SetWidth(412) -- long labels end in "..." instead of spilling out
-  buy:GetFontString():SetWordWrap(false)
-  buy:SetScript("OnClick", function() local t = QF.snipe.target; if t then C_AuctionHouse.PlaceBid(t.auctionID, t.buyout) end end)
-  buy:SetScript("PostClick", function(self)
+-- Buy (rule 1): OnClick holds only the restricted call and pure reads; all bookkeeping lives in PostClick, which makes
+-- the same test first (nothing was sent when it fails). One pending purchase at a time across every Buy button.
+-- A Buy button w x h on p. o: { mine = a pure read, true while the shared target is this button's (nil: always),
+-- idle = its label with nothing to buy, after = called in PostClick with the target bought }.
+local function buyButton(p, w, h, o)
+  local b = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
+  b:RegisterForClicks("LeftButtonUp")
+  b:SetSize(w, h)
+  b:SetNormalFontObject("GameFontNormalLarge")
+  b:SetHighlightFontObject("GameFontHighlightLarge")
+  b:SetDisabledFontObject("GameFontDisableLarge")
+  b:SetText("Buy")
+  b:GetFontString():SetWidth(w - 28) -- long labels end in "..." instead of spilling out
+  b:GetFontString():SetWordWrap(false)
+  b:SetScript("OnClick", function(self) local t = QF.snipe.target; if t and (not self.mine or self.mine()) then C_AuctionHouse.PlaceBid(t.auctionID, t.buyout) end end)
+  b:SetScript("PostClick", function(self)
     local t = QF.snipe.target
-    if not t then return end
+    if not t or (self.mine and not self.mine()) then return end
     self:Disable()
     pending = t
     QF.snipe.target = nil
@@ -1588,9 +1606,13 @@ local function createBuy(p)
         refresh()
       end
     end)
+    if self.after then self.after(t) end
     refresh()
   end)
-  tip(buy, function() return "Buys this one auction. AH action: 1 purchase." end)
+  b.mine, b.idle, b.after = o.mine, o.idle, o.after
+  buys[#buys + 1] = b
+  tip(b, function() return "Buys this one auction. AH action: 1 purchase." end)
+  return b
 end
 
 local function createSnipe(p)
@@ -1784,7 +1806,8 @@ local function createSnipe(p)
   nameLine = line(p, FONTS[12][2], 440, "CENTER")
   nameLine:SetTextColor(rgb(C.body))
   nameLine:SetPoint("TOPRIGHT", -12, -550)
-  createBuy(p)
+  buy = buyButton(p, 440, 44, { idle = "Click a deal to check it, then Buy" })
+  buy:SetPoint("TOPRIGHT", -12, -566)
   -- the page's parts by name (the layout preview's paths and the tests read them)
   p.chips, p.moreChip, p.newChip, p.editBtn, p.morePop, p.summary, p.fun = chips, moreChip, newChip, editBtn, morePop, summary, fun
   p.more, p.loadLink, p.leftLink, p.deals, p.card, p.detail = moreText, loadLink, leftLink, dealList, card, detail
@@ -2577,12 +2600,12 @@ end
 
 -- On AH show, a Size or Dock change and the dock button; never from a timer. A saved size that no longer fits
 -- gives way to the largest that does (opt.size is kept, so it comes back when it fits again).
-local function largest(want)
-  local ok, s = fitting(), 1
-  for i, x in ipairs(Core.SIZES) do if ok[i] and x <= want then s = x end end
-  return s
-end
 local function place()
+  local function largest(want)
+    local ok, s = fitting(), 1
+    for i, x in ipairs(Core.SIZES) do if ok[i] and x <= want then s = x end end
+    return s
+  end
   local want = QF.db.opt.size
   docked = anchor(want)
   local s = largest(want)
@@ -2748,13 +2771,6 @@ function refreshOptions()
   for _, cap in ipairs({ ctl.simCap, ctl.capCap }) do
     cap:SetText(cap.bad and ("|cff" .. C.minus .. cap.bad .. "|r") or cap.normal)
   end
-end
-
--- Explore's Save as search: the editor on the Snipe tab with the defaults plus t, saved only by its Save. Sends nothing.
-local function newSearch(t, note)
-  showTab("snipe")
-  refresh()
-  openEditor(nil, t, note)
 end
 
 local function create()
@@ -2949,4 +2965,11 @@ QF.ui = { label = label, line = line, button = button, pick = pick, inset = inse
   tip = tip, btn = btn, setKind = setKind, relabel = relabel, seg = seg, square = square, pips = pips, chip = chip,
   badge = badgeOf, vchip = vchip, keycap = keycap, styled = styled, ruler = ruler, funnel = funnel, ARROW = ARROW,
   ARROW_UP = ARROW_UP, ARROW_DOWN = ARROW_DOWN, NOUNS = NOUNS, ago = ago,
-  num = num, newSearch = newSearch, blank = blank, select = function(s) selected = s end }
+  num = num, blank = blank,
+  -- Explore's Edit first: the editor on the Snipe tab with the defaults plus t, saved only by its Save. Sends nothing.
+  newSearch = function(t, note)
+    showTab("snipe")
+    refresh()
+    openEditor(nil, t, note)
+  end, select = function(s) selected = s end,
+  buyButton = buyButton, paintBuy = paintBuy, STATUS = STATUS, pending = function() return pending end }

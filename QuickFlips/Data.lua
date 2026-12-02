@@ -205,6 +205,9 @@ end
 -- c.today they were filled on; gen counts the wipes. listMemo: QF.similarListings' results, by "house:id:req:ilvl:x".
 local facts, groups, keysMemo, factorMemo, listedMemo, memoDay, gen = {}, {}, {}, {}, {}, nil, 0
 local listMemo = {}
+-- Suffix classes per house (docs/V3_EXPLORE_SPEC.md 5.4), session only: { t = snap.t, cls = { [pool] = { [name] = class } },
+-- why = { [pool] = { [name] = { ns, sr, factor, nf } } } }, written by Explore's job, cleared by a scan.
+QF.sfc = {}
 
 function QF.fairChanged()
   wipe(keysMemo)
@@ -220,6 +223,7 @@ end
 -- New history (a scan) and new asks (a post, a sale, an expiry, a cancel) change the inputs. Registered here,
 -- before Sniper.lua's own listeners, so the memos are wiped before Snipe judges again.
 QF.onScanDone(QF.fairChanged)
+QF.onScanDone(function() wipe(QF.sfc) end) -- every house: a stale table reads "unknown" anyway
 local ASKS = { post = true, sold = true, expired = true, cancel = true }
 QF.onLog(function(r) if ASKS[r.e] then QF.fairChanged() end end)
 
@@ -402,7 +406,8 @@ local function keyName(part) return part == "0" and "0" or QF.sfxName(part) or (
 -- Gear's keys of one item for Core.fairSfx (docs/V2_SELL_FOCUS_SPEC.md 23.2), by suffix name: prices / t / n = its
 -- newest look at the others' listings (db.live's answer, else the fresh snapshot's listings that are not yours),
 -- view = Core.liveView of them, outs = your outcomes on that key (c.outs). Also all = the snapshot's others' listings
--- of every suffix. Memo per house and item, for one ledger (c.outs, c.mine).
+-- of every suffix; mineLo[name] = the lowest of your own snapshot listings on that key. k.lo = the cheapest of k.prices;
+-- k.sp = the snapshot's prices of a key a db.live answer replaced. Memo per house and item, for one ledger (c.outs, c.mine).
 local function keysOf(c, id)
   local m = keysMemo[c.house]
   if not (m and m.outs == c.outs and m.mine == c.mine) then
@@ -410,7 +415,7 @@ local function keysOf(c, id)
     keysMemo[c.house] = m
   end
   if m.items[id] then return m.items[id] end
-  local keys, all, snap = {}, 0, QF.db.snap[c.house]
+  local keys, all, mineLo, snap = {}, 0, {}, QF.db.snap[c.house]
   if Core.snapFresh(snap, c.today) then
     local list = {}
     for part, toks in pairs(Core.snapDecode(snap.i[tostring(id)])) do
@@ -418,7 +423,10 @@ local function keysOf(c, id)
     end
     Core.markYours(list, c.mine or NONE) -- in token order per part, as QF.similarListings
     for _, e in ipairs(list) do
-      if not e.mine then
+      if e.mine then
+        local name = keyName(e.part)
+        if not mineLo[name] or e.p < mineLo[name] then mineLo[name] = e.p end
+      else
         local k = keys[keyName(e.part)] or { prices = {}, t = snap.t, scan = true }
         keys[keyName(e.part)] = k
         k.prices[#k.prices + 1] = e.p
@@ -428,7 +436,7 @@ local function keysOf(c, id)
   end
   for name, str in pairs(QF.db.live[c.house][tostring(id)] or NONE) do -- newer than the scan: it replaces its view
     local x = Core.liveDecode(str)
-    if x then keys[name] = { prices = x.prices, t = x.t, n = x.n } end
+    if x then keys[name] = { prices = x.prices, t = x.t, n = x.n, sp = keys[name] and keys[name].prices } end
   end
   for _, o in ipairs((c.outs or NONE)[id] or NONE) do
     local name = keyName(o.key and o.key:match("^%d+:(.+)$") or "0")
@@ -437,7 +445,10 @@ local function keysOf(c, id)
     table.insert(keys[name].outs, o)
   end
   for _, k in pairs(keys) do
-    if k.prices then k.n, k.view = k.n or #k.prices, Core.liveView(k.prices, k.t) end
+    if k.prices then
+      k.n, k.view = k.n or #k.prices, Core.liveView(k.prices, k.t)
+      for _, p in ipairs(k.prices) do if not k.lo or p < k.lo then k.lo = p end end
+    end
   end
   -- other sellers' sales your scans saw (db.sales, 14 days), dated at their day's noon, as "seen" outcomes of their key;
   -- one under half the key's view is a snipe and stays out (rule 157)
@@ -450,7 +461,7 @@ local function keysOf(c, id)
       table.insert(k.outs, { ask = e.p, out = "seen", t = e.d * 86400 + 43200 })
     end
   end
-  m.items[id] = { keys = keys, all = all }
+  m.items[id] = { keys = keys, all = all, mineLo = mineLo }
   return m.items[id]
 end
 
@@ -462,6 +473,37 @@ local function factorsOf(house, ty)
   for name, v in pairs(QF.db.sfx[house][ty] or NONE) do out[name] = tonumber(v:match("^[^:]+")) end
   factorMemo[k] = out
   return out
+end
+
+-- A suffix name's class in its pool at this house's last scan (docs/V3_EXPLORE_SPEC.md 5.4): "none" without a suffix;
+-- "unknown" for a stale or missing table, an item with no pool or a name with no samples; never nil.
+function QF.sfxClassOf(house, class, sub, name)
+  if name == nil or name == "0" then return "none" end
+  local m, pool, snap = QF.sfc[house], Core.sfxPool(class, sub), QF.db.snap[house]
+  return m and snap and m.t == snap.t and pool and m.cls[pool] and m.cls[pool][name] or "unknown"
+end
+
+-- The cheapest of prices after leaving out one price equal to price; nil when none is left.
+local function nextOf(prices, price)
+  local cut, lo = false, nil
+  for _, p in ipairs(prices) do
+    if not cut and p == price then cut = true elseif not lo or p < lo then lo = p end
+  end
+  return lo
+end
+
+-- The seen and sold outcomes of one key, at their unit prices.
+local function salesOf(k, out)
+  for _, o in ipairs(k and k.outs or NONE) do
+    if o.out == "seen" or o.out == "sold" then out[#out + 1] = o.ask end
+  end
+  return out
+end
+
+-- f.rEv: the resale's evidence; Solid only with a sale behind it.
+local function resaleEv(f)
+  if f.rIn.sale or f.ev ~= "Solid" then return f.ev end
+  return "Some"
 end
 
 -- The login job's keys phase: every gear item's keys memo, as QF.fair would fill it on the spot. db.items only gains
@@ -651,6 +693,40 @@ local function gearFair(id, c, price, fx, g)
   local ty = f.layer == "other" and C_Item.GetItemSubClassInfo(fx.class, fx.sub) -- "of the Knight plate lists at ..."
   f.ty = ty and ty ~= "" and ty:lower() or nil
   f.range = at and ((fx.req and "req. " or "ilvl ") .. (at - x) .. "-" .. (at + x))
+  -- resale (docs/V3_EXPLORE_SPEC.md 4.3): the item's sales, else its similar items'; the next copy with the listing
+  -- itself left out; the cheapest same-or-better suffix of the item; the same suffix on similar items
+  if f.v and s ~= "?" then
+    local ok, ps, from = own.keys[s], salesOf(own.keys[s], {}), "item"
+    if #ps == 0 then
+      from = "similar"
+      for i = 2, #items do salesOf(items[i][s], ps) end
+    end
+    local nx = ok and ok.prices and nextOf(ok.prices, price)
+    if ok and ok.prices and not nx and (ok.n or 0) > #ok.prices then -- a partial answer: the scan's, else a cluster
+      nx = ok.sp and nextOf(ok.sp, price) or price
+    end
+    local mine = own.mineLo[s]
+    if mine then nx = math.min(nx or math.huge, mine) end
+    local better, betterName, sim
+    if s ~= "0" then
+      local F, h = factorsOf(c.house, fx.class .. "." .. fx.sub), c.house
+      local myC = QF.sfxClassOf(h, fx.class, fx.sub, s)
+      for name, kk in pairs(own.keys) do
+        if name ~= s and name ~= "0" and kk.lo and (not better or kk.lo < better or (kk.lo == better and name < betterName))
+          and Core.sameOrBetter(F[s], F[name], myC, QF.sfxClassOf(h, fx.class, fx.sub, name)) then
+          better, betterName = kk.lo, name
+        end
+      end
+    end
+    for i = 2, #items do
+      local kk = items[i][s]
+      if kk and kk.lo and (not sim or kk.lo < sim) then sim = kk.lo end
+    end
+    f.rIn = { fair = f.v, sale = Core.medianRaw(ps), ns = #ps > 0 and #ps or nil, salesFrom = #ps > 0 and from or nil,
+      next = nx, better = better, betterName = betterName, sim = sim, mine = mine }
+    f.r, f.rTerm = Core.resale(f.rIn)
+    f.rEv = resaleEv(f)
+  end
   return f
 end
 
@@ -669,10 +745,16 @@ function QF.fair(hk, id, c, price, fx)
     f = gearFair(id, c, price, fx, g)
   else
     local mine = id and c.mine and c.mine[id]
-    f = Core.fair({ own = Core.ownLayer(hist, c.today, id and c.asks[id] or nil, price, QF.snapListed(c.house, hk, c.today),
-        mine and mine.prices),
-      sales = id and c.sales[id] or nil, scan = QF.scanSalePrices(c.house, hk, c.today), factor = QF.sfxFactor(c.house, fx) })
+    local own = Core.ownLayer(hist, c.today, id and c.asks[id] or nil, price, QF.snapListed(c.house, hk, c.today),
+      mine and mine.prices)
+    f = Core.fair({ own = own, sales = id and c.sales[id] or nil, scan = QF.scanSalePrices(c.house, hk, c.today),
+      factor = QF.sfxFactor(c.house, fx) })
     f.gear = false
+    if f.v then -- resale (4.3): its sales and the next listed copy; Limit: no own-copy cap for non-gear
+      f.rIn = { fair = f.v, sale = f.vs, ns = f.ns > 0 and f.ns or nil, salesFrom = "item", next = own.list and own.list[1] }
+      f.r, f.rTerm = Core.resale(f.rIn)
+      f.rEv = resaleEv(f)
+    end
   end
   f.hist, f.st, f.sfx = hist, Core.stats(hist, c.today), fx and fx.sfx
   if not f.v and c.noScan then f.why = "noscan" end

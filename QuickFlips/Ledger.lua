@@ -58,6 +58,7 @@ function L.replay(events)
         name = name, buyT = lot.buyT, sellT = t, cost = lot.cost, sunk = lot.sunk, net = net,
         posts = lot.posts, farmed = lot.farmed, profit = profit,
         roi = basis ~= 0 and profit / basis or nil, held = t - lot.buyT, ask = lot.ask, key = lot.key, fair = lot.fair,
+        house = ev.house, -- the sell record's house; nil on old records
       }
     end
   end

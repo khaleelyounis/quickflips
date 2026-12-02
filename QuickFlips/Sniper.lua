@@ -465,8 +465,8 @@ local function onItem(itemKey)
   -- r: the cheapest other seller's buyout; o.seen: how many other sellers' listings the answer holds and how many are
   -- under the row's fair value (the saturation badge, docs/V2_SELL_FOCUS_SPEC.md 24). An entry with o.onlySfx (Explore's
   -- or Price check's: a suffix name, "0" for none) takes only results of that suffix name; the rest are counted in
-  -- seen.other. Reads only.
-  local r, o = nil, st.opened
+  -- seen.other. units: the counted results' unit prices, cheapest first (an entry's o.judge reads them). Reads only.
+  local r, o, units = nil, st.opened, {}
   local fv, n, under, other, only = o.f and o.f.v, 0, 0, 0, o.onlySfx
   for i = 1, C_AuctionHouse.GetNumItemSearchResults(itemKey) do
     local x = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
@@ -476,6 +476,7 @@ local function onItem(itemKey)
         other = other + 1
       else
         r, n = r or x, n + 1
+        units[#units + 1] = math.floor(x.buyoutAmount / math.max(x.quantity or 1, 1))
         if fv and x.buyoutAmount / math.max(x.quantity or 1, 1) < fv then under = under + 1 end
       end
     end
@@ -487,15 +488,21 @@ local function onItem(itemKey)
     local info = C_AuctionHouse.GetItemKeyInfo(itemKey)
     local unit = math.floor(r.buyoutAmount / math.max(r.quantity or 1, 1))
     -- the listed one may have sold meanwhile: arm Buy at its price or below, or while a starred row stays starred
-    -- (a Price check entry: the lower of its typed price and its Good buy up to)
-    local armed = unit <= o.row.min
-    if not armed and (not o.v or o.v.star) then
-      local c = QF.ctx(o.search.sim)
-      local f = o.f or QF.fair(tostring(id), id, c, unit)
-      armed = QF.verdict(unit, f, QF.ruleOf(o.search), c, (select(11, C_Item.GetItemInfo(id)))).star ~= nil
+    -- (a Price check entry: the lower of its typed price and its Good buy up to); an entry with o.judge (Explore's)
+    -- is judged again at the live prices instead
+    local armed
+    if o.judge then
+      armed = o.judge(unit, units)
+    else
+      armed = unit <= o.row.min
+      if not armed and (not o.v or o.v.star) then
+        local c = QF.ctx(o.search.sim)
+        local f = o.f or QF.fair(tostring(id), id, c, unit)
+        armed = QF.verdict(unit, f, QF.ruleOf(o.search), c, (select(11, C_Item.GetItemInfo(id)))).star ~= nil
+      end
     end
     if not armed then
-      st.status = "gone"
+      st.status = (o.judge and unit <= o.row.min) and "notdeal" or "gone"
     else
       local uncollected = false
       if link and info and info.isEquipment then -- non-gear would always read "not collected"

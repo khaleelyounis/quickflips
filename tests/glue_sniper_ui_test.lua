@@ -782,12 +782,16 @@ T("source: PlaceBid appears once, alone in the Buy OnClick", function()
   f:close()
   local n = select(2, src:gsub("PlaceBid", ""))
   eq(n, 1, "one PlaceBid in UI.lua")
-  assert(src:find('buy:SetScript("OnClick", function() local t = QF.snipe.target; if t then C_AuctionHouse.PlaceBid(t.auctionID, t.buyout) end end)', 1, true),
+  assert(src:find('b:SetScript("OnClick", function(self) local t = QF.snipe.target; if t and (not self.mine or self.mine()) then C_AuctionHouse.PlaceBid(t.auctionID, t.buyout) end end)', 1, true),
     "exact OnClick shape")
   f = assert(io.open(ADDON .. "Sniper.lua", "rb"))
   src = f:read("*a")
   f:close()
   assert(not src:find("PlaceBid"), "Sniper.lua never calls PlaceBid")
+  f = assert(io.open(ADDON .. "ExploreUI.lua", "rb"))
+  src = f:read("*a")
+  f:close()
+  assert(not src:find("PlaceBid"), "ExploreUI.lua never calls PlaceBid")
 end)
 
 -- the editor's suffix boxes: their labels in order (hidden boxes left out), a box by its label, a click on it
@@ -3002,7 +3006,7 @@ end)
 T("restricted buttons: Buy's line once in UI.lua; no PreClick, HookScript or OnMouseDown in UI.lua or SellUI.lua; no right-click", function()
   local function src(f) local h = assert(io.open(ADDON .. f, "rb")); local s = h:read("*a"); h:close(); return s end
   local ui = src("UI.lua")
-  local line = 'buy:SetScript("OnClick", function() local t = QF.snipe.target; if t then C_AuctionHouse.PlaceBid(t.auctionID, t.buyout) end end)'
+  local line = 'b:SetScript("OnClick", function(self) local t = QF.snipe.target; if t and (not self.mine or self.mine()) then C_AuctionHouse.PlaceBid(t.auctionID, t.buyout) end end)'
   local n, at = 0, 1
   while true do
     local i = ui:find(line, at, true)

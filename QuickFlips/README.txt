@@ -1,8 +1,12 @@
 QuickFlips 0.3.0
 ================
 
-An auction house helper for flipping. It scans the whole Auction House to learn
-what items usually sell for, then:
+Newest version: https://github.com/khaleelyounis/quickflips/releases/latest/download/QuickFlips.zip
+Full guide: https://github.com/khaleelyounis/quickflips
+
+An auction house helper for flipping. A full scan of the Auction House learns
+what items usually sell for (buyout listings of weapons, armor, recipes,
+battle pets and miscellaneous items, Uncommon quality or better), then:
 - adds a "Fair value" line to item tooltips,
 - Snipe: runs your saved searches one key press at a time and stars the
   listings priced well under fair value,
@@ -10,7 +14,8 @@ what items usually sell for, then:
   searches miss,
 - Price check: type any item from your scans, pick its suffix and a price,
   and see whether it is a good buy; one click checks the live listings,
-- Sell: suggests a price for each item in your bags and posts it,
+- Sell: shows the items in your bags one at a time with a suggested price
+  and posts them,
 - Ledger: books your buys and sales and shows your profit.
 
 Made for World of Warcraft: Forever only (game version 1.60, Interface 16001).
@@ -34,25 +39,26 @@ Install
 First steps
 -----------
 1. Open the Auction House. The QuickFlips panel opens beside it.
-2. Press Scan and wait for "Scan done" (about a minute). This prices every
-   item. The server allows one scan every 15 minutes. Gear prices need a scan
-   in the last 3 days, so scan again now and then.
+2. Press Scan and wait for "Scan done" in chat. QuickFlips allows one scan
+   every 15 minutes. Gear prices need a scan from today or the 2 days before
+   (server days), so scan again now and then.
 3. Bind a key: Esc > Options > Key Bindings > QuickFlips > "Next saved search".
 4. Snipe: make a saved search with "+ New search", then press your key (or
    Next). Click a starred row to check it, then click Buy.
-5. Explore: open it after a scan to see underpriced listings across the whole
-   Auction House; Snipe it checks one live.
+5. Explore: open it after a scan to see the underpriced listings in that scan;
+   Snipe it checks one live.
 6. Price check: type an item name, pick its suffix, type a price, press Enter.
-7. Sell: pick an item from your bags, check the suggested price, click Post.
-8. Ledger: open a mailbox now and then. Sales and expired auctions are booked
-   from your mail.
+7. Sell: check the suggested price for the item in view, click Post.
+8. Ledger: open a mailbox now and then. Sales, expired and cancelled auctions
+   are booked from your mail; buys and posts are booked when they happen.
 Type /qf help in chat for the commands.
 
 What it never does
 ------------------
 - Every search, purchase, post or cancel is one click or key press of yours.
   Nothing is bought, posted or searched on its own (the one exception: when an
-  item comes up in Sell it checks nearby prices once, a search, never a post).
+  item comes into view in Sell it sends one search for its prices, never a
+  post).
 - Nothing is sent anywhere. Your data stays on your computer in
   WTF\Account\<your account>\SavedVariables\QuickFlips.lua
 - Data is per account and kept per auction house (faction or goblin), not per
@@ -61,8 +67,10 @@ What it never does
 
 Update
 ------
-Close the game, delete the old QuickFlips folder, unzip the new one in its
-place. Keep QuickFlips.lua in SavedVariables: your prices and Ledger carry over.
+Get the newest zip from the link at the top. Close the game, delete the old
+QuickFlips folder, unzip the new one in its place. Keep QuickFlips.lua in
+SavedVariables: your prices and Ledger carry over. Step by step:
+https://github.com/khaleelyounis/quickflips/blob/main/UPDATING.md
 
 Uninstall
 ---------

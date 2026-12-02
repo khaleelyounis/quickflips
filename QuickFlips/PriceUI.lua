@@ -297,11 +297,8 @@ end
 
 local function header()
   local it, fx, f = P.item, P.fx, P.f
-  local full = fullName()
-  local shown, wasCut = cut(full, 510, 16)
-  ui.setItem(H, shown, fx.q, it.id and C_Item.GetItemIconByID(it.id))
-  H.nameTip = wasCut and full or nil
   H.meta:SetText(cut(metaWords(), 290))
+  local full = fullName()
   local mine = QF.ledger().byName[full]
   local trap, why = Core.isTrap(mine and mine.item, f.st)
   H.risky:SetShown(trap)
@@ -329,6 +326,12 @@ local function header()
     H.chip:set(nil)
     H.chip.tipText = QF.fairWhy(f)
   end
+  -- the name: 2 lines of up to 290 px, narrower when the chip and Good buy up to reach into it
+  local w = math.min(290, 736 - 48 - 12 - H.chip:GetWidth() - (good and (H.good:GetStringWidth() + 10) or 0))
+  H.name:SetWidth(w)
+  local shown, wasCut = cut(full, 2 * w - 70, 16)
+  ui.setItem(H, shown, fx.q, it.id and C_Item.GetItemIconByID(it.id))
+  H.nameTip = wasCut and full or nil
   local line = verdictLine()
   local fitLine = fits(line, 386, 14) and line or (cut(line, 386, 14))
   H.line:SetText(fitLine)

@@ -1489,7 +1489,7 @@ T("saturation: a row with 2 or more listed gets 'N listed' and a tooltip of what
   four.uncollected = true
   four.st = { obs = 5, str = 0.19 } -- and Risky: less room still
   QF.onDeals[1]()
-  eq(r[1].badges.risky.__shown, true); eq(r[1].meta.__text, "ilvl 55 · ×4", "the reason alone")
+  eq(r[1].badges.risky.__shown, true); eq(r[1].meta.__text, "ilvl 55", "the reason alone")
   eq(r[1].meta.__w <= 344 - lastPt(r[1].meta)[2], true, "inside x 344")
   four.isNew, four.uncollected, four.name, four.st = nil, nil, "Lofty Legguards", four.f.st
   QF.onDeals[1]()
@@ -1590,9 +1590,10 @@ T("detail strip: the placeholder, the ruler, fair value with pips and sources, e
   lofty.v.lost = 0
   draw({ opened = lofty })
   eq(D.hint.__shown, false); eq(D.ruler.__shown, true)
-  eq(D.fair.__text, "Resale 6g 99s (fair 6g 99s) · resale", "the base, the fair value and where the base comes from")
-  eq(D.ev.__text, "Some evidence"); eq(pipsOn(D.pips), 2, "Some: 2 pips")
-  eq(D.src.__text, "4 similar items, 3 listings (long)", "QF.fairSources' long words (Sell spec 23.4)")
+  eq(D.fair.__text, "Resale 6g 99s (fair 6g 99s)", "the base and the fair value")
+  eq(D.ev.__shown, false, "the line is full"); eq(pipsOn(D.pips), 2, "Some: 2 pips")
+  eq(D.src.__text, "Resale (some evidence). 4 similar items, 3 listings (long)",
+    "where the base comes from, its evidence, then QF.fairSources' long words (Sell spec 23.4)")
   eq(D.verdict.__text, STAR .. " Deal: 39% of resale, about " .. QF.ui.signed(lofty.v.profit) .. " profit after the 5% cut.",
     "no deposit part with no lost deposit")
   lofty.v.lost = 2534
@@ -1608,22 +1609,23 @@ T("detail strip: the placeholder, the ruler, fair value with pips and sources, e
   eq(sentence(entry(103, 4500, nil, { vendor = 6100, search = PLATE })), STAR .. " Vendor flip: a vendor pays 61s 00c for it, 16s 00c more than this price.")
   eq(sentence(entry(105, 33600, { v = 67200, ev = "Thin", wm = 4 }, { search = PLATE })), "Not a deal: too little data (long).",
     "a gate: its long words")
-  eq(D.ev.__text, "Thin evidence"); eq(pipsOn(D.pips), 1, "Thin: 1 pip")
+  local pre = "Resale (thin evidence). " -- the strip's line is full: the base's words and evidence lead the sources
+  eq(D.src.__text:sub(1, #pre), pre); eq(pipsOn(D.pips), 1, "Thin: 1 pip")
   -- words too long for their room: the strip's 4 lines take the short words
   local srcs = QF.fairSources
   QF.fairSources = function(_, long) return long and ("Mostly " .. ("this item of the Knight "):rep(7)) or ("short " .. ("words "):rep(16)) end
   sentence(entry(105, 33600, { v = 67200, ev = "Thin", wm = 4 }, { search = PLATE }))
-  eq(D.src.__text, "short " .. ("words "):rep(16), "over the strip's 4 lines: the short words")
+  eq(D.src.__text, pre .. "short " .. ("words "):rep(16), "over the strip's 4 lines: the short words")
   QF.fairSources = function(_, long) return long and "Mostly this item of the Knight (61%): 2 listed" or "short" end
   sentence(entry(105, 33600, { v = 67200, ev = "Thin", wm = 4 }, { search = PLATE }))
-  eq(D.src.__text, "Mostly this item of the Knight (61%): 2 listed", "the long words when they fit")
+  eq(D.src.__text, pre .. "Mostly this item of the Knight (61%): 2 listed", "the long words when they fit")
   local gear = "Mostly this item of the Knight (50%): 3 listed from 6g 83s, checked 2 min ago · similar items of the Knight 37% (3, req. 52-58)"
   QF.fairSources = function(_, long) return long and gear or "short" end
   sentence(entry(105, 33600, { v = 67200, ev = "Thin", wm = 4 }, { search = PLATE }))
   QF.fairSources = srcs
-  eq(D.src.__text, gear, "127 characters: they fit the 4 lines")
+  eq(D.src.__text, pre .. "short", "with the base's words, 151 characters: over the 4 lines, the short words")
   draw({ opened = entry(114, 30000, { v = 100000, ev = "Solid" }, { search = PLATE }) })
-  eq(D.ev.__text, "Solid evidence"); eq(pipsOn(D.pips), 3, "Solid: 3 pips")
+  eq(D.src.__text:sub(1, 25), "Resale (solid evidence). "); eq(pipsOn(D.pips), 3, "Solid: 3 pips")
   eq(sentence(entry(107, 9212, 15000, { search = PLATE })), "Not a deal: under your 1g minimum (long).")
   eq(sentence(entry(108, 34500, 39900, { search = PLATE })), "Not a deal: over your 70% limit (long).")
   eq(sentence(entry(109, 46700, 39900, { search = search { name = "O", maxPct = 0 } })), "Not a deal: above resale (long).")

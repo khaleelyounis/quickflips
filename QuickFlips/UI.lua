@@ -974,7 +974,7 @@ local function metaText(d, short)
   if d.req and s < 2 then p[#p + 1] = "Req. " .. d.req end
   local n = d.seen and d.seen.n or d.row.qty or 1
   p[#p + 1] = reason(d)
-  if n >= 3 then p[#p + 1] = "×" .. n end
+  if n >= 3 and s < 3 then p[#p + 1] = "×" .. n end -- last to go: the N listed badge says it too
   if st.page > 1 and d.page == st.page then p[#p + 1] = "page " .. d.page end
   return table.concat(p, " · ")
 end
@@ -1322,9 +1322,10 @@ local function fits(s, w)
 end
 
 -- What drove its fair value (Sell spec 23.4): the long words while they fit the strip's 4 lines, else the short ones.
-local function sources(d)
-  local long = QF.fairSources(d.f, true)
-  return fits(long, 272 * 3.5) and long or QF.fairSources(d.f)
+local function sources(d, pre)
+  pre = pre or ""
+  local long = pre .. QF.fairSources(d.f, true)
+  return fits(long, 272 * 3.5) and long or pre .. QF.fairSources(d.f)
 end
 
 local function verdictText(d)
@@ -1359,10 +1360,12 @@ local function fillDetail()
   detail.pips:SetShown(f.v ~= nil)
   detail.ev:SetShown(f.v ~= nil)
   if f.v and x and x.base then
-    detail.fair:SetText("Resale " .. m(x.base) .. " (fair " .. m(f.v) .. ") · " .. QF.resaleWords(x, f.rTerm, f.rIn, f.name))
+    -- the line is full: which resale it is and its evidence word lead the line under it
+    detail.fair:SetText("Resale " .. m(x.base) .. " (fair " .. m(f.v) .. ")")
     detail.pips:set(EVN[x.rEv])
-    detail.ev:SetText(x.rEv .. " evidence")
-    detail.src:SetText(sources(d))
+    detail.ev:Hide()
+    detail.src:SetText(sources(d, (QF.resaleWords(x, f.rTerm, f.rIn, f.name):gsub("^%l", string.upper)) .. " ("
+      .. x.rEv:lower() .. " evidence). "))
   elseif f.v then
     detail.fair:SetText("Fair value " .. m(f.v))
     detail.pips:set(EVN[f.ev])

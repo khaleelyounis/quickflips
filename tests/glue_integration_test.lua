@@ -2141,7 +2141,7 @@ local function filled(d, mode)
   eq(d.f.range, "req. 47-53", mode .. ": similar items by req")
   QF.snipe.opened = d -- the detail strip names them
   QF.fire(QF.onTarget)
-  eq(SB().detail.src.__text, "Mostly other suffixes of this and similar items, scaled to the Defender",
+  eq(SB().detail.src.__text:match("%. (.*)$"), "Mostly other suffixes of this and similar items, scaled to the Defender",
     mode .. ": the detail strip's sources (QF.fairSources' long words)")
   QF.snipe.opened = nil
   QF.snipe.showLeft, snipeTable().offset = false, 0

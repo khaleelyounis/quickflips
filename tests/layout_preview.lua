@@ -1189,8 +1189,14 @@ local function row(id, price, f, x)
       df.s0 = 1 - df.s2 - df.s1
       df.nsim, df.simRange, df.mid, df.own = wm, df.range, f.vm or f.v, { ne = 0 }
       df.key = wo > 0 and { prices = { f.vo or f.v }, n = wo, t = NOW - 35 * 60, scan = true } or nil
+      -- the one judge's facts (Data.lua's f.j): the resale is the fair value with a sale at it, one copy listed and a
+      -- known market, unless f says otherwise (f.r false: no resale; f.newest false: no sale; f.copies)
+      df.r, df.rEv = f.r == nil and f.v or f.r or nil, f.rEv or df.ev
+      df.j = { r = df.r, rEv = df.rEv, newest = f.newest ~= false and (f.newest or df.r) or nil, q = it[2], cls = "good",
+        depth = f.depth or 1, copies = f.copies or 1, hk = tostring(id) }
     end
-    d.v = ns.Core.verdict(price, d.f, QF.ruleOf(d.search), { cut = 0.05, deposit = x.deposit or 100, str = 0.5, vendor = x.vendor })
+    d.v = ns.Core.verdict(price, d.f, QF.ruleOf(d.search), { cut = 0.05, deposit = x.deposit or 100, str = 0.5, vendor = x.vendor,
+      nosfx = d.f.name == "?", m = { ready = true, fresh = true, s0 = { known = true }, s1 = {} } })
     d.st = d.f.st
     if d.left then d.v.star = nil end
   end

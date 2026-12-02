@@ -5,7 +5,7 @@
 - New Price check tab (replaces Market): type any item from your scans, pick its suffix and a price, press Enter, and see the verdict, Good buy up to, the fair value and where it comes from, how much the price moves, how fast it sells, how crowded it is, what is listed and your own history with it.
 - Check listings now in Price check sends one item search and readies Buy in Snipe for your suffix only, never above Good buy up to.
 - New Explore tab (replaces Ideas): the flips in your whole last scan, including ones your saved searches miss, in four views (Where the flips are, Underpriced, Price gaps, Sells fast) with filters and a Like shortcut.
-- From Explore, Snipe it checks an idea live on its own suffix; Save as search and Search in Snipe turn it into a saved search.
+- From Explore, Snipe it checks an idea live and gets Buy ready on its own suffix, Save as search opens the search editor already filled in, and Search in Snipe runs one search for it.
 - Tabs are now Snipe, Explore, Price check, Sell and Ledger. Snipe's detail strip and Ledger rows open the item in Price check.
 - The login summary names lots that have sat unsold too long; the Ledger card's tooltip shows what you spent today.
 - Empty Ledger views say what to do next, and Snipe's start card updates as soon as a scan finishes.

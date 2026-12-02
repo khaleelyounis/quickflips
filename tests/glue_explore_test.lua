@@ -1959,6 +1959,41 @@ T("explore_v31_gateof: an entry passing the box-free gates is judged again with 
   eq(e.gate, nil)
 end)
 
+T("explore_v31_near: fewest gates, then profit, then key; 3 at most; a no-V entry under Min profit left out; line 2 cut with its hover", function()
+  fresh()
+  local real = X.entries
+  local function e(key, p, profit, V, x)
+    x.p, x.r, x.V, x.base, x.profit, x.ready, x.fresh = p, 50000, V, V or 50000, V and profit or nil, true, true
+    x.rEv, x.cls, x.q, x.s0, x.s1 = "Some", "good", 2, x.s0 or { known = true }, {}
+    return { key = key, id = 9001, sfx = "of the Bear", name = "of the Bear", p = p, v = 60000, gain = 55000, r = 50000, V = V,
+      profit = profit, x = x, q = 2, n = 3 }
+  end
+  local ok2, err = pcall(function()
+    X.entries = {
+      e("a", 10000, 30000, 49900, { copies = 3 }), e("b", 10000, 35000, 49900, { copies = 3 }),
+      e("c", 10000, 30000, 49900, { copies = 3 }), e("aa", 10000, 30000, nil, {}), -- no sale: evidence, a deal at R
+      e("d", 10000, 90000, 49900, { copies = 3, s0 = { known = true, ratio = 2 } }), -- two gates
+      e("e", 10000, 5000, nil, {}) } -- no sale, under Min profit at R: not a candidate
+    setBox(page().atMost, "60")
+    local n = X.L.near
+    eq(#X.L.steals, 0); eq(#n, 3, "3 at most")
+    eq(n[1].key .. "," .. n[2].key .. "," .. n[3].key, "b,a,aa", "one gate first; then profit; then key")
+    eq(X.entries[6].fails, nil, "the no-V entry under Min profit at R is no candidate")
+    -- one candidate failing 7 gates: line 2 is cut, its hover holds the whole words
+    X.entries = { e("z", 40000, 7000, 49900, { copies = 3, s0 = { known = true, ratio = 2, growth = 2 }, slide0 = 0.5, yoursBad = true }) }
+    X.entries[1].v = 100000 -- under fair value with the boxes: left out, so judged for the card
+    setBox(page().atMost, "61")
+    eq(page().card.near[1].__shown, true)
+    local r = page().card.near[1]
+    local full = "over your At most, under your Min profit, too many listed, flooded, supply growing, prices sliding, yours did not sell"
+    eq(r.tipText, full)
+    ok(plain(r.l2.__text) ~= full and plain(r.l2.__text):find("%.%.%.$"), "cut: " .. plain(r.l2.__text))
+  end)
+  X.entries = real
+  setBox(page().atMost, "60")
+  if not ok2 then error(err, 0) end
+end)
+
 T("explore_waits_market: no pass until QF.onMarket; QF.sfc comes from Data's job with Explore never opened", function()
   click(tab("Snipe"))
   QF.sup.F, QF.sfc.F = nil, nil

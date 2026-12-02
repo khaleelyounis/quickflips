@@ -2053,21 +2053,25 @@ do
     click(rowOfKey("9309|of the Quickblade"))
   end))
   state("explore_steal_checking", explore(function(p) check(p) end))
-  state("explore_steal_armed", explore(function(p) armed(p, nil, 123456) end))
+  -- the longest Buy label, armed as Check now's live answer would arm it (the strip at the same live price)
+  local function live12() return { unit = 123456, units = { 123456, 250000 }, r = 249900, term = "next", t = { fair = 260000, next = 250000 },
+    profit = 110000, at = CLOCK } end
+  state("explore_steal_armed", explore(function(p) armed(p, nil, 123456, live12()) end))
   state("explore_steal_capped", explore(function(p)
     QF.db.opt.dailyCap = 10
-    armed(p, nil, 123456)
+    armed(p, nil, 123456, live12())
   end))
   QF.db.opt.dailyCap = 0
   state("explore_steal_notdeal", explore(function(p)
     check(p)
     st.status = "notdeal"
     X.V.de.judged = { unit = 30000, units = { 30000, 22000 }, r = 21900, term = "next", t = { fair = 95000, next = 22000 }, profit = -9800,
-      gate = "price" }
+      gate = "price", at = CLOCK }
     redraw()
   end))
   state("explore_steal_live", explore(function(p)
-    armed(p, nil, 45000, { unit = 45000, units = { 45000, 80000 }, r = 79900, term = "next", t = { fair = 95000, next = 80000 }, profit = 28800 })
+    armed(p, nil, 45000, { unit = 45000, units = { 45000, 80000 }, r = 79900, term = "next", t = { fair = 95000, next = 80000 }, profit = 28800,
+      at = CLOCK })
   end))
   state("explore_buying", explore(function(p)
     armed(p, nil, 20000)
@@ -2080,8 +2084,10 @@ do
     X.bought[e.key], X.V.bought, X.V.sel.steals = true, { e = e, amt = 20000 }, e.key
     repaint()
   end))
-  state("explore_buy_failed", explore(function(p)
-    check(p)
+  state("explore_buy_failed", explore(function(p) -- as after a real Buy that failed: PostClick took the target
+    armed(p, nil, 45000, { unit = 45000, units = { 45000, 80000 }, r = 79900, term = "next", t = { fair = 95000, next = 80000 }, profit = 28800,
+      at = CLOCK })
+    st.target = nil
     X.V.failed = X.V.d
     redraw()
   end))
@@ -2140,10 +2146,12 @@ do
   state("explore_stale", explore(function(p)
     QF.db.snap.F = { t = (TODAY - 4) * D + 3600, n = 87605, u = "", i = {} }
     repaint()
+    redraw() -- the header's scan age too
   end))
   state("explore_stale3", explore(function(p)
     QF.db.snap.F = { t = (TODAY - 3) * D + 3600, n = 87605, u = "", i = {} }
     repaint()
+    redraw()
   end))
   state("explore_noscan", explore(function(p)
     QF.db.snap.F = nil
@@ -2208,7 +2216,8 @@ state("sale_alert", function() -- a posted lot sells: the centre-screen alert an
   fire("CHAT_MSG_SYSTEM", "A buyer has been found for your auction of " .. ITEMS[9101][1] .. ".")
 end)
 
--- A new player: no scan, no saved search, no mail read (the empty states' widths)
+-- A new player: no scan, no saved search, no mail read (the empty states' widths); the sale alert above is gone
+for _, o in ipairs(objects) do if rawget(o, "title") and rawget(o, "sub") and rawget(o, "fade") then M.Hide(o) end end
 QF.db.snap, QF.db.lastScan, QF.db.searches, QF.db.mailReadAt = {}, 0, {}, nil
 state("first_snipe", function()
   if not press("Snipe") then return "no Snipe tab" end

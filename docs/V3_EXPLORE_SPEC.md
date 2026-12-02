@@ -67,7 +67,7 @@ Gear (`gearFair`, `Data.lua:617-659`), for the judged key `s` (the suffix name, 
   - A partial answer: a browse row stores only its cheapest price (`QF.recordLive(..., { b.minPrice }, n)`, `SellUI.lua:1884`), so `k.n > #k.prices`. When nothing is left after the removal, next is taken the same way from `k.sp` (**new**: the snapshot's prices of that key, kept by `keysOf` when a live answer replaces them); with no `k.sp`, next = the removed price itself (the unseen copies are at that price or above: treated as a cluster).
   - Your own copy: `next = math.min(next or math.huge, mineLo[s])` when `mineLo[s]` is set, where **new** `mineLo[name]` (returned by `keysOf` beside `keys` and `all`) is the lowest of your own snapshot listings on that key (the ones `Core.markYours` marks). A copy bought now competes with the one you already list.
   - For Explore's entry at its cheapest listing this is its snapshot second-cheapest (`e.p2`) unless you list one cheaper. None left: nil.
-- **better** (the cheapest same-or-better suffix of the item): the lowest `k.lo` over `own.keys[name]`, `name ~= s`, `name ~= "0"`, `k.lo` set, where `Core.sameOrBetter(F[s], F[name], cls(s), cls(name))` (5.5) with `F` = the type's factor table (`factorsOf(c.house, class.sub)`, `Data.lua:458`) and `cls` = `QF.sfxClassOf` (5.4). `betterName` = that name. `s == "0"`: nil.
+- **better** (the cheapest same-or-better suffix of the item): the lowest `k.lo` over `own.keys[name]`, `name ~= s`, `name ~= "0"`, `k.lo` set, where `Core.sameOrBetter(cls(s), cls(name))` (5.5) with `cls` = `QF.sfxClassOf` (5.4). `betterName` = that name. `s == "0"`: nil.
 - **sim** (the same suffix on similar items): the lowest `k.lo` of key `s` over `items[2..]`. None: nil.
 - **New `k.lo`** in `keysOf`: in the loop that sets `k.view` (`Data.lua:439-441`), `for _, p in ipairs(k.prices) do if not k.lo or p < k.lo then k.lo = p end end`. Memoized with the keys.
 
@@ -89,7 +89,7 @@ function C.resale(t)
 end
 ```
 - 1s = 100 copper. Fair is not lowered by 1s; the median sale is not lowered. Because the result is floored to whole silver, the real offset under a copper-bearing next copy is 1s to 1s 99c (next 5g 00s 50c gives 4g 99s).
-- **Decision (default): sales first only when they are solid** (3 or more sales of this item + suffix). A thin sale (1-2 sales, or sales only on similar items) still caps the value but no longer switches off the substitutes: sales happen at the floor, so a same-or-better suffix or the same suffix on similar items listed below it now is the better bound. On the real file this drops 7 of the investigation's 21 steals, each resting on 1-3 sales, mostly of similar items, with a substitute listed far below: Sentry's Cape of Fiery Wrath (1.80 vs the same suffix on a similar item at 0.13), Marble Circle of Agility (5.89 vs 2.65), Mercurial Cloak of the Sorcerer (4.34 vs 1.63), Brutish Helmet of the Champion (3.11 vs 1.00), Mystical Orb of the Sorcerer (9.67 vs 6.50), Heavy Lamellar Pauldrons of the Knight and Amber Hoop of Agility. 14 remain. The pure rule R ("any sale: sales first") is one condition away if the owner prefers it.
+- **Decision (default): sales first only when they are solid** (3 or more sales of this item + suffix). A thin sale (1-2 sales, or sales only on similar items) still caps the value but no longer switches off the substitutes: sales happen at the floor, so a same-or-better suffix or the same suffix on similar items listed below it now is the better bound. On the real file this drops 7 of the investigation's 21 steals, each resting on 1-3 sales, mostly of similar items, with a substitute listed far below: Sentry's Cape of Fiery Wrath (1.80 vs the same suffix on a similar item at 0.13), Marble Circle of Agility (5.89 vs 2.65), Mercurial Cloak of the Sorcerer (4.34 vs 1.63), Brutish Helmet of the Champion (3.11 vs 1.00), Mystical Orb of the Sorcerer (9.67 vs 6.50), Heavy Lamellar Pauldrons of the Knight and Amber Hoop of Agility. 14 remain (3 after 5.5's class rank). The pure rule R ("any sale: sales first") is one condition away if the owner prefers it.
 - **New** `C.medianRaw(list)`: the existing `lmedian` (`Core.lua:561-566`, unfloored, mean of the middle two) exported under this name; nil for an empty list.
 
 ### 4.5 Words for the reason line (Explore, 8.4)
@@ -145,13 +145,12 @@ Called with `ns = #pool[name].r`, `sr = C.medianRaw(pool[name].r)`, `factor = Co
 ### 5.5 Same-or-better
 **New** `C.SFX_RANK = { good = 2, mid = 1, horrible = 0 }` and:
 ```lua
-function C.sameOrBetter(myF, theirF, myCls, theirCls)
-  if myF then return theirF ~= nil and theirF >= myF end -- by the type's ask factor when this suffix has one
-  local a, b = C.SFX_RANK[myCls], C.SFX_RANK[theirCls] -- else by class: good >= mid >= horrible
+function C.sameOrBetter(myCls, theirCls)
+  local a, b = C.SFX_RANK[myCls], C.SFX_RANK[theirCls] -- by class: good >= mid >= horrible
   return a ~= nil and b ~= nil and b >= a
 end
 ```
-"unknown" and "none" rank nothing, so an unknown suffix gets no better term. On the real file the class branch removed 3 ideas (Dreadblade, Deadly Kris, Warlord's Axe), all weapons whose equal-or-better suffixes list cheaper.
+"unknown" and "none" rank nothing, so an unknown suffix gets no better term. Never by the ask factor alone: factors are compressed (a type's top factor is about 1.3), so a suffix with its type's top factor never met a better one and fell back to fair, while a good suffix with a lower factor did; the class follows the sale ratio wherever 5 sales exist. On the real file this took out 3 steals whose resale was fair because their suffix had the top ask factor (Bear and Gorilla items with cheaper Knight or Physician copies listed). On the real file the class branch removed 3 ideas (Dreadblade, Deadly Kris, Warlord's Axe), all weapons whose equal-or-better suffixes list cheaper.
 
 ---
 
@@ -247,11 +246,11 @@ Profit against resale, highest first; ties by `key` ascending. `L.steals` is reb
 Columns (736 wide): **Item** 358 | **Price** 106 | **Resale** 104 (money, then pips) | **% of resale** 80 (the `vchip`, `Core.band(p, r)`) | **Profit** 88 (signed). With `r` nil (only left-out rows, gate "evidence") Resale, % of resale and Profit read "-" and `Core.band` / `Core.profit` are not called.
 - Line 1: icon, the name `<base> <suffix>` in its quality colour, badges after it (12.1).
 - Line 2 (12 px, `sec`, cut with "..." past the Item column): the reason, `Resale: <words of 4.5>`, e.g. "Resale: sells for 6g 10s (5 sales)".
-- Click: selects (sends nothing), shows the detail strip (9.1). Hover tooltip: name; "4g 00s at your last scan, 25 min ago"; "Resale 11g 88s · Some evidence"; the reason; "Fair value (from listings) 12g 67s"; for a mid suffix "An average suffix for plate: it passes, but sells for less than the good ones."; the saturation lines (12.1); "Click to see it below. Sends nothing."
+- Click: selects (sends nothing), shows the detail strip (9.1). Hover tooltip: name; "4g 00s at your last scan, 25 min ago"; "Resale 11g 88s · Some evidence"; the reason; "Fair value 12g 67s"; when no sale stands behind the resale, "No sales seen: the resale is from listings only."; for a mid suffix "An average suffix for plate: it passes, but sells for less than the good ones."; the saturation lines (12.1); "Click to see it below. Sends nothing."
 
 ### 8.5 "Show the ones left out (N)"
-- A link under the table. `N` = the entries that are underpriced against **fair** under the same rule (`p <= maxPct × f.v` and `e.gain - e.p >= minProfit`: what 0.3 listed as Underpriced) and fail a gate. On the real file 507 (0.3 showed 521 ideas; 14 pass, 4.4).
-- Click: the table lists them instead (profit against fair, highest first), the link reads "Back to the steals (14)". Their line 2 (cut with "..." past the Item column) reads `Left out: <gate words>`:
+- A link under the table. `N` = the entries that are underpriced against **fair** under the same rule (`p <= maxPct × f.v` and `e.gain - e.p >= minProfit`: what 0.3 listed as Underpriced) and fail a gate. On the real file 518 (0.3 showed 521 ideas; 3 pass, 4.4 and 5.5).
+- Click: the table lists them instead (profit against fair, highest first), the link reads "Back to the steals (3)". Their line 2 (cut with "..." past the Item column) reads `Left out: <gate words>`:
 
 | Gate | Words |
 |---|---|
@@ -259,10 +258,11 @@ Columns (736 wide): **Item** 358 | **Price** 106 | **Resale** 104 (money, then p
 | suffix | `a bad suffix for plate` (the pool word of 12.3) |
 | unknown | `too little data on this suffix` (the strip adds the pool: "... for one-handed weapons") |
 | flooded | `flooded, 2.1x usual supply (37 listed)` |
-| price, profit | the resale words of 4.5, e.g. `Knight version lists at 11g 89s` |
+| price | `53% of resale, over your At most 50%` (the strip adds the resale words of 4.5) |
+| profit | `only +40s 00c profit, under your Min profit` |
 | evidence | `no resale value with enough data` |
 
-- The link's tooltip counts them by the gate `C.stealGate` returns first, in gate order, parts with 0 left out: "Left out: 507 of 521 underpriced listings: 154 at the vendor price, 28 bad suffix, 19 too little suffix data, 94 flooded, 212 not cheap against resale. Sends nothing." (Those are the real file's counts under 4.4; the investigation's per-mechanism counts overlap and are not these.)
+- The link's tooltip counts them by the gate `C.stealGate` returns first, in gate order, parts with 0 left out: "Left out: 518 of 521 underpriced listings: 154 at the vendor price, 28 with a bad suffix, 19 with too little suffix data, 98 flooded, 219 not cheap against resale. Sends nothing." (Those are the real file's counts under 4.4 and 5.5; the investigation's per-mechanism counts overlap and are not these.)
 - A left-out row selected: the strip shows its gate in full; Check now and Buy are hidden.
 
 ---
@@ -270,7 +270,7 @@ Columns (736 wide): **Item** 358 | **Price** 106 | **Resale** 104 (money, then p
 ## 9. Buy in Explore
 
 ### 9.1 The detail strip (a selected steal)
-Left column (x 12-440): name (14 px, quality colour); meta (12 px `sec`): slot · Req. N · type words (`metaOf`, kept); "Resale 11g 88s" (14 px) + pips + "Some evidence"; why (12 px, 2 lines): the reason of 4.5 as a sentence plus "Fair value from listings: 12g 67s."; "About +6g 90s profit after the 5% cut, at 34% of resale."; saturation (12.1). Right column (x 458-728): status (12 px, up to 2 lines), **Check now** (270 x 28), **Buy** (270 x 44), a note (9.5).
+Left column (x 12-440): name (14 px, quality colour); meta (12 px `sec`): slot · Req. N · type words (`metaOf`, kept); "Resale 11g 88s" (14 px) + pips + "Some evidence"; why (12 px, 2 lines): the reason of 4.5 as a sentence, plus "Fair value 12g 67s." when the term is not fair, plus "No sales seen: from listings only." when no sale stands behind it; "About +6g 90s profit after the 5% cut, at 34% of resale."; saturation (12.1). Right column (x 458-728): status (12 px, up to 2 lines), **Check now** (270 x 28), **Buy** (270 x 44), a note (9.5).
 - Once Buy is armed for this steal (`QF.snipe.opened == V.d`, status "target"), the money lines come from the live judgement `e.judged` (9.3), not the snapshot: "Live price 4g 50s (was 4g 00s) · resale 11g 00s" and "About +5g 20s profit after the 5% cut, at 41% of resale." (the "was" part only when the prices differ). Buy never buys at a price the strip does not show.
 
 ### 9.2 Check now (exactly 1 item search)
@@ -324,12 +324,13 @@ end
 
 ### 9.5 Status words in the strip
 While `QF.snipe.opened == V.d`: `ui.STATUS[st.status]` ("Checking...", "Ready to buy", "Sold out: someone bought it", "Sold out: next one isn't a deal", "Not a steal at the live price", "Only other suffixes listed now", "Busy: press again"), plus for notdeal and gone the live reason from `e.judged` on a second line (`"Its next copy now lists at 4g 90s."`, words of 4.5 where the term changed, or "It is flooded." etc. per gate). Otherwise "Check now looks it up: 1 search." The note under Buy: "Buy buys this one listing from another seller."
-- "Ready to buy" shows only while `QF.snipe.target` exists for `V.d` (status "target" alone is not enough: PostClick clears the target and leaves the status).
+- "Ready to buy" shows only while `QF.snipe.target` exists for `V.d` (status "target" alone is not enough: PostClick clears the target and leaves the status) and the answer is at most 120 s old; after that: "Check now again: the live price is over 2 minutes old." The strip's live money lines follow the same 120 s.
+- A box change re-judges the live answer whenever there is one (armed or not) and disarms only an armed Buy; a notdeal or gone answer that passes the new rule reads "Passes your new rule: Check now again."
 - `V.buying` is set by Buy's `after`. While it is set and `pending` is: "Buying...". On `AUCTION_HOUSE_SHOW_ERROR` or the 10 s timeout (pending cleared, no purchase): "The purchase did not go through. Check now again." On a purchase: 9.6. `V.buying` is cleared in all three cases.
 
 ### 9.6 After a buy
 - `AUCTION_HOUSE_PURCHASE_COMPLETED`: UI.lua's handler prints "Bought ..." and clears `pending` (`UI.lua:2886-2898`, unchanged); Data.lua books the buy from the item search's auction cache (`Data.lua:988-1023`): the Ledger books it as today.
-- Explore's `QF.onLog` handler: an `e == "buy"` record whose key's item and suffix name equal an entry's sets `e.bought = true`; `refilter` leaves bought entries out of Steals; the strip reads "Bought for 4g 00s. It is in your Ledger."; `V.buying` is cleared. No Bought list (ledger 254).
+- Explore's `QF.onLog` handler: an `e == "buy"` record matched first by the auction id Buy was pressed on (`V.bid`), else by the key's item and suffix name, sets the entry bought; `refilter` leaves bought entries out of Steals; the strip reads "Bought for 4g 00s. It is in your Ledger."; `V.buying` is cleared. When `AUCTION_HOUSE_PURCHASE_COMPLETED` arrives with no log record (the auction cache missed it), the entry is still marked bought and the strip reads "Bought for 4g 00s." without the Ledger claim. Bought entries last for the snapshot: a new pass of the same snapshot keeps them. No Bought list (ledger 254).
 
 ---
 
@@ -345,7 +346,7 @@ While `QF.snipe.opened == V.d`: `ui.STATUS[st.status]` ("Checking...", "Ready to
 Fixed, non-overlapping bands, no slot dimension. **Decision (default):** no merged bands and no slots: a wider bucket always scores higher (deals per day add up), and slots thin the evidence. The cost: an idea spread thinly over several bands (the investigation's Jewelry 20-49, 1 steal per band) never shows. Asked of the owner (18.5) rather than built.
 
 ### 10.2 What each bucket counts
-- **Listings, seen sales (whole pass only, in `decode`):** for each suffix name of the item with other-seller listings: `L += #others`; `S +=` the number of "seen" outcomes of `QF.itemKeys(id, c)[name]` (memoized keys, reads); `flL += #others` when the item is flooded; the item into `items`. The market rate over all gear names: `X.mL`, `X.mS` the same way. Real file: 87,776 listings, 1,914 seen sales, 2.2 per 100.
+- **Listings, seen sales (whole pass only, in `decode`):** for each suffix name of the item with other-seller listings: `L += #others`; for every suffix key of the item, a sold-out name too (sales empty a name's listings): `S +=` the number of "seen" outcomes of `QF.itemKeys(id, c)[name]` (memoized keys, reads); `flL += #others` when the item is flooded; the item into `items`. The market rate over all gear names: `X.mL`, `X.mS` the same way. Real file: 87,776 listings, 1,914 seen sales, 2.2 per 100.
 - **Steals now (`U`):** the current steals in the bucket (flooded ones are never steals), with their profits.
 - **Your flips:** `QF.ledger().flips`, not farmed, `sellT` within the last 14 days, `f.house == X.house` or nil (an old record), key -> item facts and suffix name -> `bucketOf`; their `profit`. `days = max(1, min(14, (now - the oldest such sellT) / 86400))`: **one value over every qualifying flip of the house**, not per bucket (a bucket whose 10 flips fell on one day still divides by the house's days).
 
@@ -360,17 +361,19 @@ function C.ideaScore(b, mST, days) -- b = { U, flips, profits, L, S, flL }
   return score, score > 0 and (b.flips >= 10 or b.U >= 2), { profit = profit, st = st, flood = flood }
 end
 ```
-Deals per day x typical profit (gold) x min(2, sell-through / market) x (1 - flooded share); shown only with at least 10 own flips or 2 steals now. Two more bars, in ExploreUI.lua's card pick:
+Deals per day x typical profit (gold) x min(2, sell-through / market) x (1 - flooded share); shown only with at least 10 own flips or 2 steals now. Three more bars, in ExploreUI.lua's card pick:
+- **Steals-only bar:** without 10 of your flips, a card needs 3 steals now, or 2 where the group sells at least as fast as the market (`w = st / mST >= 1`); and some seen sales (a group with none scores 0).
 - **Flood bar:** a bucket with a flooded share of 40% or more is shown only with 10 or more of your own flips in it (your flips prove it pays even flooded; steals alone do not).
 - **Order:** the shown buckets not covered by a saved search (10.5) first, by score, then the covered ones by score (ties by key). **At most 5, fewer when fewer qualify, never padded.**
-- Expected on the real file under the investigation's steals (21; checked with this exact score): Plate 50-60 (86.0; 164 flips, 3.78g, 7.5 per 100, 51% flooded; covered), Plate 40-49 (35.1; covered), Cloth 40-49 (9.1), Leather 40-49 (2.8); Leather 50-60 (2.0, 42% flooded, no flips of note) is now held back by the flood bar. So the cards read Cloth 40-49, Leather 40-49, Plate 50-60, Plate 40-49. With 4.4's thin-sale decision (14 steals) the cloth and leather cards, resting on 2-4 steals each, may fall under the bar; the real-data check (15.5) prints the final list. No Rare or Epic card (0 steals; Rare armor 50-60 is 64% flooded and sells 0.3 per 100).
+- Expected on the real file under the investigation's steals (21; checked with this exact score): Plate 50-60 (86.0; 164 flips, 3.78g, 7.5 per 100, 51% flooded; covered), Plate 40-49 (35.1; covered), Cloth 40-49 (9.1), Leather 40-49 (2.8); Leather 50-60 (2.0, 42% flooded, no flips of note) is now held back by the flood bar. With 4.4 and 5.5 (3 steals) the real-data check (15.5) shows 2 cards: Plate 50-60 (80.1, covered) and Plate 40-49 (31.9, covered); Cloth 40-49 (2 steals, sells 2.1 per 100 against a 2.2 market) is held back by the steals-only bar. No Rare or Epic card (0 steals; Rare armor 50-60 is 64% flooded and sells 0.3 per 100).
 
 ### 10.4 A card (736 x 80)
 The text column is x 12-480 (about 468 px); **Add to Snipe** (secondary 120 x 28) and **Edit first** (quiet 104 x 28) sit at the right (x 492-724), a note under them after a save. Lines (each cut with "..." past the text column):
 - **Name** (14 px, gold, y + 6): `<kind> lo-hi · good suffixes`; e.g. "Plate 50-60 · good suffixes" (Uncommon is implied), "Rare weapons 50-60", "Epic gear". Kind words: the pool words of 12.3 capitalised; Rare: "Rare armor" or "Rare weapons". Badges after it: `Flooded` (12.2), `In your searches` (10.5).
 - **Saturation** (12 px, y + 26), first so it is never the part cut: "51% flooded · supply 1.2x usual · prices 11% under usual" (each part when known; flooded share only when 10% or more; no trend: "supply: too few days of data").
-- **Reason** (12 px, y + 42): parts joined by " · ": "164 flips in 7 days" (when > 0), "2 steals now" (when > 0), "3g 78s typical profit", "sells 7.5 per 100 listed".
-- **Suffixes** (12 px `sec`, y + 58): "Suffixes: Holy Wrath, Bear, Knight, Physician +5" (the first 4 good names by sale ratio then factor, "+N" for the rest; Rare/Epic: "Any suffix").
+- **Reason** (12 px, y + 42): parts joined by " · ": "164 flips in 7 days" (when > 0), "2 steals now" (when > 0), "3g 78s typical profit" (whole silver), "sells 7.3 per 100 listed (market 2.2)".
+- **Suffixes** (12 px `sec`, y + 58): "Suffixes: Bear, Physician, Champion, Knight +5" (the first 4 good names: by sale ratio where 5 sales exist, then by factor; "+N" for the rest; Rare/Epic: "Any suffix").
+- Saturation words: "51% on flooded items · ...". The reason and suffix lines run the full card width under the buttons (712 px) unless the card shows its saved note (468).
 
 ### 10.5 "In your searches"
 The card's evidence = its steals and its flips' keys (distinct item + suffix), each as `C.searchFinds`'s listing (`{ class, sub, inv, q, req, ilvl, sfx, name }`, today's `itemOf`). For each saved search (sent as Snipe sends it, today's `searchQs`), the share it finds. The best share >= 0.75: the badge `In your searches` and the card sorts after uncovered ones (10.3); tooltip "Your Plate search already finds 93% of what this idea is built on. Add to Snipe saves this one as its own search." Recomputed at every refilter (at most 5 cards, a few hundred tests). On the real file the Plate 45-60 search covers both plate cards.
@@ -405,13 +408,13 @@ Stays: **At most N% of resale** and **Min profit** (the rule both sections use; 
 ## 12. Saturation, in plain words
 
 ### 12.1 Steals
-Badges (display order; dropped when short of room in this order: quality, Good suffix, N listed, Supply up):
+Badges (display order; dropped when short of room in this order: quality, N listed (the strip says it too), Good suffix (the strip's meta line says it too); Supply never drops). A name cut for the badges keeps its suffix: "Arachnidian Brac... of Holy Wrath". The strip's meta line ends with the class: "good suffix", "average suffix" or "bad suffix".
 | Badge | Kind (colours) | When | Tooltip |
 |---|---|---|---|
 | `Good suffix` | `vendor` (green) | `cls == "good"` | "of the Knight sells well on plate: 1.3x the item's usual price (11 sales)." (or "... asks run 1.2x the item's usual price (40 listings)" when classed by factor) |
 | `Rare` / `Epic` | **new** `rare` (`0a1830`, `1f4a80`, `5aa8ff`) / **new** `epic` (`1e0a2e`, `5e2a8a`, `c88cff`) | q 3 / 4 | "A Rare item: judged on its price; any suffix but a bad one." |
 | `3 listed` | `crowd` | `n >= 2` | "3 listed by other sellers at your last scan, from 4g 00s. More copies at once can be slow to resell." |
-| `Supply up` | **new** `supply` (`2a1200`, `7a3600`, `ff9a40`, a deeper amber than `crowd`) | `1.25 <= ratio < 1.5` | "This item has 1.3x its usual share of listings: it may resell slower." |
+| `Supply up` / `Supply 1.8x` | **new** `supply` (`2a1200`, `7a3600`, `ff9a40`, a deeper amber than `crowd`) | `ratio >= 1.25` ("Supply 1.8x" from 1.5x: a Rare or Epic is not left out as flooded) | "This item has 1.3x its usual share of listings: it may resell slower." |
 `uncollected` keeps its Snipe meaning only. Strip saturation line (fits the 428 px column): "2 listed · supply 1.1x usual · prices 5% under usual" (each part only when known; "supply: too few days of data").
 
 ### 12.2 Search ideas
@@ -442,9 +445,10 @@ The first steal is selected automatically (no request). Room checks: strip right
 | No scan (fresh install) | "Explore needs a scan" / as 0.3 | Scan now |
 | Scan older than 2 days (`Core.snapFresh` false) | "Your last scan is too old" / as 0.3 | Scan now |
 | Pass running | "Reading your last scan" / "41%. It sends nothing; steals and ideas show when it ends." | none |
-| No steals, some left out | "No steals in your last scan right now" / "All 521 underpriced listings were left out: 154 at the vendor price, 28 bad suffix, ... Show the ones left out to see why." plus the Rare and Epic line when any were underpriced (counts as the left-out tooltip, 8.5) (card y 128-382; the link stays) | none |
+| No steals, some left out | "No steals in your last scan right now" / "All 521 underpriced listings were left out: 154 at the vendor price, 28 with a bad suffix, ... Show the ones left out to see why." plus the Rare and Epic line when any were underpriced (counts as the left-out tooltip, 8.5) (card y 128-382; the link stays) | none |
+| No steals, only your boxes keep them out | "No steals in your last scan right now" / "12 listings under fair value, none at At most 60% and Min profit 1g: lower them to see more." | none |
 | No steals, nothing underpriced | "No steals in your last scan right now" / "Nothing in it is under its fair value with enough data. Scan again later." | none |
-| No search ideas | "No search ideas yet" / "An idea needs 10 of your own flips in one group within 14 days, or 2 steals in it now. Your flips in 14 days: 12." plus the Rare and Epic line | none |
+| No search ideas | "No search ideas yet" / "An idea needs 10 of your own flips in one group within 14 days, or steals in it now (3, or 2 where it sells as fast as the market). It also needs sales seen in the group, and a flooded group needs the 10 flips. Your flips in 14 days: 12." plus the Rare and Epic line ("Rare and Epic: 35 underpriced in this scan, 0 steals (left out: ...)." ) | none |
 | AH closed (floating panel) | not a card: everything reads; Check now, Buy and Edit first disabled ("Open the Auction House"); Add to Snipe works | - |
 Rows 94-124 are hidden in the first two states, as 0.3.
 
@@ -484,7 +488,8 @@ Rows 94-124 are hidden in the first two states, as 0.3.
 | `resale_nil_gate` | `r` nil with `f.v` set: `C.stealGate` returns "evidence" and nothing calls `Core.profit` or `Core.band` with nil (no error) |
 | `medianRaw` | odd, even (unfloored mean), empty nil |
 | `sfxClass_bounds` | ns 5 vs 4; sr 0.8 good, 0.7999 mid, 0.4 mid, 0.3999 horrible; nf 20 vs 19; factor 1.1, 1.0999, 0.75, 0.7499; sales branch wins over factor; nothing: unknown |
-| `sameOrBetter` | by factor (equal counts, lower not, their factor nil not); by class (good >= mid >= horrible; unknown or none never) |
+| `sameOrBetter` | by class only (good >= mid >= horrible; equal counts; unknown or none never, on either side) |
+| `supply_median_share` | the usual share is the median of the prior shares, not their mean or last |
 | `sfxPool_roles` | every `C.WEAPON_ROLE` sub; sub 14 and 20 nil; armor `"4.0"`, `"4.6"` |
 | `supply_flood` | ratio 1.5 with n 10 flooded; 1.4999 not; n 9 not; 3 prior days nil; usual 4.5 with n 9 nil; usual 2 with n 30 flooded; shares, not raw counts, set the ratio (a day with double totals) |
 | `reqBand10` | 1, 9, 10, 49, 50, 60, 0 and nil |
@@ -512,7 +517,12 @@ Fixture: the 0.3 Plate mockup items plus a 2H weapon with a horrible suffix at t
 | `explore_ideas_cards` | the fixture's bucket card with its name, saturation, reason, suffixes, badges; at most 5; none padded; the evidence bar (9 flips and 1 steal: no card); the 45% flooded bucket with no flips: no card; a covered card sorts after an uncovered one; house G's flips not counted; `days` is one value for the house |
 | `explore_add_to_snipe` | sends nothing; one search with classes, qualities, levels, suffixes, rule; a taken name gets " 2"; works with the AH closed; the card then shows `In your searches` and its button reads "Saved", disabled: a second click saves nothing |
 | `explore_edit_first` | sends nothing; the editor prefilled with the same fields and the From Explore note; Cancel keeps nothing; disabled with the AH closed |
-| `explore_states` | stale at 3 days, running, no steals (both bodies, with the Rare and Epic line), no ideas, AH closed |
+| `explore_states` | stale at 3 days, running, no steals (all three bodies, with the Rare and Epic line), no ideas, AH closed |
+| `explore_resale_terms` | each resale term through the pass (sales, next, better by class, sim), thin sales, `rTerm` on the entry |
+| `explore_live_gates` | the live re-judge with the entry's flood, class and the boxes; a box change re-judges a notdeal answer ("Passes your new rule"); 120 s on the strip's money |
+| `explore_bought_lasts` | bought kept over a new pass of the same snapshot, cleared on a new snapshot or house; the auction-id match; a purchase with no log record |
+| `explore_edges` | AH closed Check now; left-out gate words; meta and why lines |
+| `explore_ideas_edges` | the steals-only bar, the score's caps and the card pick edges |
 | `explore_invalidate` | scan done, live answer (dirty group only), post log, new day, 3 h, house, opt.sim (kept 0.3 tests, adapted) |
 | `explore frames are made once`, `audit` | kept: no frame created on refresh; no rule 1/2 violation, AuctionHouseFrame untouched, only allowed globals |
 | `snipe_rows_unchanged`, `snipe_it_same_suffix_only`, `snipe_explore_card` | kept: Snipe rows and Price check arm as before (no `judge`); the suffix filter; the From Explore card |
@@ -529,7 +539,11 @@ Fixture: the 0.3 Plate mockup items plus a 2H weapon with a horrible suffix at t
 | `C.resale` | `- 100` -> `- 1`; `<` -> `<=` | `resale_sales_branch`, `resale_caps_branch` (copper prices, `rTerm` on ties) |
 | `C.resale` | better or sim used under 3 sales of the item; better or sim skipped under thin sales; `ns >= 3` -> `ns >= 2`; next dropped; sim dropped; better dropped; no floor | `resale_sales_branch`, `resale_thin_sales`, `resale_caps_branch` |
 | `C.sfxClass` | 5 -> 4; 0.8 -> 0.79; `< 0.4` -> `<= 0.4`; 20 -> 19; 1.1 -> 1.0; 0.75 -> 0.8; the factor branch first | `sfxClass_bounds` |
-| `C.sameOrBetter` | `>=` -> `>`; unknown ranked as mid; always true (any suffix counts as better) | `sameOrBetter`, `explore_resale_fields` |
+| `C.sameOrBetter` | `>=` -> `>`; unknown ranked as mid; always true (any suffix counts as better); ranked by ask factor | `sameOrBetter`, `explore_resale_fields`, `explore_resale_terms` |
+| `C.supply` usual | mean or last prior share in place of the median | `supply_median_share` |
+| Card pick | the steals-only bar dropped (3 -> 2, `w >= 1` dropped); seen sales not required | `explore_ideas_edges` |
+| Bought | `X.bought` wiped every pass; the auction-id match dropped; the purchase event ignored | `explore_bought_lasts` |
+| Live re-judge (2) | re-judged only while armed; 120 s dropped from the strip's money | `explore_live_gates` |
 | `QF.sfxClassOf` | the `t == snap.t` test dropped; nil returned for a missing name or pool | `explore_classes` |
 | `C.supply` | 1.5 -> 1.4; `n >= 10` -> `n > 10`; 4 -> 3 days; the thin test back to `usual < 5` alone; raw counts in place of shares | `supply_flood` |
 | `C.stealGate` | `<= 1.25` -> `< 1.25`; unknown passes; horrible passes at q 2 or at q 3; Rare not exempt from unknown; flood skipped; `>` -> `>=` on price; `<` -> `<=` on profit; profit read before the evidence test | `stealGate_order`, `resale_nil_gate` |
@@ -544,11 +558,11 @@ Fixture: the 0.3 Plate mockup items plus a 2H weapon with a horrible suffix at t
 ### 15.5 Real-data check (outside the repository)
 A script kept with the owner's working notes, not in the repository, loads the built addon in the glue test world over a copy of the saved file. It prints, with item names only (no ledger lines, no names of people):
 1. world violations (must be 0);
-2. Steals count (expected 14 under 4.4's thin-sale decision: 10 good, 4 mid, all Uncommon; the investigation's 21 less the 7 named in 4.4) and the top 10: name, suffix, price, resale, profit, % of resale, term, evidence;
-3. left-out counts by first failing gate (expected: 507 of 521; 154 at the vendor price, 28 bad suffix, 19 too little suffix data, 94 flooded, 212 not cheap against resale (200 price, 12 profit)). The flood rule's thin-item change (6.2) may move a few from "not cheap" to "flooded";
+2. Steals count (expected 3 under 4.4's thin-sale decision and 5.5's class rank: 2 good, 1 mid, all Uncommon) and the top 10: name, suffix, price, resale, profit, % of resale, term, evidence;
+3. left-out counts by first failing gate (expected: 518 of 521; 154 at the vendor price, 28 with a bad suffix, 19 with too little suffix data, 98 flooded, 219 not cheap against resale (211 price, 8 profit));
 4. the search idea cards: name, score, reason, facts, badges (10.3);
-5. timing: with `debugprofilestop` replaced by `os.clock() * 1000`, a fresh pass (`X.stale = true`, page hidden and shown) pumped one frame at a time: frames, total ms, the longest frame, the largest unit.
-Known, harmless differences from the investigation's inputs (none changes a steal on the real file; do not chase them): the non-gear sale is `Core.fair`'s `f.vs` (scan sales under half the level dropped, plus your own, last 10), not the item's seen plus sold outcomes; the 5.2 sale-ratio median uses `Core.median` (floored) and has no quality filter, where the investigation's armor tables used an unfloored median (the recomputed factors still match 365 of 365); 10.2 counts seen sales only on names listed now, where the investigation counted every key (Plate 50-60 still 7.5 per 100); the suffix gate's two deviations (8.2). Any other difference is explained in the report.
+5. timing: with `debugprofilestop` replaced by `os.clock() * 1000` (1 ms steps; the mock UI is slower than the game's, and single 15-21 ms frames land in any small function, so they are the machine, not a unit), a fresh pass (`X.stale = true`, page hidden and shown) pumped one frame at a time: frames, total ms, the longest frame, the largest unit.
+Known, harmless differences from the investigation's inputs (none changes a steal on the real file; do not chase them): the non-gear sale is `Core.fair`'s `f.vs` (scan sales under half the level dropped, plus your own, last 10), not the item's seen plus sold outcomes; the 5.2 sale-ratio median uses `Core.median` (floored) and has no quality filter, where the investigation's armor tables used an unfloored median (the recomputed factors still match 365 of 365); the suffix gate's two deviations (8.2). Any other difference is explained in the report.
 
 ---
 
@@ -600,7 +614,7 @@ Version 0.4.0 is set by `release.ps1 -Version 0.4.0` (TOC and README.txt) only a
 6. "In your searches" at 75% coverage (10.5); "Flooded" card badge at a 40% flooded share, and such a card only with 10+ of your flips (10.3, 12.2); "Supply up" at 1.25x (12.1).
 7. Thresholds (0.8 / 0.4 sale ratio, 1.1 / 0.75 factor, 1.5x flood, the score) are fitted to one file with 2 days of sales; the classes will move as the 14-day window fills. A later check: log every steal and whether a relisted copy sold within 48 h.
 8. Rare and Epic pass the suffix gate with an unknown suffix; a horrible suffix fails at every quality, and Uncommon no-suffix gear passes (8.2, both deliberate deviations from the investigation).
-9. Mid suffixes pass, per the decision line "suffix not horrible" (ledger 251 reads "good suffixes"): 4 of the 14 steals on the real file. Their row tooltip says "An average suffix" (8.4).
+9. Mid suffixes pass, per the decision line "suffix not horrible" (ledger 251 reads "good suffixes"): 1 of the 3 steals on the real file (Commander's Helm of Magic). **Question for the owner:** good only for Uncommon? Their row tooltip says "An average suffix" (8.4).
 10. Sales first only with 3 or more sales of this item + suffix (4.4): 21 steals become 14 on the real file. The pure rule R is one condition away.
 11. **Question for the owner:** a no-suffix item's `sim` term is the cheapest copy of a different item of the same slot, type and quality within 3 levels. For leveling gear that is a real substitute, and it keeps hopeful-ask blues out (Deanship Claymore at 0.93 against 30g asks would pass without it), so it stays. Without it, 3 more blues pass on the real file (Burning War Axe, Mechbuilder's Overalls, Deanship Claymore). Keep it?
 
@@ -643,3 +657,19 @@ Version 0.4.0 is set by `release.ps1 -Version 0.4.0` (TOC and README.txt) only a
 | rules-n3 | fixed | 12.1: new `supply` and `epic` badge kinds |
 | rules-n4 | fixed | out-of-repo script names and section numbers dropped (4.4, 4.6, 5.4, 7.4, 15.5) |
 | rules-n5 | fixed | 9.4: a pure `mine()` read in OnClick and PostClick; long cap labels cut, accepted |
+
+### Review of the built code
+| Id | Result | Where / why |
+|---|---|---|
+| realdata-B1 | fixed | 5.5: same-or-better by class only; 3 steals on the real file |
+| realdata-M1 | open | mid suffixes still pass (18.9); good only for Uncommon is put to the owner |
+| realdata-M2 | fixed | 10.3 steals-only bar; 10.4 "(market N)" |
+| realdata-M3 | kept | 10.3's order (uncovered first) stays; on the real file both cards are covered |
+| realdata-m1 | rejected | the band merge is 18.5, the owner's |
+| realdata-m2 | fixed | "No sales seen" in the strip and row tooltip (8.4, 9.1) rather than Thin evidence, which would leave every listings-only steal out |
+| realdata-m4 | not built | a new gate; 5.5 already removed those steals |
+| code-M1, code-m1 to m5 | fixed | 9.5, 9.6; `explore_live_gates`, `explore_bought_lasts` |
+| code-n1 | fixed | 10.2 states seen sales on every key |
+| code-n2, realdata-m3 | measured | 15.5 item 5: the refilter loop is 3.7 ms over 10,038 entries; the rest is the mock UI |
+| tests-M1 to M6, m2 to m8 | fixed | 15.1, 15.2, 15.4 rows added |
+| ui-U1 to U17 | fixed | 8.4, 8.5, 10.4, 12.1, 13.2, 16; U12 (c) left: the sales window varies with the data and the market figure gives the context |

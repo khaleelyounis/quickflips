@@ -2,10 +2,10 @@
 
 ## 0.4.0 - 2026-12-02
 
-- Explore is rebuilt around two sections. Steals: listings to buy now, judged against what they resell for (recent sales, else the next copy or a better suffix of the same item), so a bad suffix at the item's cheapest price is no longer shown as a deal. Bad suffixes, vendor-price items and flooded items are left out, and "Show the ones left out" says why for each.
-- Buy right in Explore: Check now looks the listing up (1 search), then Buy buys it (1 purchase). Spending caps apply as in Snipe.
+- Explore is rebuilt around two sections. Steals: listings to buy now, judged against what they resell for (recent sales, else the next copy or a better suffix of the same item), so a bad suffix at the item's cheapest price is no longer shown as a deal. Bad suffixes, suffixes with too little data, vendor-price items and flooded items are left out, and "Show the ones left out" says why for each. When no sale stands behind a resale value, it says so.
+- Buy right in Explore: Check now looks the listing up (1 search), then Buy buys it (1 purchase). Spending caps apply as in Snipe. A live price older than 2 minutes asks you to Check now again.
 - Search ideas: up to 5 saved searches backed by your own flips and today's steals, each with a one-line reason and a Flooded warning when supply is high. Add to Snipe saves one; Edit first opens the editor. Neither sends anything.
-- The four old Explore views and their filters are gone, and so is Like; At most and Min profit stay. Snipe it is now Check now + Buy right in Explore; Save as search and Search in Snipe are now Add to Snipe / Edit first on a search idea.
+- The four old Explore views and their filters are gone, and so is Like; At most and Min profit stay. The old "Snipe it" button is now Check now + Buy, right in Explore; Save as search and Search in Snipe are now Add to Snipe / Edit first on a search idea.
 
 ## 0.3.1 - 2026-12-02
 

@@ -709,11 +709,11 @@ local function gearFair(id, c, price, fx, g)
     if mine then nx = math.min(nx or math.huge, mine) end
     local better, betterName, sim
     if s ~= "0" then
-      local F, h = factorsOf(c.house, fx.class .. "." .. fx.sub), c.house
+      local h = c.house
       local myC = QF.sfxClassOf(h, fx.class, fx.sub, s)
       for name, kk in pairs(own.keys) do
         if name ~= s and name ~= "0" and kk.lo and (not better or kk.lo < better or (kk.lo == better and name < betterName))
-          and Core.sameOrBetter(F[s], F[name], myC, QF.sfxClassOf(h, fx.class, fx.sub, name)) then
+          and Core.sameOrBetter(myC, QF.sfxClassOf(h, fx.class, fx.sub, name)) then
           better, betterName = kk.lo, name
         end
       end

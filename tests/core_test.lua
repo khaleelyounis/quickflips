@@ -2153,14 +2153,11 @@ T("sfxClass_bounds", function()
   eq(C.sfxClass(0, nil, nil, 30), "unknown"); eq(C.sfxClass(0, nil, nil, 0), "unknown", "nothing")
 end)
 
-T("sameOrBetter: by factor when this suffix has one, else by class", function()
-  eq(C.sameOrBetter(1.2, 1.2), true, "equal counts"); eq(C.sameOrBetter(1.2, 1.3), true); eq(C.sameOrBetter(1.2, 1.19), false, "lower not")
-  eq(C.sameOrBetter(1.2, nil, "mid", "good"), false, "their factor nil")
-  eq(C.sameOrBetter(nil, 0.5, "good", "good"), true); eq(C.sameOrBetter(nil, nil, "mid", "good"), true)
-  eq(C.sameOrBetter(nil, nil, "horrible", "mid"), true); eq(C.sameOrBetter(nil, nil, "good", "mid"), false)
-  eq(C.sameOrBetter(nil, nil, "mid", "horrible"), false)
-  eq(C.sameOrBetter(nil, nil, "unknown", "good"), false, "unknown ranks nothing"); eq(C.sameOrBetter(nil, nil, "horrible", "unknown"), false)
-  eq(C.sameOrBetter(nil, nil, "none", "good"), false); eq(C.sameOrBetter(nil, nil, "mid", "none"), false)
+T("sameOrBetter: by class only, good >= mid >= horrible; unknown and none rank nothing", function()
+  eq(C.sameOrBetter("good", "good"), true, "the same class counts"); eq(C.sameOrBetter("mid", "good"), true)
+  eq(C.sameOrBetter("horrible", "mid"), true); eq(C.sameOrBetter("good", "mid"), false); eq(C.sameOrBetter("mid", "horrible"), false)
+  eq(C.sameOrBetter("unknown", "good"), false, "unknown ranks nothing"); eq(C.sameOrBetter("horrible", "unknown"), false)
+  eq(C.sameOrBetter("none", "good"), false); eq(C.sameOrBetter("mid", "none"), false)
 end)
 
 T("sfxPool_roles", function()
@@ -2191,6 +2188,12 @@ T("supply_flood: shares over the 7 prior days, 1.5x and 10 listings, the thin ru
   r, f = C.supply(20, 2000, dbl); eq(r, 1); eq(f, false, "a day with double totals: shares, not counts")
   eq(C.supply(nil, 100, P), nil); eq(C.supply(10, 0, P), nil, "no total")
   eq(C.supply(30, 100, days(7, 0, 100)), nil, "a zero usual share")
+end)
+
+T("supply_median_share: the usual share is the median of the prior days, not their top", function()
+  local prior = { { n = 10, tot = 1000 }, { n = 10, tot = 1000 }, { n = 10, tot = 1000 }, { n = 30, tot = 1000 }, { n = 40, tot = 1000 } }
+  local r, f = C.supply(20, 1000, prior)
+  eq(math.abs(r - 2) < 1e-9, true, "0.02 over the median 0.01"); eq(f, true)
 end)
 
 T("reqBand10", function()

@@ -1211,7 +1211,7 @@ local function stateNote()
   local d = st.opened -- an idea from Explore's Snipe it, until Snipe sends a search of its own (9.4)
   if d and d.from == "explore" and (st.sentAt or 0) < d.at then
     return "From Explore: " .. d.name .. ", " .. m(d.vAt or d.row.min, "price") .. " at your last scan. Its item search checks the live "
-      .. "price: Buy is ready only for a listing " .. (d.onlySfx == "0" and "without a suffix" or d.onlySfx) .. " at a deal price.",
+      .. "price: Buy is ready only for a listing of " .. d.name .. " that is still a steal.",
       false, { explore = true }
   end
   if not s then

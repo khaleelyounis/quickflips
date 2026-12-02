@@ -1621,10 +1621,11 @@ function C.sfxClass(ns, sr, factor, nf)
   return "unknown"
 end
 
--- Same or better (5.5): by the type's ask factor when this suffix has one, else by class (unknown and none rank nothing).
+-- Same or better (5.5): by class in the type's pool, good >= mid >= horrible (unknown and none rank nothing). Never by
+-- the ask factor alone: it is compressed, so a suffix with its type's top factor would never meet a better one, while
+-- the class follows the sale ratio wherever 5 sales exist.
 C.SFX_RANK = { good = 2, mid = 1, horrible = 0 }
-function C.sameOrBetter(myF, theirF, myCls, theirCls)
-  if myF then return theirF ~= nil and theirF >= myF end
+function C.sameOrBetter(myCls, theirCls)
   local a, b = C.SFX_RANK[myCls], C.SFX_RANK[theirCls]
   return a ~= nil and b ~= nil and b >= a
 end

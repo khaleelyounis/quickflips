@@ -191,8 +191,12 @@ local UNIT = {}
 function UNIT.start(j) -- a whole pass: classes, classify, supply, items, show
   local db, house = QF.db, QF.house()
   local snap = db.snap[house]
+  if X.snapT ~= snap.t or X.house ~= house then -- another snapshot: what was bought from the old one, and Buy, end here
+    local V = X.V
+    X.bought, V.bought, V.d, V.de, V.failed, V.buying, V.bid = {}, nil, nil, nil, nil, nil, nil
+  end
   X.house, X.snapT, X.n, X.simX, X.today, X.at, X.d0 = house, snap.t, snap.n, db.opt.sim, QF.today(), QF.now(), Core.day(snap.t)
-  X.entries, X.byId, X.names, X.bySim, X.dirty, X.bought = {}, {}, {}, {}, {}, {}
+  X.entries, X.byId, X.names, X.bySim, X.dirty = {}, {}, {}, {}, {}
   X.tot, X.sup, X.fl, X.b, X.mL, X.mS = {}, {}, {}, {}, 0, 0
   X.noName, X.noFacts, X.keys, X.stale = 0, 0, 0, nil
   j.snap, j.keys, j.k, j.new, j.byId, j.pools, j.ci = snap, {}, 0, {}, X.byId, {}, 0
@@ -469,7 +473,10 @@ local function makeCards()
   for k, b in pairs(B) do
     local xb = X.b[k] or { L = 0, S = 0, flL = 0, items = {} }
     local score, ok, parts = Core.ideaScore({ U = b.U, flips = b.flips, profits = b.profits, L = xb.L, S = xb.S, flL = xb.flL }, mST, days)
-    if ok and (parts.flood < 0.4 or b.flips >= 10) then -- the flood bar: a flooded group needs your own flips
+    local w = mST > 0 and parts.st / mST or 0
+    -- the flood bar: a flooded group needs your own flips; the steals-only bar: without 10 flips, 3 steals now or a
+    -- group that sells at least at the market's rate
+    if ok and (parts.flood < 0.4 or b.flips >= 10) and (b.flips >= 10 or b.U >= 3 or w >= 1) then
       qs = qs or searchQs()
       local best, by = 0, nil
       for _, q in ipairs(qs) do
@@ -479,7 +486,7 @@ local function makeCards()
         if share > best then best, by = share, q.s end
       end
       list[#list + 1] = { key = k, score = score, parts = parts, U = b.U, flips = b.flips, days = days, L = xb.L, S = xb.S,
-        flL = xb.flL, items = xb.items, cover = best >= 0.75 and { s = by, share = best } or nil }
+        flL = xb.flL, items = xb.items, mST = mST, cover = best >= 0.75 and { s = by, share = best } or nil }
     end
   end
   table.sort(list, function(a, b)
@@ -497,16 +504,20 @@ end
 
 -- Steals, the left-out and their counts, the cards (8.3, 8.5, 10).
 local function refilter()
-  local steals, left, gates = {}, {}, {}
-  local rare, rareSteals = 0, 0
+  local steals, left, gates, rareGates = {}, {}, {}, {}
+  local rare, rareSteals, ruleOnly = 0, 0, 0
   for _, e in ipairs(X.entries) do
     if not X.bought[e.key] then
       local g = gateOf(e)
       e.gate = g
       local under = not g or underFair(e)
       if not g then steals[#steals + 1] = e
-      elseif under then left[#left + 1] = e; gates[g] = (gates[g] or 0) + 1 end
-      if under and (e.q or 0) >= 3 then rare, rareSteals = rare + 1, rareSteals + (g and 0 or 1) end
+      elseif under then left[#left + 1] = e; gates[g] = (gates[g] or 0) + 1
+      elseif e.p <= e.v and e.gain >= e.p then ruleOnly = ruleOnly + 1 end -- under fair, kept out by the boxes alone
+      if under and (e.q or 0) >= 3 then
+        rare, rareSteals = rare + 1, rareSteals + (g and 0 or 1)
+        if g then rareGates[g] = (rareGates[g] or 0) + 1 end
+      end
     end
   end
   table.sort(steals, function(a, b)
@@ -514,6 +525,7 @@ local function refilter()
     return a.key < b.key
   end)
   L.steals, L.left, L.gates, L.under, L.rare, L.rareSteals = steals, left, gates, #steals + #left, rare, rareSteals
+  L.rareGates, L.ruleOnly = rareGates, ruleOnly
   if V.showLeft then sortLeft() else L.leftSorted = left end
   makeCards()
 end
@@ -526,7 +538,7 @@ local function termWords(term, t, sfx)
   if term == "sales" then return "sells for " .. m(math.floor(t.sale), "price") .. salesNote(t) end
   if term == "next" then return "next copy lists at " .. m(t.next, "price") end
   if term == "better" then return short(t.betterName) .. " version lists at " .. m(t.better, "price") end
-  if term == "sim" then return (sfx and (short(sfx) .. " on similar items lists at ") or "similar items list at ") .. m(t.sim, "price") end
+  if term == "sim" then return (sfx and (sfx .. " on similar items lists at ") or "similar items list at ") .. m(t.sim, "price") end
   return "fair value " .. m(t.fair, "price") .. (t.sale and salesNote(t) or "")
 end
 local function reasonOf(e) return termWords(e.rTerm, e.rIn, e.sfx) end
@@ -542,22 +554,26 @@ local function gateWords(e, gate, full)
   end
   if gate == "flooded" then return ("flooded, %.1fx usual supply (%d listed)"):format(e.ratio or 0, nowListed(e)) end
   if gate == "evidence" then return "no resale value with enough data" end
+  if gate == "price" then return ("%d%% of resale, over your At most %d%%"):format(Core.band(e.p, e.r), math.floor(F.maxPct * 100 + 0.5)) end
+  if gate == "profit" then return "only " .. QF.money(e.profit, "signed") .. " profit, under your Min profit" end
   return termWords(e.rTerm, e.rIn, e.sfx)
 end
 local GATE_ORDER = { "vendor", "suffix", "unknown", "flooded", "evidence" }
-local GATE_COUNT = { vendor = "at the vendor price", suffix = "bad suffix", unknown = "too little suffix data", flooded = "flooded",
-  evidence = "with no resale value" }
-local function gateCounts()
-  local p, g = {}, L.gates
+local GATE_COUNT = { vendor = "at the vendor price", suffix = "with a bad suffix", unknown = "with too little suffix data",
+  flooded = "flooded", evidence = "with no resale value" }
+local function countsOf(g)
+  local p = {}
   for _, k in ipairs(GATE_ORDER) do if (g[k] or 0) > 0 then p[#p + 1] = g[k] .. " " .. GATE_COUNT[k] end end
   local res = (g.price or 0) + (g.profit or 0)
   if res > 0 then p[#p + 1] = res .. " not cheap against resale" end
   return table.concat(p, ", ")
 end
+local function gateCounts() return countsOf(L.gates) end
 local function rareLine()
   if L.rare == 0 then return nil end
+  local left = countsOf(L.rareGates or NONE)
   return "Rare and Epic: " .. L.rare .. " underpriced in this scan, " .. plural(L.rareSteals, "steal")
-    .. (L.rareSteals == 0 and ": their copies sit at one price, or they are flooded." or ".")
+    .. (left ~= "" and (" (left out: " .. left .. ")") or "") .. "."
 end
 local function supplyWords(ratio) return ratio and ("supply %.1fx usual"):format(ratio) or "supply: too few days of data" end
 local function priceWords(r)
@@ -587,13 +603,18 @@ local function kindWords(class, sub, inv)
   end
   return class == 9 and "Recipes" or "Other items"
 end
--- The strip's meta line: slot · Req. N (ilvl N) · the type words in lower case.
+-- The strip's meta line: slot · Req. N (ilvl N) · the type words in lower case (only the armor type after a slot) · the
+-- suffix's class.
+local CLASSW = { good = "good suffix", mid = "average suffix", horrible = "bad suffix" }
 local function metaOf(e)
   local p = {}
   local slot = e.inv and e.inv > 0 and C_Item.GetItemInventorySlotInfo(e.inv)
-  if slot and slot ~= "" then p[#p + 1] = slot end
+  slot = slot ~= "" and slot or nil
+  if slot then p[#p + 1] = slot end
   if e.req then p[#p + 1] = "Req. " .. e.req elseif e.ilvl then p[#p + 1] = "ilvl " .. e.ilvl end
-  p[#p + 1] = kindWords(e.class, e.sub, e.inv):lower()
+  local tn = e.class == 4 and e.sub ~= 0 and e.sub ~= 6 and Core.TYPE_NAMES[e.sub]
+  p[#p + 1] = (slot and tn or kindWords(e.class, e.sub, e.inv)):lower() -- "Chest · Req. 31 · mail", never "mail chests" after it
+  p[#p + 1] = CLASSW[e.cls]
   return table.concat(p, " · ")
 end
 
@@ -604,7 +625,8 @@ local function goodNames(pool)
   for name, c in pairs(cls) do if c == "good" then t[#t + 1] = name end end
   table.sort(t, function(a, b)
     local x, y = why[a] or NONE, why[b] or NONE
-    if (x.sr or 0) ~= (y.sr or 0) then return (x.sr or 0) > (y.sr or 0) end
+    local sa, sb = (x.ns or 0) >= 5 and x.sr or 0, (y.ns or 0) >= 5 and y.sr or 0 -- a sale ratio counts from 5 sales, as the class
+    if sa ~= sb then return sa > sb end
     if (x.factor or 0) ~= (y.factor or 0) then return (x.factor or 0) > (y.factor or 0) end
     return a < b
   end)
@@ -618,7 +640,7 @@ local function cardName(k)
 end
 local function cardSat(cd)
   local p = {}
-  if cd.parts.flood >= 0.1 then p[#p + 1] = math.floor(cd.parts.flood * 100 + 0.5) .. "% flooded" end
+  if cd.parts.flood >= 0.1 then p[#p + 1] = math.floor(cd.parts.flood * 100 + 0.5) .. "% on flooded items" end
   p[#p + 1] = supplyWords((trend(cd.items)))
   p[#p + 1] = priceWords(pricesOf(cd.items))
   return table.concat(p, " · ")
@@ -627,8 +649,8 @@ local function cardReason(cd)
   local p = {}
   if cd.flips > 0 then p[#p + 1] = plural(cd.flips, "flip") .. " in " .. plural(math.floor(cd.days + 0.5), "day") end
   if cd.U > 0 then p[#p + 1] = plural(cd.U, "steal") .. " now" end
-  p[#p + 1] = m(math.floor(cd.parts.profit), "price") .. " typical profit"
-  p[#p + 1] = ("sells %.1f per 100 listed"):format(cd.parts.st * 100)
+  p[#p + 1] = m(math.floor(cd.parts.profit / 100) * 100, "price") .. " typical profit"
+  p[#p + 1] = ("sells %.1f per 100 listed (market %.1f)"):format(cd.parts.st * 100, (cd.mST or 0) * 100)
   return table.concat(p, " · ")
 end
 local function cardSuffixes(cd)
@@ -643,12 +665,12 @@ end
 local function busy(why) V.note = why; refresh() end
 
 -- The live re-judge (9.3): the entry at the live unit price, its live next copy units[2]; reads only.
-local function judgeLive(e, unit, units)
+local function judgeLive(e, unit, units, at)
   local fx = factsOf(e.id)
   fx.sfx = e.sfx
   local c = QF.ctx()
   local f = QF.fair(tostring(e.id), e.id, c, unit, fx)
-  local jd = { unit = unit, units = units }
+  local jd = { unit = unit, units = units, at = at or GetTime() } -- at: when the answer came
   e.judged = jd
   if not f.rIn then jd.gate = "evidence"; return false end
   local t = {}
@@ -690,12 +712,13 @@ end
 -- Is Buy armed (or about to be) for the steal on screen? A pure read: Buy's OnClick and PostClick test it.
 local function mine() return V.d ~= nil and QF.snipe.opened == V.d and V.sel.steals == V.d.ekey end
 
--- The rule boxes changed: an armed Buy is judged again at its live price (reads only) and disarmed when it fails.
+-- The rule boxes changed: Check now's live answer is judged again at its live price (reads only). An armed Buy that
+-- fails is disarmed; a verdict that now passes says so (statusOf), and only a new Check now arms Buy.
 local function rejudge()
   local st, e = QF.snipe, V.de
   local jd = e and e.judged
-  if not (V.d and st.opened == V.d and st.target and jd) then return end
-  if not judgeLive(e, jd.unit, jd.units) then
+  if not (V.d and st.opened == V.d and jd) then return end
+  if not judgeLive(e, jd.unit, jd.units, jd.at) and st.target then
     st.target, st.status = nil, "notdeal"
     QF.fire(QF.onTarget)
   end
@@ -775,21 +798,24 @@ local function ahTip(t) return function() return QF.ahOpen and t or ui.AH_ONLY e
 local function qcolor(q) local c = ITEM_QUALITY_COLORS[q]; return c and c.r or 1, c and c.g or 1, c and c.b or 1 end
 local function scanAgo() return ui.ago(math.max(0, QF.now() - (X.snapT or QF.now()))) end
 
--- Text that fits w px, cut with "..." by whole characters (the font string itself never truncates).
-local function fitText(fs, t, w)
-  fs:SetText(t)
+-- Text that fits w px, cut with "..." by whole characters (the font string itself never truncates). A tail (a suffix
+-- name) stays whole after the "..." while it fits on its own.
+local function fitText(fs, t, w, tail)
+  tail = tail or ""
+  fs:SetText(t .. tail)
   if fs:GetStringWidth() <= w then return end
   local s = t
   while #s > 0 do
     repeat s = s:sub(1, -2) until not s:find("[\128-\191]$")
     s = s:gsub("[\192-\255]$", "")
-    fs:SetText(s .. "...")
+    fs:SetText(s .. "..." .. tail)
     if fs:GetStringWidth() <= w then return end
   end
+  if tail ~= "" then return fitText(fs, t .. tail, w) end
 end
 -- One line of a name and its badges: the name cut so the badges after it stay whole, keeping at least keep px; badges
 -- that still don't fit drop in drop order. Returns the name's width.
-local function fitLine(fs, t, badges, room, drop, keep)
+local function fitLine(fs, t, badges, room, drop, keep, tail)
   local function sum()
     local w = 0
     for _, b in ipairs(badges) do if b.on then w = w + 6 + b:GetWidth() end end
@@ -799,7 +825,7 @@ local function fitLine(fs, t, badges, room, drop, keep)
     if (keep or 160) + sum() <= room then break end
     for _, b in ipairs(badges) do if b.kind == k and b.on then b.on = false end end
   end
-  fitText(fs, t, room - sum())
+  fitText(fs, t, room - sum(), tail)
   local w = math.min(fs:GetStringWidth(), room - sum())
   fs:SetWidth(math.max(1, w))
   return w
@@ -837,14 +863,15 @@ local function numBox(parent, w, lo, hi, get, set)
   return eb
 end
 
--- Badges on a steal row (12.1), in display order; dropped first: quality, Good suffix, N listed, Supply up.
+-- Badges on a steal row (12.1), in display order. The whole name comes first: badges drop for it in the order quality,
+-- N listed (the strip says it too), Good suffix (the strip's meta line too); Supply up never drops.
 local BADGE = { { "good", "vendor" }, { "rare", "rare" }, { "epic", "epic" }, { "crowd", "crowd" }, { "supply", "supply" } }
-local DROP = { "rare", "epic", "good", "crowd", "supply" }
+local DROP = { "rare", "epic", "crowd", "good" }
 local function goodTip(e)
   local pool = poolOf(e)
   local m0 = QF.sfc[X.house]
   local w = pool and m0 and m0.why[pool] and m0.why[pool][e.sfx]
-  local head = e.sfx .. " sells well on " .. poolWord(pool) .. ": "
+  local head = cap1(e.sfx) .. " sells well on " .. poolWord(pool) .. ": "
   if w and w.ns >= 5 and w.sr then return head .. ("%.1fx the item's usual price (%s)."):format(w.sr, plural(w.ns, "sale")) end
   if w and w.factor then return head .. ("asks run %.1fx the item's usual price (%s)."):format(w.factor, plural(w.nf, "listing")) end
   return head .. "a good suffix."
@@ -857,7 +884,8 @@ local function badgeTips(e)
   on.epic, words.epic, tips.epic = e.q == 4, "Epic", "An Epic item: judged on its price; any suffix but a bad one."
   on.crowd, words.crowd = e.n >= 2, e.n .. " listed"
   tips.crowd = e.n .. " listed by other sellers at your last scan, from " .. m(e.p, "price") .. ". More copies at once can be slow to resell."
-  on.supply, words.supply = e.ratio ~= nil and e.ratio >= 1.25 and e.ratio < 1.5, "Supply up"
+  on.supply = e.ratio ~= nil and e.ratio >= 1.25 -- 1.5x with under 10 listed is not flooded, but marked all the same
+  words.supply = on.supply and (e.ratio >= 1.5 and ("Supply %.1fx"):format(e.ratio) or "Supply up")
   tips.supply = e.ratio and ("This item has %.1fx its usual share of listings: it may resell slower."):format(e.ratio)
   return on, words, tips
 end
@@ -920,15 +948,22 @@ end
 -- The detail strip's status (9.5).
 local function statusOf(e)
   local st = QF.snipe
-  if V.bought and V.bought.e == e then return "Bought for " .. m(V.bought.amt, "price") .. ". It is in your Ledger." end
+  if V.bought and V.bought.e == e then
+    return "Bought for " .. m(V.bought.amt, "price") .. "." .. (V.bought.logged and " It is in your Ledger." or "")
+  end
   if not (V.d and V.d.ekey == e.key) then return "Check now looks it up: 1 search." end
   if V.buying == V.d and ui.pending() then return "Buying..." end
   if V.failed == V.d then return "The purchase did not go through. Check now again." end
   if st.opened ~= V.d then return "Check now looks it up: 1 search." end
-  if st.status == "target" then return st.target and "Ready to buy" or "Check now looks it up: 1 search." end
+  if st.status == "target" then -- as fresh as paintBuy's Buy
+    if not st.target then return "Check now looks it up: 1 search." end
+    return GetTime() - st.target.t <= 120 and "Ready to buy" or "Check now again: the live price is over 2 minutes old."
+  end
   local words = ui.STATUS[st.status] or ""
   local jd = judgedOf(e)
-  if (st.status == "notdeal" or st.status == "gone") and jd and jd.gate then
+  local judged = (st.status == "notdeal" or st.status == "gone") and jd
+  if judged and not jd.gate then return "Passes your new rule: Check now again." end -- the boxes changed since the answer
+  if judged then
     local g, why = jd.gate, nil
     if g == "price" or g == "profit" then
       if jd.term == "next" and jd.t.next ~= (e.rIn and e.rIn.next) then why = "Its next copy now lists at " .. m(jd.t.next, "price") .. "."
@@ -954,7 +989,8 @@ local function paintStrip(e)
   cut(s.name, ideaName(e), 428)
   cut(s.meta, metaOf(e), 428)
   local jd = judgedOf(e)
-  local live = not left and V.d and V.d.ekey == e.key and QF.snipe.opened == V.d and QF.snipe.status == "target" and jd and jd.r
+  local live = not left and not bought and V.d and V.d.ekey == e.key and QF.snipe.opened == V.d and jd and jd.r
+    and GetTime() - jd.at <= 120 -- Check now's answer, armed or not, while a Buy could still use it
   local r, p, profit = e.r, e.p, e.profit
   if live then r, p, profit = jd.r, jd.unit, jd.profit end
   local cutPct = math.floor((QF.db.opt.cut[X.house] or 0.05) * 100 + 0.5)
@@ -967,7 +1003,10 @@ local function paintStrip(e)
   else
     s.resale:SetText("Resale -"); s.pips:Hide(); s.ev:SetText("")
   end
-  s.why:SetText(cap1((live and termWords(jd.term, jd.t, e.sfx)) or reasonOf(e)) .. ". Fair value from listings: " .. m(e.v, "price") .. ".")
+  local why = cap1((live and termWords(jd.term, jd.t, e.sfx)) or reasonOf(e)) .. "."
+  if (live and jd.term or e.rTerm) ~= "fair" then why = why .. " Fair value " .. m(e.v, "price") .. "." end
+  if r and not ((live and jd.t) or e.rIn or NONE).sale then why = why .. " No sales seen: from listings only." end
+  s.why:SetText(why)
   s.profit:SetText(r and ("About " .. QF.money(profit, "signed") .. " profit after the " .. cutPct .. "% cut, at "
     .. (Core.band(p, r)) .. "% of resale.") or "")
   cut(s.sat, satOf(e), 428)
@@ -993,8 +1032,11 @@ local function footnote()
   f:SetPoint("TOPLEFT", 12, -574)
   if V.note then
     f:SetText("|cff" .. C.warn .. V.note .. "|r")
+  elseif V.section == "steals" and V.showLeft then
+    f:SetText("Left out of Steals, with the reason for each, from your last scan, " .. scanAgo() .. ". Sends nothing.")
   elseif V.section == "steals" then
-    f:SetText("From your last scan, " .. scanAgo() .. ": some may have sold. Check now looks one up (1 search); Buy buys it.")
+    f:SetText("From your last scan, " .. scanAgo() .. ": some may have sold."
+      .. (#L.steals > 0 and " Check now looks one up (1 search); Buy buys it." or ""))
   else
     f:SetText("Built from your flips of the last 14 days and the steals now. Add to Snipe saves a search; it sends nothing.")
   end
@@ -1017,9 +1059,10 @@ local function paintCards()
       local w = fitLine(c.name, cardName(cd.key), c.badges, 468, { "cover", "flooded" }, 200)
       placeBadges(c, c.badges, 12 + w + 6, -6)
       cut(c.sat, cardSat(cd), 468)
-      cut(c.reason, cardReason(cd), 468)
-      cut(c.sfx, cardSuffixes(cd), 468)
       local saved = V.saved[cd.key]
+      local wide = saved and 468 or 712 -- under the buttons the whole width, but beside the Saved note
+      cut(c.reason, cardReason(cd), wide)
+      cut(c.sfx, cardSuffixes(cd), wide)
       ui.relabel(c.add, saved and "Saved" or "Add to Snipe")
       c.add:SetEnabled(not saved)
       c.edit:SetEnabled(QF.ahOpen == true)
@@ -1042,7 +1085,7 @@ refresh = function(fresh)
   ui.relabel(P.card.scan, label)
   P.card.scan:SetEnabled(on)
   local noRows = not snap or not Core.snapFresh(snap, QF.today())
-  for _, k in ipairs({ "sections", "atMost", "atMostL", "atMostR" }) do P[k]:SetShown(not noRows) end
+  for _, k in ipairs({ "sections", "atMost", "atMostL", "atMostR", "minProfit", "minProfitL", "coin" }) do P[k]:SetShown(not noRows) end
   if not snap then
     P.explainer:SetText("No scan yet: Explore finds steals and search ideas in your last full scan.")
     return showCard("Explore needs a scan", "QuickFlips finds flips in a full scan of the Auction House, and you haven't scanned "
@@ -1050,7 +1093,7 @@ refresh = function(fresh)
   end
   if noRows then
     local n = QF.today() - Core.day(snap.t)
-    P.explainer:SetText("Your last scan is from " .. n .. " days ago: Explore needs one from the last 3 days.")
+    P.explainer:SetText("Your last scan is from " .. n .. " days ago: Explore needs one from today or the 2 days before.")
     return showCard("Your last scan is too old", "Your last scan is from " .. n .. " days ago. Gear prices need a scan from today "
       .. "or the 2 days before, so Explore waits for a new one. Scan now: about a minute.", true, 94, 566)
   end
@@ -1066,8 +1109,9 @@ refresh = function(fresh)
   if V.section == "ideas" then
     if #L.cards == 0 then
       local rl = rareLine()
-      return showCard("No search ideas yet", "An idea needs 10 of your own flips in one group within 14 days, or 2 steals in it now. "
-        .. "Your flips in 14 days: " .. L.flips .. "." .. (rl and ("\n" .. rl) or ""), false, 128, 560)
+      return showCard("No search ideas yet", "An idea needs 10 of your own flips in one group within 14 days, or steals in it now "
+        .. "(3, or 2 where it sells as fast as the market). It also needs sales seen in the group, and a flooded group needs the "
+        .. "10 flips. Your flips in 14 days: " .. L.flips .. "." .. (rl and ("\n" .. rl) or ""), false, 128, 560)
     end
     return paintCards()
   end
@@ -1078,6 +1122,10 @@ refresh = function(fresh)
     if L.under > 0 then
       showCard("No steals in your last scan right now", "All " .. L.under .. " underpriced listings were left out: " .. gateCounts()
         .. ". Show the ones left out to see why." .. (rl and ("\n" .. rl) or ""), false, 128, 382)
+    elseif (L.ruleOnly or 0) > 0 then -- the boxes keep them out: lowering them helps, scanning doesn't
+      showCard("No steals in your last scan right now", plural(L.ruleOnly, "listing") .. " under fair value, none at At most "
+        .. math.floor(F.maxPct * 100 + 0.5) .. "% and Min profit " .. math.floor(F.minProfit / 10000) .. "g: lower them to see more.",
+        false, 128, 382)
     else
       showCard("No steals in your last scan right now", "Nothing in it is under its fair value with enough data. Scan again later.",
         false, 128, 382)
@@ -1117,7 +1165,8 @@ local function rowTip(e)
   if e.r then GameTooltip:AddLine("Resale " .. m(e.r, "price") .. " · " .. tostring(e.rEv) .. " evidence", 1, 1, 1, true) end
   if V.showLeft then GameTooltip:AddLine("Left out: " .. gateWords(e, e.gate, true), 1, 1, 1, true)
   else GameTooltip:AddLine("Resale: " .. reasonOf(e), 1, 1, 1, true) end
-  GameTooltip:AddLine("Fair value (from listings) " .. m(e.v, "price"), 0.76, 0.74, 0.7, true)
+  GameTooltip:AddLine("Fair value " .. m(e.v, "price"), 0.76, 0.74, 0.7, true)
+  if e.r and not (e.rIn or NONE).sale then GameTooltip:AddLine("No sales seen: the resale is from listings only.", 0.76, 0.74, 0.7, true) end
   if e.cls == "mid" then
     GameTooltip:AddLine("An average suffix for " .. poolWord(poolOf(e)) .. ": it passes, but sells for less than the good ones.", 1, 1, 1, true)
   end
@@ -1163,7 +1212,8 @@ local function buildStrip(p)
   s.check = ui.btn(s, "secondary", 270, 28, "Check now", function() checkNow(current()); refresh() end)
   s.check:SetPoint("TOPLEFT", 458, -36)
   ui.tip(s.check, ahTip("Looks up this listing's live price with its item search; Buy is ready if it is still a steal. Sends 1 search."))
-  P.buy = ui.buyButton(s, 270, 44, { mine = mine, idle = "Check now first", after = function() V.buying = V.d end })
+  P.buy = ui.buyButton(s, 270, 44, { mine = mine, idle = "Check now first",
+    after = function(t) V.buying, V.bid = V.d, { id = t.auctionID, e = V.de, amt = t.buyout } end })
   P.buy:SetPoint("TOPLEFT", 458, -68)
   s.note = ui.text(s, 12, "sec")
   s.note:SetPoint("TOPLEFT", 458, -118)
@@ -1251,12 +1301,14 @@ function ui.buildExplore(p)
       .. " with no item data." .. (rl and (" " .. rl) or "") .. " Sends nothing."
   end)
   local coin = p:CreateTexture(nil, "ARTWORK")
+  P.coin = coin
   coin:SetAtlas("coin-gold")
   coin:SetSize(10, 10)
   coin:SetPoint("TOPRIGHT", -12, -75)
   P.minProfit = numBox(p, 40, 0, 9999, function() return math.floor(F.minProfit / 10000) end, function(v) F.minProfit = v * 10000 end)
   P.minProfit:SetPoint("TOPRIGHT", -26, -68)
   local mpl = ui.text(p, 12, "body")
+  P.minProfitL = mpl
   mpl:SetText("Min profit")
   mpl:SetPoint("RIGHT", P.minProfit, "LEFT", -8, 0)
   ui.tip(P.minProfit, function() return "The least profit a steal must make against its resale value, after the AH cut and about one "
@@ -1325,7 +1377,9 @@ function ui.buildExplore(p)
         b.on = on[b.kind] == true
         if b.on then b:set(words[b.kind], tips[b.kind]) end
       end
-      local w = fitLine(r.name, ideaName(e), r.badges, 292, DROP)
+      r.name:SetText(ideaName(e))
+      local w = fitLine(r.name, X.names[e.id] or ("Item " .. e.id), r.badges, 292, DROP, r.name:GetStringWidth(),
+        e.sfx and (" " .. e.sfx)) -- a cut name keeps its suffix: "Wolfstalker Glo... of the Bear"
       placeBadges(r, r.badges, 42 + w + 6, -2)
       cut(r.line2, V.showLeft and ("Left out: " .. gateWords(e, e.gate)) or ("Resale: " .. reasonOf(e)), 292)
       r.cells[2]:SetText(m(e.p, "price"))
@@ -1377,17 +1431,27 @@ function ui.buildExplore(p)
   p.strip, p.buy, p.cards, p.card, p.footnote = P.strip, P.buy, P.cards, P.card, P.footnote
 end
 
--- A buy logged (9.6): the steal it was leaves Steals; the strip says so. Asks: their items again.
+-- A buy (9.6): the steal it was leaves Steals; the strip says so. Asks: their items again.
+local function boughtNow(e, amt, logged)
+  e.bought, X.bought[e.key] = true, true
+  V.bought, V.buying, V.bid, V.failed = { e = e, amt = amt, logged = logged }, nil, nil, nil
+end
 QF.onLog(function(r)
   if ASKS[r.e] then return markDirty(r.key and Core.itemIDFromKey(r.key)) end
-  if r.e ~= "buy" or not r.key then return end
-  local id, name = Core.itemIDFromKey(r.key), QF.sfxOfKey(r.key) or "0"
-  for _, e in ipairs(X.byId[id] or NONE) do
-    if e.name == name then
-      e.bought, X.bought[e.key] = true, true
-      V.bought, V.buying, V.failed = { e = e, amt = r.amt }, nil, nil
-    end
+  if r.e ~= "buy" then return end
+  if V.buying and V.bid and r.id and r.id == V.bid.id then boughtNow(V.bid.e, r.amt, true) -- Explore's own Buy: its auction
+  elseif r.key then -- a buy elsewhere (Snipe, Blizzard's UI) of the same item and suffix name
+    local id, name = Core.itemIDFromKey(r.key), QF.sfxOfKey(r.key) or "0"
+    for _, e in ipairs(X.byId[id] or NONE) do if e.name == name then boughtNow(e, r.amt, true) end end
   end
+  if shown() then refresh(true) end
+end)
+-- Explore's Buy went through even when no buy was logged (Data.lua logs only an auction its cache still holds).
+local buyEv = CreateFrame("Frame")
+buyEv:RegisterEvent("AUCTION_HOUSE_PURCHASE_COMPLETED")
+buyEv:SetScript("OnEvent", function(_, _, id)
+  if not (V.buying and V.bid and id == V.bid.id) then return end
+  boughtNow(V.bid.e, V.bid.amt, false)
   if shown() then refresh(true) end
 end)
 
@@ -1405,7 +1469,7 @@ QF.onAH(function() if shown() then refresh() end end)
 QF.onTarget[#QF.onTarget + 1] = function() if shown() then refresh() end end
 -- Each second: a purchase that did not go through (an error or the 10 s timeout cleared it), Scan now's label.
 ui.onTick[#ui.onTick + 1] = function()
-  if V.buying and not ui.pending() then V.failed, V.buying = V.buying, nil end
+  if V.buying and not ui.pending() then V.failed, V.buying, V.bid = V.buying, nil, nil end
   if not shown() then return end
   if P.card and P.card:IsShown() and P.card.scan:IsShown() then
     local label, on = scanState()

@@ -455,16 +455,16 @@ local function rep(p, n) local t = {}; for i = 1, n do t[i] = p end; return t en
 local function cat(...) local t = {}; for _, x in ipairs({ ... }) do for _, v in ipairs(x) do t[#t + 1] = v end end; return t end
 local LISTED = { -- id, bonus (nil: no suffix), unit buyouts, quality
   { 9001, 100, { 19500, 79000, 85000, 90000 } }, { 9001, 101, { 30000 } }, { 9001, 102, { 24000, 60000, 62000 } },
-  { 9002, 103, { 21000, 50000, 66000, 70000 } }, { 9003, 100, { 16000, 60000, 62000 } }, { 9004, 104, { 20000, 70000, 72000 } },
+  { 9002, 103, { 21000, 50000 } }, { 9003, 100, { 16000, 60000, 62000 } }, { 9004, 104, { 20000, 72000 } },
   { 9005, nil, { 10000, 50000, 52000 } }, { 9006, 999, { 1000, 40000 } },
   { 9012, 106, { 10000 } }, { 9013, 106, { 10000, 40000, 42000, 44000 } },
   { 9014, 102, { 50000, 50000, 50000 } }, { 9015, 100, { 40000, 40000, 40000 } },
   { 9016, 105, { 12000, 30000, 31000 } }, { 9016, 103, { 30000, 31000, 32000 } },
   { 9017, 107, { 20000, 60000, 62000 } }, { 9017, 108, { 60000, 62000, 64000 } },
   { 9018, 109, { 5000, 20000, 21000 } }, { 9018, 106, { 20000, 21000, 22000 } },
-  { 9019, nil, { 10000, 40000, 41000, 42000 }, 3 },
+  { 9019, nil, { 10000, 40000 }, 3 },
   { 9021, nil, { 100, 150, 40000, 41000, 42000 } },
-  { 9024, 100, { 5000, 40000, 40000, 40000, 41000, 42000, 43000 } }, { 9024, 102, { 8000, 30000 } },
+  { 9024, 100, { 5000, 40000 } }, { 9024, 102, { 8000, 30000 } },
   { 9025, 103, { 6000, 30000, 30000, 31000, 31000, 32000, 32000, 33000 } }, { 9025, 100, { 25000 } },
   { 9026, 100, cat({ 20000 }, rep(35000, 10), { 36000 }) },
 }
@@ -669,6 +669,17 @@ local function shownCards()
   return table.concat(t, " / ")
 end
 local function ideas() click(page().sections.parts[2]) end
+local function group(o) -- an idea group passing every bar (docs/V31_SPEC.md 12.3); o overrides
+  local g = { L = 40, S = 30, skeys = 10, sdays = {}, flL = 0, crowdL = 0, items = {}, floors = {} }
+  for i = 1, 8 do g.sdays[X.d0 - i] = true end
+  g.deals = { { d = X.d0 - 1, profit = 20000 }, { d = X.d0 - 2, profit = 20000 } }
+  for k, v in pairs(o or {}) do g[k] = v end
+  return g
+end
+local function injectIdeas(b) -- these groups in place of the pass's (a market selling 1 per 2 listed), then a refilter
+  X.b, X.mL, X.mS, X.held = b, 1000, 500, {}
+  setBox(page().atMost, "60")
+end
 local function steals() click(page().sections.parts[1]) end
 local function check() click(strip().check) end -- Check now
 local function buyText() return plain(page().buy.__text) end
@@ -734,10 +745,11 @@ T("explore_job_phases: classes, classify, supply, items, show in order; QF.sfc f
   local function tag(name, fn) return function(...) seq[#seq + 1] = name; return fn(...) end end
   Core.sfxSamples, Core.sfxClass, Core.decode = tag("classes", real.samples), tag("classify", real.class), tag("supply", real.decode)
   QF.fair = function(...)
-    if not atFair then atFair = { sfc = QF.sfc.F and QF.sfc.F.t, tot = next(X.tot) ~= nil, state = X.state } end
+    if not atFair then atFair = { sfc = QF.sfc.F and QF.sfc.F.t, tot = QF.sup.F ~= nil, state = X.state } end
     seq[#seq + 1] = "items"
     return real.fair(...)
   end
+  QF.sup.F, QF.sfc.F = nil, nil -- Data's market phases again (QF.marketReady starts them), then Explore's items
   fresh()
   Core.sfxSamples, Core.sfxClass, Core.decode, QF.fair = real.samples, real.class, real.decode, real.fair
   local first, last = {}, {}
@@ -745,14 +757,14 @@ T("explore_job_phases: classes, classify, supply, items, show in order; QF.sfc f
   ok(first.classes and first.classify and first.supply and first.items, "every phase ran")
   ok(last.classes < first.classify, "classes before classify"); ok(last.classify < first.supply, "classify before supply")
   ok(first.supply < first.items, "supply before items")
-  eq(atFair.sfc, QF.db.snap.F.t, "QF.sfc set for the snapshot's t before the first entry"); eq(atFair.tot, true, "supply before items")
+  eq(atFair.sfc, QF.db.snap.F.t, "QF.sfc set for the snapshot's t before the first entry"); eq(atFair.tot, true, "Data's supply memo before Explore's items")
   eq(atFair.state, "running"); eq(X.state, "done", "show at the end")
   eq(QF.sfc.F.t, QF.db.snap.F.t)
   local nh = 0
   for _ in pairs(QF.db.h.F) do nh = nh + 1 end
   local ni = 0
   for _ in pairs(QF.db.snap.F.i) do ni = ni + 1 end
-  eq(X.total, 2 * ni + nh, "2 x snapshot items + history keys"); eq(X.done, X.total)
+  eq(X.total, ni, "one unit per snapshot item (the market phases are Data's)"); eq(X.done, X.total)
   -- the slices: 2,000 gear items, a frame 5 ms plus one unit
   local keep = { snap = QF.db.snap.F, items = QF.db.items, dps = G.debugprofilestop, scan = QF.scanState, job = QF.jobRunning }
   local items, groups = {}, {}
@@ -780,7 +792,7 @@ T("explore_job_phases: classes, classify, supply, items, show in order; QF.sfc f
     within("onupdate", explore, explore.__scripts.OnUpdate, explore, 0.016)
     worst, frameN = math.max(worst, clock - c0), frameN + 1
   end
-  eq(X.state, "done"); eq(X.total, 2 * 2000 + nh)
+  eq(X.state, "done"); eq(X.total, 2000)
   ok(worst <= 5 + 0.06 + 1e-9, "a frame ran " .. worst .. " ms")
   ok(frameN > 10, "sliced over " .. frameN .. " frames")
   -- one unit per frame (the clock passes 5 ms at the second check), to stop at half the units
@@ -807,7 +819,7 @@ T("explore_job_phases: classes, classify, supply, items, show in order; QF.sfc f
   n = fairCalls(function() for _ = 1, 20 do within("onupdate", explore, explore.__scripts.OnUpdate, explore, 0.016) end end)
   eq(X.done, done, "no unit while Data.lua's job runs"); eq(n, 0)
   QF.jobRunning = keep.job
-  within("onupdate", explore, explore.__scripts.OnUpdate, explore, 0.016)
+  for _ = 1, 3 do within("onupdate", explore, explore.__scripts.OnUpdate, explore, 0.016) end -- an item: decode, its name, its end
   ok(X.done > done, "runs again")
   -- the real login job (its keys phase starts after every scan): Explore's frames do no unit until it ends
   QF.fire(QF.onScanDone)
@@ -817,7 +829,7 @@ T("explore_job_phases: classes, classify, supply, items, show in order; QF.sfc f
   for _, f in ipairs(frames) do if f.__scripts.OnUpdate and f ~= explore then dataJob[#dataJob + 1] = f end end
   eq(#dataJob, 1, "Data.lua's job frame")
   done = X.done
-  for _ = 1, 20 do within("onupdate", explore, explore.__scripts.OnUpdate, explore, 0.016) end
+  for _ = 1, 20 do if explore.__scripts.OnUpdate then within("onupdate", explore, explore.__scripts.OnUpdate, explore, 0.016) end end
   eq(X.done, done, "no unit while the real login job runs")
   for _ = 1, 100000 do
     if not QF.jobRunning() then break end
@@ -829,6 +841,7 @@ T("explore_job_phases: classes, classify, supply, items, show in order; QF.sfc f
   end)
   G.debugprofilestop, QF.fair, QF.scanState, QF.jobRunning = keep.dps, real.fair, keep.scan, keep.job
   QF.db.snap.F, QF.db.items = keep.snap, keep.items
+  QF.sup.F, QF.sfc.F = nil, nil -- the gear snapshot had the same t: the market again for the real one
   QF.loadItems()
   for i = 1, 2000 do W.items[20000 + i] = nil end
   fresh()
@@ -866,8 +879,8 @@ T("explore_resale_fields: r, rTerm, rEv; the listing left out; a partial answer'
   eq(e.rIn.next, e.p2, "the listing left out: next = p2"); eq(e.p2, 30000); eq(e.r, 29900); eq(e.rTerm, "next")
   eq(e.rIn.sale, 80000, "your 6 sales of the Monkey (house F and G)"); eq(e.rIn.salesFrom, "item")
   e = entry(BEAR)
-  eq(e.rIn.mine, 50000, "your copy up at 50,000"); eq(e.rIn.next, 50000, "caps the next copy (66,000)"); eq(e.r, 49900)
-  eq(e.rTerm, "next"); eq(e.rEv, "Solid")
+  eq(e.rIn.mine, 50000, "your copy up at 50,000"); eq(e.rIn.next, 50000, "the next copy: yours"); eq(e.r, 49900)
+  eq(e.rTerm, "next"); eq(e.rEv, "Some", "one other listing and one sale")
   e = entry("9001|of Agility")
   eq(e.rTerm, "sales", "3 seen sales of the item"); eq(e.rIn.sale, 55000); eq(e.rIn.ns, 3); eq(e.r, 55000); eq(e.rEv, "Solid")
   eq(e.rIn.better, 19500, "a better suffix is listed lower"); eq(e.rIn.betterName, "of the Monkey")
@@ -885,7 +898,7 @@ T("explore_resale_fields: r, rTerm, rEv; the listing left out; a partial answer'
   QF.recordLive(9004, "of the Defender", { 20000 }, 4)
   pump()
   e = entry(DEF)
-  eq(e.rIn.next, 70000, "k.sp: the snapshot's next copy")
+  eq(e.rIn.next, 20000, "k.sp holds no other copy: the removed price itself")
   QF.db.live.F = {}
   QF.fairChanged()
   -- without the snapshot's prices: the removed price itself (a cluster); the Bear on 9001 is priced on 9002's
@@ -901,69 +914,43 @@ end)
 
 T("explore_steals_gates: each trap left out with its gate; the 1s 50c entry with - cells; the steals ranked by profit", function()
   fresh()
-  eq(keysShown(), "9004|of the Defender,9024|of the Monkey,9019|0,9002|of the Bear,9025|of the Bear")
+  eq(keysShown(), "9004|of the Defender,9024|of the Monkey,9019|0,9002|of the Bear")
   for i = 2, #X.L.steals do ok(X.L.steals[i - 1].profit >= X.L.steals[i].profit, "by profit") end
   local G0 = { ["9005|0"] = "vendor", ["9003|of the Monkey"] = "suffix", ["9016|of the Whale"] = "suffix", ["9013|of the Owl"] = "unknown",
-    ["9017|of the Boar"] = "unknown", ["9018|of the Eagle"] = "unknown", ["9026|of the Monkey"] = "flooded", ["9021|0"] = "evidence",
-    ["9001|of the Monkey"] = "price", ["9024|of Agility"] = "suffix", ["9001|of Agility"] = "suffix" }
+    ["9017|of the Boar"] = "unknown", ["9018|of the Eagle"] = "unknown", ["9026|of the Monkey"] = "evidence", ["9021|0"] = "suffix",
+    ["9001|of the Monkey"] = "price", ["9024|of Agility"] = "suffix", ["9001|of Agility"] = "suffix", ["9025|of the Bear"] = "evidence" }
   for k, g in pairs(G0) do eq(entry(k).gate, g, k) end
-  eq(#X.L.left, 11, "every trap"); eq(X.L.under, 16)
+  eq(#X.L.left, 12, "every trap"); eq(X.L.under, 16)
   eq(entry(DEF).cls, "good"); eq(entry(DEF).gate, nil, "the good-suffix steal passes")
   eq(entry("9019|0").q, 3); eq(entry("9019|0").gate, nil, "the Rare one, no suffix")
+  eq(entry("9021|0").gate, "suffix", "an Uncommon with no suffix is no steal (267)")
   eq(entry("9001|of Agility").cls, "mid"); eq(entry("9001|of Agility").gate, "suffix", "an Uncommon mid suffix is left out")
   -- the first steal's row: its cells and words
   local r = rowOf(DEF)
   ok(fits(r.name.__text, "Lofty Legguards of the Defender"), plain(r.name.__text))
-  eq(plain(r.cells[2].__text), m(20000, "price")); eq(plain(r.cells[3].__text), m(entry(DEF).r))
+  eq(plain(r.cells[2].__text), m(20000, "price")); eq(plain(r.cells[3].__text), m(entry(DEF).base))
   eq(plain(r.cells[5].__text), plain(QF.ui.signed(entry(DEF).profit)))
-  ok(fits(r.line2.__text, "Resale: fair value " .. m(69600, "price") .. " (12 sales)"), plain(r.line2.__text))
+  ok(fits(r.line2.__text, "Resale: newest sale " .. m(68000, "price")), "V: the newest sale under the resale: " .. plain(r.line2.__text))
   eq(r.vchip.__shown, true); eq(r.pips.__shown, true)
-  ok(fits(rowOf("9025|of the Bear").line2.__text, "Resale: Monkey version lists at " .. m(25000, "price")), "the better term")
-  -- badges: Good suffix, Rare, N listed, Supply up
   local function badges(row) local t = {}; for _, b in ipairs(row.badges) do if b.on then t[#t + 1] = b.kind end end; return table.concat(t, ",") end
-  -- the whole name first: badges drop for it in order quality, N listed, Good suffix; Supply up never drops
   eq(badges(rowOf(DEF)), "", "the whole name wins over its badges"); eq(plain(rowOf(DEF).name.__text), "Lofty Legguards of the Defender")
   eq(badges(rowOf("9019|0")), "rare,crowd", "a short name keeps both"); eq(badges(rowOf("9002|of the Bear")), "good")
-  eq(badges(rowOf("9025|of the Bear")), "supply")
-  ok(plain(rowOf("9025|of the Bear").name.__text):find("%.%.%. of the Bear$"), "a cut name keeps its suffix: " .. plain(rowOf("9025|of the Bear").name.__text))
-  -- Supply up: every ratio from 1.25x, its number from 1.5x (under 10 listed is not flooded)
-  local ax = entry("9019|0")
-  local r0 = ax.ratio
-  ax.ratio = 1.8
-  page().steals.refresh()
-  local sb
-  for _, b in ipairs(rowOf("9019|0").badges) do if b.kind == "supply" and b.on then sb = b end end
-  ax.ratio = r0
-  page().steals.refresh()
-  ok(sb, "1.8x with " .. ax.n .. " listed is marked"); ok(ax.n < 10, "under 10 listed")
-  local function supplyBadge(ratio) -- the Supply badge's words at a ratio, nil when off
-    ax.ratio = ratio
-    page().steals.refresh()
-    local w
-    for _, b in ipairs(rowOf("9019|0").badges) do if b.kind == "supply" and b.on then w = plain(b.label.__text) end end
-    ax.ratio = r0
-    page().steals.refresh()
-    return w
-  end
-  eq(supplyBadge(1.2499), nil); eq(supplyBadge(1.25), "Supply up", "from exactly 1.25x")
-  eq(supplyBadge(1.4999), "Supply up"); eq(supplyBadge(1.5), "Supply 1.5x", "its number from exactly 1.5x")
   ok(tipOf(rowOf("9002|of the Bear")):find("No sales seen", 1, true) == nil, "the Bear's resale has its sales")
   local tip = tipOf(rowOf(DEF))
-  ok(tip:find("Resale " .. m(69600, "price") .. " · Solid evidence", 1, true), tip)
+  ok(tip:find("Resale " .. m(68000, "price") .. " · Solid evidence", 1, true), tip)
   ok(tip:find("Of the Defender sells well on plate: 0.9x the item's usual price (7 sales).", 1, true), tip)
   ok(tip:find("| Fair value " .. m(69600, "price") .. " |", 1, true), "fair value, not 'from listings': " .. tip)
   ok(tip:find("Click to see it below. Sends nothing.", 1, true), tip)
-  ok(tipOf(rowOf("9025|of the Bear")):find("This item has 1.3x its usual share of listings: it may resell slower.", 1, true), "Supply up")
-  -- the 1s 50c entry: left out as evidence, its cells "-", no error
+  -- the 1s 50c entry (Uncommon, no suffix): left out by its suffix (267), its cells "-", no error
   click(page().leftLink)
   local ev = sel("9021|0")
   eq(plain(ev.cells[3].__text), "-"); eq(plain(ev.cells[4].__text), "-"); eq(plain(ev.cells[5].__text), "-")
   eq(ev.vchip.__shown, false); eq(ev.pips.__shown, false)
-  eq(plain(ev.line2.__text), "Left out: no resale value with enough data")
+  eq(plain(ev.line2.__text), "Left out: no good suffix")
   eq(plain(strip().resale.__text), "Resale -"); eq(plain(strip().profit.__text), "")
   -- an Uncommon mid suffix: left out, its sales term in the strip, no Good suffix badge, no "it passes" line
   local mid = sel("9001|of Agility")
-  ok(fits(mid.line2.__text, "Left out: an average suffix for leather"), plain(mid.line2.__text))
+  eq(plain(mid.line2.__text), "Left out: average suffix", "the word form; the hover has the long")
   eq(badges(mid), "crowd", "a mid suffix: no Good suffix")
   ok(plain(strip().why.__text):find("^Sells for " .. m(55000, "price") .. " %(3 sales%)%."), "the sales term: " .. plain(strip().why.__text))
   tip = tipOf(mid)
@@ -976,39 +963,41 @@ T("explore_left_out_toggle: N, the toggle, the tooltip counts, the reasons; a le
   fresh()
   local s0 = sent()
   local link = page().leftLink
-  eq(plain(link.__text), "Show the ones left out (11)")
-  eq(tipOf(link), "Left out: 11 of 16 underpriced listings: 1 at the vendor price, 4 with a bad or average suffix, 3 with too little suffix data, "
-    .. "1 flooded, 1 with no resale value, 1 not cheap against resale. Sends nothing.")
+  eq(plain(link.__text), "Show the ones left out (12)")
+  eq(tipOf(link), "Left out: 12 of 16 underpriced listings: 1 at the vendor price, 5 with a bad or average suffix, 3 with too little "
+    .. "suffix data, 2 with too little data, 1 not cheap against resale. Sends nothing.")
   click(link)
-  eq(plain(link.__text), "Back to the steals (5)")
+  eq(plain(link.__text), "Back to the steals (4)")
   for i = 2, #X.L.leftSorted do
     local a, b = X.L.leftSorted[i - 1], X.L.leftSorted[i]
     ok(a.gain - a.p >= b.gain - b.p, "profit against fair, highest first")
   end
-  local words = { ["9005|0"] = "a vendor pays " .. m(9000, "price"), ["9003|of the Monkey"] = "a bad suffix for plate",
-    ["9016|of the Whale"] = "a bad suffix for two-handed weapons", ["9013|of the Owl"] = "too little data on this suffix",
-    ["9026|of the Monkey"] = "flooded, 2.1x usual supply (12 listed)", ["9021|0"] = "no resale value with enough data",
-    ["9001|of the Monkey"] = ("%d%% of resale, over your At most 60%%"):format(Core.band(entry("9001|of the Monkey").p, entry("9001|of the Monkey").r)),
-    ["9024|of Agility"] = "an average suffix for leather",
-    ["9018|of the Eagle"] = "too little data on this suffix", ["9001|of Agility"] = "an average suffix for leather" }
+  local avg = "an average suffix for leather (Uncommon items need a good one)"
+  local words = { -- the row: the gate's word; the strip: its long words
+    ["9005|0"] = { "vendor price", "a vendor pays " .. m(9000, "price") .. ", about this price" },
+    ["9003|of the Monkey"] = { "bad suffix", "a bad suffix for plate" },
+    ["9016|of the Whale"] = { "bad suffix", "a bad suffix for two-handed weapons" },
+    ["9013|of the Owl"] = { "too little suffix data", "too little data on this suffix for mail" },
+    ["9018|of the Eagle"] = { "too little suffix data", "too little data on this suffix" },
+    ["9026|of the Monkey"] = { "too little data", "no sale of this item + suffix, or of this suffix on similar items, in 14 days" },
+    ["9021|0"] = { "no good suffix", "no suffix: Uncommon items need a good one" },
+    ["9001|of the Monkey"] = { "over your At most", "65% of resale, over your At most 60%" },
+    ["9024|of Agility"] = { "average suffix", avg }, ["9001|of Agility"] = { "average suffix", avg } }
   for k, w in pairs(words) do
     local r = sel(k)
-    ok(fits(r.line2.__text, "Left out: " .. w), k .. ": " .. plain(r.line2.__text))
+    eq(plain(r.line2.__text), "Left out: " .. w[1], k); eq(status(), "Left out: " .. w[2] .. ".", k)
   end
   -- the strip: the gate in full, no Check now, no Buy
   sel("9013|of the Owl")
-  eq(status(), "Left out: too little data on this suffix for mail.")
   eq(plain(strip().why.__text), "Owl on similar items lists at " .. m(10000, "price") .. ". Fair value " .. m(entry("9013|of the Owl").v, "price")
     .. ". No sales seen: from listings only.", "the sim term's short suffix word")
   eq(strip().check.__shown, false); eq(page().buy.__shown, false); eq(strip().note.__shown, false)
   local q0 = count("C_AuctionHouse.SendSearchQuery")
   onClick(strip().check) -- forced: a left-out row never sends
   eq(count("C_AuctionHouse.SendSearchQuery"), q0, "a left-out row can't Check now")
-  sel("9026|of the Monkey")
-  eq(status(), "Left out: flooded, 2.1x usual supply (12 listed).")
   ok(plain(page().footnote.__text):find("^Left out of Steals, with the reason for each"), "the left-out footnote: " .. plain(page().footnote.__text))
   click(link)
-  eq(plain(link.__text), "Show the ones left out (11)"); eq(strip().check.__shown, true); eq(page().buy.__shown, true)
+  eq(plain(link.__text), "Show the ones left out (12)"); eq(strip().check.__shown, true); eq(page().buy.__shown, true)
   eq(sent(), s0, "the link, the rows and their hovers send nothing")
 end)
 
@@ -1022,9 +1011,9 @@ T("explore_rule_boxes: At most and Min profit change Steals and N; a tighter At 
     return n
   end
   setBox(page().atMost, "40")
-  eq(keysShown(), "9004|of the Defender,9024|of the Monkey,9019|0,9025|of the Bear")
+  eq(keysShown(), "9004|of the Defender,9024|of the Monkey,9019|0", "the Bear at 42% of its resale is out")
   eq(#X.L.left, underN()); eq(plain(page().leftLink.__text), "Show the ones left out (" .. underN() .. ")")
-  eq(plain(page().sections.parts[1].count.__text), "4")
+  eq(plain(page().sections.parts[1].count.__text), "3")
   setBox(page().minProfit, "3")
   eq(keysShown(), "9004|of the Defender,9024|of the Monkey"); eq(#X.L.left, underN())
 
@@ -1036,9 +1025,9 @@ T("explore_rule_boxes: At most and Min profit change Steals and N; a tighter At 
   ok(pe, "a profit gate"); click(page().leftLink)
   local line = sel(pe.key).line2.__text
   click(page().leftLink)
-  ok(fits(line, "Left out: only " .. plain(QF.money(pe.profit, "signed")) .. " profit, under your Min profit"), plain(line))
+  eq(plain(line), "Left out: under your Min profit")
   setBox(page().atMost, "60"); setBox(page().minProfit, "1")
-  eq(#X.L.steals, 5)
+  eq(#X.L.steals, 4)
   -- armed for the Bear at a live 25,000: 50.1% of its resale; At most 50 re-judges it (the scan's 21,000 still passes)
   arm(BEAR, { res(9002, 103, 25000, 801), res(9002, 103, 66000, 802) })
   eq(QF.snipe.status, "target"); eq(QF.snipe.target.buyout, 25000)
@@ -1048,7 +1037,7 @@ T("explore_rule_boxes: At most and Min profit change Steals and N; a tighter At 
   eq(sent(), s0, "nothing sent")
   eq(QF.snipe.target, nil, "disarmed"); eq(QF.snipe.status, "notdeal")
   eq(X.V.sel.steals, BEAR, "still selected")
-  eq(status(), "Not a steal at the live price\nIt is now " .. Core.band(25000, 49900) .. "% of resale.")
+  eq(status(), "Not a steal at the live price\nFair value " .. m(46000, "price") .. " (7 sales).", "the live resale's term changed")
   eq(buyText(), "Check now first"); eq(page().buy.__enabled, false)
   setBox(page().atMost, "60")
   eq(QF.snipe.target, nil, "loosening never re-arms")
@@ -1150,15 +1139,15 @@ T("explore_buy_rejudge: the live next copy, a sold cheapest, armed at the next p
   eq(status(), "Not a steal at the live price\nIts next copy now lists at " .. m(24000, "price") .. ".")
   eq(X.V.de.judged.t.next, 24000, "units[2]")
   arm(BEAR, { res(9002, 103, 60000, 1003), res(9002, 103, 66000, 1004) })
-  eq(QF.snipe.status, "gone"); eq(status(), "Sold out: next one isn't a deal\nIt is now " .. Core.band(60000, 49900) .. "% of resale.")
+  eq(QF.snipe.status, "gone"); eq(status(), "Sold out: next one isn't a deal\nFair value " .. m(46000, "price") .. " (7 sales).")
   arm(BEAR, { res(9002, 103, 25000, 1005), res(9002, 103, 66000, 1006) })
   eq(QF.snipe.status, "target", "armed at the next price: units[2] (66,000, capped by your 50,000) is the next copy")
   eq(QF.snipe.target.buyout, 25000)
   local jd = X.V.de.judged
-  eq(jd.unit, 25000); eq(jd.t.next, 50000); eq(jd.r, 49900)
-  eq(plain(strip().resale.__text), "Live price " .. m(25000, "price") .. " (was " .. m(21000, "price") .. ") · resale " .. m(49900, "price"))
+  eq(jd.unit, 25000); eq(jd.t.next, 50000); eq(jd.r, 46000, "the live answer's fair value is under the next copy")
+  eq(plain(strip().resale.__text), "Live price " .. m(25000, "price") .. " (was " .. m(21000, "price") .. ") · resale " .. m(46000, "price"))
   eq(plain(strip().profit.__text), "About " .. plain(QF.money(jd.profit, "signed")) .. " profit after the 5% cut, at "
-    .. Core.band(25000, 49900) .. "% of resale.")
+    .. Core.band(25000, 46000) .. "% of resale.")
   eq(buyText(), "Buy · " .. m(25000, "exact"))
   arm(BEAR, { res(9002, 100, 5000, 1007) })
   eq(QF.snipe.status, "othersfx"); eq(status(), "Only other suffixes listed now")
@@ -1244,65 +1233,34 @@ T("explore_bought: the purchase completed: the buy logged with the item's key; t
   QF.fairChanged()
 end)
 
-T("explore_ideas_cards: the bucket cards, their lines and badges; never padded; the evidence and flood bars; covered last; house G; days", function()
+T("explore_v31_ideas: a group passing every bar shows with 0 flips; a flooded one with flips stays hidden; ranking; at most 5; near misses", function()
   fresh()
   ideas()
-  eq(plain(page().sections.parts[2].count.__text), "2")
-  eq(shownCards(), "Leather 30-39 · good suffixes / Plate 50-60 · good suffixes", "uncovered first, though Plate scores higher")
-  ok(X.L.cards[2].score > X.L.cards[1].score, "scores")
-  local c = cardBy("Leather 30-39 · good suffixes")
-  eq(plain(c.sat.__text), "supply 0.9x usual · prices as usual")
-  local mk = ("(market %.1f)"):format(X.mS / X.mL * 100)
-  eq(plain(c.reason.__text), "12 flips in 12 days · 1 steal now · " .. m(20000, "price") .. " typical profit · sells 137.5 per 100 listed " .. mk,
-    "whole under the buttons")
-  ok(tipOf(c):find("12 flips in 12 days · 1 steal now · " .. m(20000, "price") .. " typical profit · sells 137.5 per 100 listed " .. mk, 1, true), "in full in the tooltip")
-  eq(plain(c.sfx.__text), "Suffixes: Bear, Monkey")
-  eq(c.badges[1].on, false, "not flooded"); eq(c.badges[2].on, false, "not in a search")
-  eq(X.L.cards[1].flips, 12, "house G's 2 flips not counted"); eq(X.L.flips, FLIPS_F)
-  local p = cardBy("Plate 50-60 · good suffixes")
-  eq(p.badges[2].on, true, "In your searches"); eq(p.badges[2].__shown, true)
-  ok(tipOf(p):find("10 flips in 12 days · 1 steal now · " .. m(46500, "price") .. " typical profit · sells 350.0 per 100 listed " .. mk, 1, true),
-    "days: one value for the house")
-  ok(tipOf(p):find("Your Plate search already finds 100% of what this idea is built on.", 1, true), "the cover tooltip")
-  eq(page().cards[3].__shown, false, "never padded")
-  -- the flood bar: Leather 40-49 has 2 steals (shown by its score) but 43% of it is flooded and no flips
-  local b = X.b["U.4.2.40"]
-  local _, shown = Core.ideaScore({ U = 2, flips = 0, profits = { 30000 }, L = b.L, S = b.S, flL = b.flL }, X.mS / X.mL, 12)
-  eq(shown, true); ok(b.flL / b.L >= 0.4, "flooded share " .. b.flL / b.L)
-  -- the evidence bar: the Rare axe has 9 flips and 1 steal; a 10th flip shows it
-  ok(X.b["R.2.50"] and X.b["R.2.50"].S > 0, "seen sales in it")
-  local log, n = QF.db.log, #QF.db.log
-  log[n + 1] = { e = "buy", t = NOW - 3600, name = nameOf(9019), amt = 10000, key = "9019", house = "F" }
-  log[n + 2] = { e = "post", t = NOW - 3000, name = nameOf(9019), amt = 40000, qty = 1, dur = 3, key = "9019", house = "F" }
-  log[n + 3] = { e = "sold", t = NOW - 2900, name = nameOf(9019), amt = 38000, key = "9019", house = "F" }
-  setBox(page().atMost, "60")
-  eq(shownCards(), "Leather 30-39 · good suffixes / Rare weapons 50-60 / Plate 50-60 · good suffixes", "10 flips")
-  eq(plain(cardBy("Rare weapons 50-60").sfx.__text), "Any suffix")
-  for _ = 1, 3 do table.remove(log) end
-  setBox(page().atMost, "60")
-  eq(#X.L.cards, 2)
-  -- at most 5: six buckets with your flips
-  QF.setItem(9020, { class = 2, sub = 8, inv = 17, q = 4, req = 58, ilvl = 63, vendor = 20000 })
-  local led = QF.ledger
-  local fl = {}
-  local KEYS = { "9001:b100", "9024:b100", "9004:b104", "9016:b103", "9019", "9020" }
-  for i, k in ipairs(KEYS) do
-    for _ = 1, 10 do fl[#fl + 1] = { key = k, profit = 10000 * i, sellT = NOW - DAY, house = "F" } end
-  end
-  QF.ledger = function() return { flips = fl } end
-  local xb = X.b
-  local fine, err = pcall(function()
-    X.b = {}
-    for _, k in ipairs({ "U.4.2.30", "U.4.2.40", "U.4.4.50", "U.W.2H.40", "R.2.50", "E" }) do X.b[k] = { L = 10, S = 2, flL = 0, items = {} } end
-    setBox(page().atMost, "60")
-    local keys = {}
-    for i, cd in ipairs(X.L.cards) do keys[i] = cd.key end
-    eq(table.concat(keys, ","), "E,R.2.50,U.W.2H.40,U.4.2.40,U.4.2.30", "at most 5: the covered Plate card, though it scores more, is the sixth")
-    eq(page().cards[5].__shown, true); eq(plain(page().cards[1].name.__text), "Epic gear"); eq(plain(page().cards[1].sfx.__text), "Any suffix")
-  end)
-  QF.ledger, X.b = led, xb
-  if not fine then error(err, 0) end
-  setBox(page().atMost, "60")
+  injectIdeas({ ["U.4.3.30"] = group(), ["U.4.4.50"] = group({ L = 100, flL = 30 }) })
+  eq(shownCards(), "Mail 30-39 · good suffixes", "no flips needed; the flooded plate group hidden for all its 10 flips")
+  eq(X.L.cards[1].flips, 0); eq(#X.L.cards, 1)
+  eq(plain(page().sections.parts[2].count.__text), "1")
+  local b = {}
+  for i, k in ipairs({ "U.4.2.10", "U.4.2.20", "U.4.3.30", "U.4.3.40", "U.4.4.40", "R.4.0.50", "E.armor" }) do b[k] = group({ S = 20 + 2 * i }) end
+  injectIdeas(b)
+  eq(#X.L.cards, 5, "at most 5"); eq(page().cards[5].__shown, true)
+  for i = 2, #X.L.cards do ok(X.L.cards[i - 1].score >= X.L.cards[i].score, "ranked by score") end
+  b = {}
+  b["U.4.2.10"] = group({ flL = 20 }) -- one bar: flooded
+  b["U.4.2.20"] = group({ flL = 20, crowdL = 30 }) -- two
+  b["U.4.3.30"] = group({ flL = 20, crowdL = 30, floors = { a = 0.5 } }) -- three
+  b["U.4.3.40"] = group({ flL = 20, crowdL = 30, floors = { a = 0.5 }, deals = {} }) -- four: not shown
+  b["U.4.4.40"] = group({ L = 19, S = 19, flL = 10 }) -- under 20 listed: never a near miss
+  injectIdeas(b)
+  eq(#X.L.cards, 0)
+  local near = {}
+  for i, cd in ipairs(X.L.nearCards) do near[i] = cd.key .. ":" .. table.concat(cd.fails, "+") end
+  eq(table.concat(near, " "), "U.4.2.10:flooded U.4.2.20:flooded+listed U.4.3.30:flooded+sliding+listed", "fewest bars first, 3 at most")
+  local c = page().card
+  eq(c.title.__text, "No search ideas yet"); ok(c.body.__text:find("Closest:$"), c.body.__text)
+  for i = 1, 3 do eq(c.near[i].__shown, true); ok(plain(c.near[i].l1.__text) ~= "", "near miss " .. i .. ": its name") end
+  eq(plain(c.near[1].l1.__text), "Leather 10-19 · good suffixes"); eq(plain(c.near[1].l2.__text), "50% of its listings flooded")
+  X.stale = true
   steals()
 end)
 
@@ -1310,6 +1268,8 @@ T("explore_add_to_snipe: sends nothing; one search with the card's fields; a tak
   QF.db.searches = { plate() }
   fresh()
   ideas()
+  local two = function() return { ["U.4.2.30"] = group(), ["U.4.4.50"] = group({ S = 40 }) } end -- Leather 30-39, Plate 50-60
+  injectIdeas(two())
   local s0, n0 = sent(), #QF.db.searches
   setBox(page().atMost, "40"); setBox(page().minProfit, "3") -- the boxes, not the default rule
   local c = cardBy("Leather 30-39 · good suffixes")
@@ -1324,7 +1284,7 @@ T("explore_add_to_snipe: sends nothing; one search with the card's fields; a tak
   eq(s.maxPct, 0.4); eq(s.minProfit, 30000); eq(s.minEv, "Some"); eq(s.sim, QF.db.opt.sim)
   c = cardBy("Leather 30-39 · good suffixes")
   eq(plain(c.note.__text), 'Saved "Leather 30-39 good suffixes" to Snipe. Sent nothing.')
-  eq(c.badges[2].on, true, "In your searches"); eq(plain(c.add.__text), "Saved"); eq(c.add.__enabled, false)
+  eq(c.badges[1].on, true, "In your searches"); eq(plain(c.add.__text), "Saved"); eq(c.add.__enabled, false)
   click(c.add)
   eq(#QF.db.searches, n0 + 1, "a second click saves nothing")
   X.V.saved = {}
@@ -1347,16 +1307,19 @@ T("explore_add_to_snipe: sends nothing; one search with the card's fields; a tak
   QF.db.searches, X.V.saved = { plate() }, {}
   fresh()
   ideas()
+  injectIdeas(two())
   local first, name1, n1 = page().cards[1], plain(page().cards[1].name.__text), #QF.db.searches
-  eq(first.badges[2].on, false, "the first card is not covered yet: " .. shownCards())
+  eq(first.badges[1].on, false, "the first card is not covered yet: " .. shownCards())
   click(first.add); click(first.add)
   eq(#QF.db.searches, n1 + 1, "a double click saves once")
   eq(plain(page().cards[1].name.__text), name1, "the saved card keeps its place"); eq(page().cards[1].add.__enabled, false)
   X.stale = true; show() -- the next pass: by score again (both covered now)
+  ideas(); injectIdeas(two())
   ok(plain(page().cards[1].name.__text) ~= name1, "sorted again after a pass: " .. shownCards())
   QF.db.searches, X.V.saved = { plate() }, {}
   fresh()
   ideas()
+  injectIdeas(two())
   first = page().cards[1]
   eq(plain(first.name.__text), name1, "uncovered first again")
   click(first.add)
@@ -1372,6 +1335,7 @@ T("explore_edit_first: sends nothing; the editor prefilled with the From Explore
   QF.db.searches = { plate() }
   fresh()
   ideas()
+  injectIdeas({ ["U.4.2.30"] = group() }) -- one card: Leather 30-39
   local s0, n0 = sent(), #QF.db.searches
   click(cardBy("Leather 30-39 · good suffixes").edit)
   local ed = editor()
@@ -1422,19 +1386,18 @@ T("explore_states: stale at 3 days, running, no steals (both bodies, the Rare an
   G.debugprofilestop = real
   pump()
   -- no steals, some left out (two bought, the Rare axe over At most 25)
-  X.bought["9024|of the Monkey"], X.bought["9025|of the Bear"] = true, true
+  X.bought["9024|of the Monkey"] = true
   setBox(page().atMost, "25")
   eq(#X.L.steals, 0)
   eq(page().card.title.__text, "No steals in your last scan right now")
-  local g, parts = X.L.gates, {}
-  for _, k in ipairs({ { "vendor", "at the vendor price" }, { "suffix", "with a bad or average suffix" }, { "unknown", "with too little suffix data" },
-    { "flooded", "flooded" }, { "evidence", "with no resale value" } }) do
-    if (g[k[1]] or 0) > 0 then parts[#parts + 1] = g[k[1]] .. " " .. k[2] end
-  end
-  parts[#parts + 1] = ((g.price or 0) + (g.profit or 0)) .. " not cheap against resale"
-  ok((g.price or 0) > 0 and g.evidence == 1, "price and evidence among them")
-  eq(page().card.body.__text, "All " .. X.L.under .. " underpriced listings were left out: " .. table.concat(parts, ", ")
-    .. ". Show the ones left out to see why.\nRare and Epic: 1 underpriced in this scan, 0 steals (left out: 1 not cheap against resale).")
+  eq(page().card.body.__text, "All 5 underpriced listings were left out: 1 at the vendor price, 1 with a bad or average suffix, 1 with "
+    .. "too little suffix data, 1 with too little data, 1 not cheap against resale. Show the ones left out to see why.\nClosest:",
+    "the Rare and Epic line gives way to the near misses when they do not fit")
+  local nr = page().card.near
+  eq(plain(nr[1].l1.__text), "Wolfstalker Gloves of the Bear · " .. m(6000, "price") .. " · +1g 74s at resale")
+  eq(plain(nr[1].l2.__text), "too little data, too many listed, flooded", "fewest gates first, each in words")
+  eq(plain(nr[2].l1.__text), "Nightscape Tunic of the Monkey · " .. m(19500, "price") .. " · +69s 05c at resale")
+  eq(plain(nr[2].l2.__text), "over your At most, under your Min profit, too many listed"); eq(nr[3].__shown, false, "two candidates")
   ok(plain(page().footnote.__text):find("^From your last scan, %d+ min ago: some may have sold%.$"), "no Check now words with no steals")
   eq(page().leftLink.__shown, true, "the link stays")
   X.bought = {}
@@ -1451,9 +1414,8 @@ T("explore_states: stale at 3 days, running, no steals (both bodies, the Rare an
   setBox(page().atMost, "60")
   ideas()
   eq(page().card.title.__text, "No search ideas yet")
-  eq(page().card.body.__text, "An idea needs 10 of your own flips in one group within 14 days, or steals in it now (3, or 2 where it "
-    .. "sells as fast as the market). It also needs sales seen in the group, and a flooded group needs the 10 flips. Your flips in 14 "
-    .. "days: 0.\nRare and Epic: 1 underpriced in this scan, 1 steal.")
+  ok(page().card.body.__text:find("^An idea needs sales on many items of one group, bargains on 2 different days and a calm market%. "
+    .. "None qualifies in your last scans%. Your flips only rank ideas that qualify%."), page().card.body.__text)
   end)
   QF.ledger = led
   if not fine then error(err, 0) end
@@ -1462,9 +1424,10 @@ T("explore_states: stale at 3 days, running, no steals (both bodies, the Rare an
   fire("AUCTION_HOUSE_CLOSED")
   slash("ledger")
   click(tab("Explore")); pump()
-  eq(#shownRows(page().steals), 5, "the steals read")
+  eq(#shownRows(page().steals), 4, "the steals read")
   eq(strip().check.__enabled, false); eq(buyText(), "Open the Auction House")
   ideas()
+  injectIdeas({ ["U.4.2.30"] = group() })
   eq(cardBy("Leather 30-39 · good suffixes").edit.__enabled, false); eq(cardBy("Leather 30-39 · good suffixes").add.__enabled, true)
   fire("AUCTION_HOUSE_SHOW")
   click(tab("Explore")); pump()
@@ -1783,40 +1746,33 @@ T("explore_live_gates: the live judge's own class, vendor, flood, profit at the 
   -- profit at the live unit price, as a number
   arm(BEAR, { res(9002, 103, 25000, 1701), res(9002, 103, 66000, 1702) })
   local e, jd = X.V.de, X.V.de.judged
-  eq(jd.profit, Core.profit(25000, 49900, { cut = QF.db.opt.cut.F, deposit = e.dep, str = e.str })); ok(jd.profit < e.profit)
+  eq(jd.profit, jd.vd.profit, "the one judge's profit"); eq(jd.vd.x.p, 25000, "at the live unit price"); ok(jd.profit < e.profit)
+  eq(jd.base, jd.vd.V or jd.r)
   QF.snipe.target = nil
   -- the vendor floor at the live price
   arm(DEF, { res(9004, 104, 15000, 1703), res(9004, 104, 70000, 1704) }) -- 15,000 <= 1.25 x 12,670
   eq(QF.snipe.target, nil); eq(X.V.de.judged.gate, "vendor")
-  -- a live answer that otherwise passes: the entry's flood and class each keep Buy off on their own
-  local function armSet(field, value, results)
+  -- the stored facts keep Buy off on their own: the market's supply, the suffix class, the resale's evidence
+  local real = { fair = QF.fair, supply = QF.supplyOf }
+  local function armWith(fair, supply, results)
     fresh(); sel(DEF); W.time = W.time + 1; check()
-    local x = X.V.de
-    local old = x[field]
-    x[field] = value
+    QF.fair, QF.supplyOf = fair or real.fair, supply or real.supply
     local fine, err = pcall(answer, results)
-    x[field] = old
+    QF.fair, QF.supplyOf = real.fair, real.supply
     if not fine then error(err, 0) end
     runTickers()
   end
-  armSet("flooded", true, { res(9004, 104, 20000, 1705), res(9004, 104, 70000, 1706) })
-  eq(QF.snipe.target, nil); eq(X.V.de.judged.gate, "flooded"); eq(status(), "Not a steal at the live price\nIt is flooded.")
-  armSet("cls", "horrible", { res(9004, 104, 20000, 1707), res(9004, 104, 70000, 1708) })
+  local function facts(k, v) return function(...) local f = real.fair(...); if f.j then f.j[k] = v end; return f end end
+  armWith(nil, function() return { known = true, n = 30, ratio = 1.4 }, {} end, { res(9004, 104, 20000, 1705), res(9004, 104, 70000, 1706) })
+  eq(QF.snipe.target, nil); eq(X.V.de.judged.gate, "flooded")
+  ok(status():find("^Not a steal at the live price"), status())
+  armWith(facts("cls", "horrible"), nil, { res(9004, 104, 20000, 1707), res(9004, 104, 70000, 1708) })
   eq(QF.snipe.target, nil); eq(X.V.de.judged.gate, "suffix")
-  -- no resale at the live price, or only Thin evidence: not armed
-  local real = QF.fair
-  local function armWith(stub, results)
-    fresh(); sel(DEF); W.time = W.time + 1; check()
-    QF.fair = stub
-    local fine, err = pcall(answer, results)
-    QF.fair = real
-    if not fine then error(err, 0) end
-    runTickers()
-  end
-  armWith(function(...) local f = real(...); f.rIn = nil; return f end, { res(9004, 104, 20000, 1709), res(9004, 104, 70000, 1710) })
-  eq(QF.snipe.target, nil); eq(X.V.de.judged.gate, "evidence")
-  armWith(function(...) local f = real(...); f.rEv = "Thin"; return f end, { res(9004, 104, 20000, 1711), res(9004, 104, 70000, 1712) })
-  eq(QF.snipe.target, nil, "Thin: not armed")
+  armWith(function(...) local f = real.fair(...); f.rIn = nil; if f.j then f.j.r = nil end; return f end, nil,
+    { res(9004, 104, 20000, 1709), res(9004, 104, 70000, 1710) })
+  eq(QF.snipe.target, nil); eq(X.V.de.judged.gate, "evidence", "no resale")
+  armWith(facts("rEv", "Thin"), nil, { res(9004, 104, 20000, 1711), res(9004, 104, 70000, 1712) })
+  eq(QF.snipe.target, nil, "Thin: not armed"); eq(X.V.de.judged.gate, "evidence")
   -- a stack: unit prices
   arm(DEF, { { auctionID = 1713, buyoutAmount = 40000, quantity = 2, itemLink = lk(9004, nameOf(9004, 104), 104) }, res(9004, 104, 70000, 1714) })
   eq(X.V.de.judged.unit, 20000); eq(X.V.de.judged.units[1], 20000, "units are unit prices")
@@ -1909,48 +1865,7 @@ T("explore_check_again: a new Check now forgets the last answer; the listing gon
   fresh()
 end)
 
-T("explore_edges: the flood window (today never a prior day, 7 days back); the rule boxes' edges; the strip's words", function()
-  local d0, old = Core.day(SCAN_T), QF.db.h.F["9026"]
-  local keep = {}
-  for _, p in ipairs(Core.decode(old)) do if p.d >= d0 - 3 then keep[#keep + 1] = p end end
-  QF.db.h.F["9026"] = Core.encode(keep); QF.fairChanged(); fresh()
-  local e = entry("9026|of the Monkey")
-  QF.db.h.F["9026"] = old; QF.fairChanged()
-  eq(e.flooded, false, "3 prior days: not judged"); eq(e.ratio, nil); eq(e.priceRatio, nil, "3 prior days: no price ratio")
-  -- every key with 3 prior days: the cards' supply trend says too few days; with 4 it has a number
-  local function cardWords(days)
-    local h0 = {}
-    for hk, str in pairs(QF.db.h.F) do
-      h0[hk] = str
-      local t = {}
-      for _, p in ipairs(Core.decode(str)) do if p.d >= d0 - days then t[#t + 1] = p end end
-      QF.db.h.F[hk] = Core.encode(t)
-    end
-    QF.fairChanged(); fresh(); ideas()
-    local w = {}
-    for _, c in ipairs(page().cards) do if c.__shown then w[#w + 1] = plain(c.sat.__text) end end
-    for hk, str in pairs(h0) do QF.db.h.F[hk] = str end
-    QF.fairChanged(); steals()
-    return table.concat(w, " / ")
-  end
-  local w3, w4 = cardWords(3), cardWords(4)
-  ok(w3 ~= "" and not w3:find("supply %d") and w3:find("supply: too few days of data", 1, true), "3 prior days: " .. w3)
-  ok(w4:find("supply %d") and not w4:find("too few days", 1, true), "4 prior days: " .. w4)
-  fresh()
-  -- a different count on the window's first day moves the median: the 7 prior days, d0 - 7 to d0 - 1
-  local pts = Core.decode(old)
-  for _, p in ipairs(pts) do if p.d == d0 - 7 then p.n = 100 elseif p.d >= d0 - 3 and p.d < d0 then p.n = 9 end end
-  QF.db.h.F["9026"] = Core.encode(pts); QF.fairChanged(); fresh()
-  local tot = {}
-  for _, str in pairs(QF.db.h.F) do for _, p in ipairs(Core.decode(str)) do tot[p.d] = (tot[p.d] or 0) + p.n end end
-  local prior, now = {}, nil
-  for _, p in ipairs(pts) do
-    if p.d >= d0 - 7 and p.d < d0 then prior[#prior + 1] = { n = p.n, tot = tot[p.d] } elseif p.d == d0 then now = p end
-  end
-  local want = Core.supply(now.n, tot[d0], prior)
-  e = entry("9026|of the Monkey")
-  QF.db.h.F["9026"] = old; QF.fairChanged()
-  eq(#prior, 7); ok(e and e.ratio and math.abs(e.ratio - want) < 1e-9, "the 7 prior days: " .. tostring(e and e.ratio) .. " vs " .. want)
+T("explore_edges: the rule boxes' edges; the strip's words", function()
   fresh()
   -- the boxes' edges: a price exactly At most x fair and a gain exactly Min profit still count
   local x = entry("9005|0")
@@ -1965,36 +1880,19 @@ T("explore_edges: the flood window (today never a prior day, 7 days back); the r
   -- the strip: the meta line, fair value once, the class
   sel(DEF)
   eq(plain(strip().meta.__text), "Legs · Req. 50 · plate · good suffix")
-  eq(plain(strip().why.__text), "Fair value " .. m(69600, "price") .. " (12 sales).", "said once when it is the resale")
-  sel("9025|of the Bear")
-  ok(plain(strip().why.__text):find("No sales seen: from listings only.", 1, true), plain(strip().why.__text))
+  eq(plain(strip().why.__text), "Newest sale " .. m(68000, "price") .. ".", "the sale value: the newest sale, under the resale")
 end)
 
-T("explore_ideas_edges: the flood bar at 40% and 10 flips; 14 days; farmed flips; the cover share at 75%; a cosmetic armor type", function()
+T("explore_ideas_edges: 14 days; farmed flips; the cover share at 75%", function()
   fresh()
-  local led, xb, sfc4 = QF.ledger, X.b, QF.sfc.F.cls["4.5"]
+  local led, xb = QF.ledger, X.b
   local fine, err = pcall(function()
     local function flips(key, k, sellT, extra)
       local t = {}
       for i = 1, k do t[i] = { key = key, profit = 10000, sellT = sellT or NOW - DAY, house = "F", farmed = extra } end
       return t
     end
-    local function keys() local t = {} for _, cd in ipairs(X.L.cards) do t[#t + 1] = cd.key end return "," .. table.concat(t, ",") .. "," end
-    X.b = { ["U.4.2.40"] = { L = 10, S = 10, flL = 4, items = {} } } -- exactly 40% on flooded items; 2 steals now
-    QF.ledger = function() return { flips = flips("9024:b100", 9) } end
-    setBox(page().atMost, "60")
-    ok(not keys():find(",U.4.2.40,", 1, true), "40% flooded and 9 flips: hidden")
-    QF.ledger = function() return { flips = flips("9024:b100", 10) } end
-    setBox(page().atMost, "60")
-    ok(keys():find(",U.4.2.40,", 1, true), "10 flips: shown")
-    -- steals alone (2 now, no flips): only where the group sells at least at the market's rate
-    X.b = { ["U.4.2.40"] = { L = 10, S = 1, flL = 0, items = {} } }
-    QF.ledger = function() return { flips = {} } end
-    setBox(page().atMost, "60")
-    ok(not keys():find(",U.4.2.40,", 1, true), "2 steals, selling under the market's rate: hidden")
-    X.b["U.4.2.40"].S = 10
-    setBox(page().atMost, "60")
-    ok(keys():find(",U.4.2.40,", 1, true), "2 steals, selling faster than the market: shown")
+    X.b, X.mL, X.mS, X.held = { ["U.4.2.40"] = group() }, 1000, 500, {}
     QF.ledger = function() return { flips = flips("9024:b100", 1, NOW - 14.5 * DAY) } end
     setBox(page().atMost, "60")
     eq(X.L.flips, 0, "a flip 14.5 days ago is not counted")
@@ -2002,7 +1900,7 @@ T("explore_ideas_edges: the flood bar at 40% and 10 flips; 14 days; farmed flips
     setBox(page().atMost, "60")
     eq(X.L.flips, 0, "a farmed flip is not counted")
     -- the cover share: 3 of 4 evidence listings found is covered, 2 of 4 is not
-    X.b = { ["U.4.2.30"] = { L = 10, S = 10, flL = 0, items = {} } }
+    X.b = { ["U.4.2.30"] = group() }
     local fl = {}
     for _, k in ipairs({ "9001:b100", "9002:b103", "9014:b100", "9014:b103" }) do for _, f in ipairs(flips(k, 3)) do fl[#fl + 1] = f end end
     QF.ledger = function() return { flips = fl } end
@@ -2016,19 +1914,72 @@ T("explore_ideas_edges: the flood bar at 40% and 10 flips; 14 days; farmed flips
     s.ilvlMin = 43
     setBox(page().atMost, "60")
     eq(cover(), nil, "2 of 4: not covered")
-    -- a cosmetic armor type (sub 5) is no search idea, whatever its class
-    QF.setItem(9031, { class = 4, sub = 5, inv = 5, q = 2, req = 52, ilvl = 57, vendor = 1000 })
-    QF.sfc.F.cls["4.5"] = { ["of the Monkey"] = "good" }
-    X.b = { ["U.4.5.50"] = { L = 10, S = 10, flL = 0, items = {} } }
-    QF.ledger = function() return { flips = flips("9031:b100", 12) } end
-    setBox(page().atMost, "60")
-    ok(not keys():find(",U.4.5.50,", 1, true), "no cosmetic bucket")
   end)
-  QF.ledger, X.b, QF.sfc.F.cls["4.5"] = led, xb, sfc4
+  QF.ledger, X.b = led, xb
   QF.db.searches = { plate() }
-  QF.db.items[9031] = nil; QF.loadItems()
   if not fine then error(err, 0) end
   fresh()
+end)
+
+T("explore_v31_steal: a similar item's sale makes a steal; a suffix-less key only by its own sale", function()
+  local sales0, t = QF.db.sales.F, {}
+  for k, v in pairs(sales0) do t[k] = v end
+  W.items[9027] = { name = "Wolfstalker Breeches", class = 4, sub = 2, inv = 7, req = 43, ilvl = 48, vendor = 1500 }
+  W.items[9028] = { name = "Stormforged Cleaver", class = 2, sub = 1, inv = 17, req = 55, ilvl = 60, vendor = 6000 }
+  QF.setItem(9027, { class = 4, sub = 2, inv = 7, q = 2, req = 43, ilvl = 48, vendor = 1500 })
+  QF.setItem(9028, { class = 2, sub = 1, inv = 17, q = 3, req = 55, ilvl = 60, vendor = 6000 })
+  t["9024"], t["9019"] = nil, nil -- their own sales gone; the same suffix (or none) sold on a similar item
+  t["9027"], t["9028"] = sales({ { 1, 40000, 100, 2 } }), sales({ { 1, 30000, nil, 1 } })
+  QF.db.sales.F = t
+  local fine, err = pcall(function()
+    QF.fairChanged(); fresh()
+    local e = entry("9024|of the Monkey")
+    eq(e.gate, nil, "the Monkey sold on similar legs: a steal"); eq(e.x.V, 39900)
+    local z = entry("9019|0").x
+    ok(z.V and z.V > 30000, "a suffix-less key: its own sales only (your flips), never the similar cleaver's 3g: " .. tostring(z.V))
+  end)
+  QF.db.sales.F = sales0
+  QF.db.items[9027], QF.db.items[9028], W.items[9027], W.items[9028] = nil, nil, nil, nil
+  QF.loadItems(); QF.fairChanged(); X.stale = true; fresh()
+  if not fine then error(err, 0) end
+  eq(entry("9024|of the Monkey").gate, nil); eq(entry("9019|0").gate, nil, "back by its own sale")
+end)
+
+T("explore_v31_gateof: an entry passing the box-free gates is judged again with the boxes, no error; e.v stays fair value", function()
+  fresh()
+  local e = entry(DEF)
+  eq(e.gate0, nil); local v = e.v
+  setBox(page().atMost, "10")
+  eq(e.gate, "price"); eq(e.v, v, "fair value, not the sale value")
+  setBox(page().minProfit, "9")
+  eq(e.gate, "price", "the first failing gate")
+  setBox(page().atMost, "60")
+  eq(e.gate, "profit")
+  setBox(page().minProfit, "1")
+  eq(e.gate, nil)
+end)
+
+T("explore_waits_market: no pass until QF.onMarket; QF.sfc comes from Data's job with Explore never opened", function()
+  click(tab("Snipe"))
+  QF.sup.F, QF.sfc.F = nil, nil
+  QF.fire(QF.onScanDone) -- Data's keys job, then its market phases; the Explore tab is not shown
+  pump()
+  eq(QF.jobRunning(), false); eq(QF.sfc.F and QF.sfc.F.t, QF.db.snap.F.t, "the classes from Data's job")
+  eq(QF.sup.F and QF.sup.F.t, QF.db.snap.F.t, "the supply memo too")
+  local ready = QF.marketReady
+  QF.marketReady = function() return false end
+  X.stale = true
+  local fine, err = pcall(function()
+    click(tab("Explore")); pump()
+    ok(X.state ~= "running" or X.done == 0, "no unit while the market is not ready")
+    eq(page().card.title.__text, "Reading your last scan")
+  end)
+  QF.marketReady = ready
+  if not fine then error(err, 0) end
+  QF.fire(QF.onMarket)
+  pump()
+  eq(X.state, "done", "the pass ran after QF.onMarket")
+  steals()
 end)
 
 T("explore frames are made once: refreshes, sections, the link and the boxes create nothing", function()

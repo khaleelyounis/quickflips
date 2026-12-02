@@ -2,10 +2,11 @@ local _, ns = ...
 local QF, Core = ns.QF, ns.Core
 local ui = QF.ui
 
--- The Explore tab (docs/V3_EXPLORE_SPEC.md): Steals and Search ideas from the whole last scan. A time-sliced job reads
--- the snapshot into suffix classes, supply and entries (one per item + suffix name: its cheapest other listing at or
--- under QF.fair with Some evidence or better); the rule boxes turn them into steals (Core.stealGate on the resale value)
--- and the left-out, and the steals and your flips into search-idea cards. Everything here reads saved data and sends
+-- The Explore tab (docs/V3_EXPLORE_SPEC.md, docs/V31_SPEC.md 11-12): Steals and Search ideas from the whole last scan. A
+-- time-sliced job, after Data.lua's market phases (QF.sfc, QF.sup), reads the snapshot into entries (one per item +
+-- suffix name: its cheapest other listing at or under QF.fair with Some evidence or better) and the idea groups' counts;
+-- the rule boxes turn the entries into steals (the one judge, QF.verdict) and the left-out, and the groups that pass
+-- Core.ideaBars into search-idea cards. Everything here reads saved data and sends
 -- nothing, but Check now (QF.openDeal: 1 item search), Buy (UI.lua's one Buy button) and Scan now (QF.startScan).
 -- UI.lua builds the panel and calls ui.buildExplore once; a refresh only sets values.
 local C, FONTS, NONE = ui.C, ui.FONTS, {}
@@ -15,9 +16,10 @@ local EVN = { Thin = 1, Some = 2, Solid = 3 }
 
 -- X: the session's pass (never saved), docs/V3_EXPLORE_SPEC.md 14. state idle | running | done; entries (7.3), byId[id]
 -- = its entries, names[id] = its base name, bySim[similar-items group] = { [id] = true }, dirty = { [sim group or id] =
--- true }, tot[d] / sup[id][d] (6.1), fl (flood memo), b (idea buckets: L, S, flL, items), mL / mS (the market), bought.
-local X = { state = "idle", entries = {}, byId = {}, names = {}, bySim = {}, dirty = {}, total = 0, done = 0, tot = {}, sup = {},
-  fl = {}, b = {}, mL = 0, mS = 0, bought = {} }
+-- true }, b (idea groups' counts, docs/V31_SPEC.md 12.2), mL / mS (the groups' listings and seen sales), held (the days
+-- with a seen sale), bought.
+local X = { state = "idle", entries = {}, byId = {}, names = {}, bySim = {}, dirty = {}, total = 0, done = 0, b = {}, mL = 0,
+  mS = 0, held = {}, bought = {} }
 QF.explore = X
 
 local function m(c, mode) return QF.money(c, mode or "table") end
@@ -27,31 +29,29 @@ local function ideaName(e) return (X.names[e.id] or ("Item " .. e.id)) .. (e.sfx
 local function factsOf(id) return QF.factsFor(id, nil, nil, true) end
 local function short(name) return ((name or ""):gsub("^of the ", ""):gsub("^of ", "")) end
 
--- Pool words (12.3) and a search idea's bucket (10.1) ------------------------------------------------------------------
-local POOLW = { ["4.1"] = "cloth", ["4.2"] = "leather", ["4.3"] = "mail", ["4.4"] = "plate", ["4.6"] = "shields",
-  ["4.0"] = "jewelry & other", ["W.1H"] = "one-handed weapons", ["W.2H"] = "two-handed weapons", ["W.staff"] = "staves",
-  ["W.ranged"] = "ranged weapons", ["W.wand"] = "wands" }
+-- Pool words (12.3) and a search idea's group (docs/V31_SPEC.md 12.1) --------------------------------------------------
 local SEARCHW = { ["W.1H"] = "1H weapons", ["W.2H"] = "2H weapons", ["W.staff"] = "Staves", ["W.ranged"] = "Ranged weapons", ["W.wand"] = "Wands" }
-local function poolWord(pool) return POOLW[pool] or "armor" end
+local poolWord = QF.poolWord
 
+-- Uncommon: "U.<pool>.<lo>", good suffixes only; Rare: "R.<pool>.<lo>" (armor types outside TYPE_NAMES in "4.0"), any
+-- suffix; Epic: "E.armor" / "E.weapons".
 local function bucketOf(fx, name)
   if not (fx.class == 2 or fx.class == 4) then return nil end
-  if fx.q == 4 then return "E" end -- Epic gear, any level
-  local lo = Core.reqBand10(fx.req)
-  if not lo then return nil end
-  if fx.q == 3 then return "R." .. fx.class .. "." .. lo end
-  if fx.q ~= 2 then return nil end
-  local pool = Core.sfxPool(fx.class, fx.sub)
-  if not pool or (fx.class == 4 and not Core.TYPE_NAMES[fx.sub]) then return nil end
+  if fx.q == 4 then return fx.class == 4 and "E.armor" or "E.weapons" end
+  local lo, pool = Core.reqBand10(fx.req), Core.sfxPool(fx.class, fx.sub)
+  if not (lo and pool) then return nil end
+  local typed = fx.class == 2 or Core.TYPE_NAMES[fx.sub] ~= nil
+  if fx.q == 3 then return "R." .. (typed and pool or "4.0") .. "." .. lo end
+  if fx.q ~= 2 or not typed then return nil end
   if QF.sfxClassOf(X.house, fx.class, fx.sub, name) ~= "good" then return nil end
   return "U." .. pool .. "." .. lo
 end
--- A bucket key back to its parts: kind (U, R, E), pool or class, lo, hi.
+-- A group key back to its parts: kind (U, R, E), pool (E: "armor" or "weapons"), lo, hi.
 local function parseBucket(k)
-  if k == "E" then return "E" end
   local kind, a, lo = k:match("^(%u)%.(.+)%.(%d+)$")
+  if not kind then return "E", k:match("^E%.(%a+)$") end
   lo = tonumber(lo)
-  return kind, kind == "R" and tonumber(a) or a, lo, lo and select(2, Core.reqBand10(lo))
+  return kind, a, lo, select(2, Core.reqBand10(lo))
 end
 
 -- The job (7) --------------------------------------------------------------------------------------------------
@@ -68,31 +68,57 @@ end
 
 local function mark(set, k, id) set[k] = set[k] or {}; set[k][id] = true end
 
--- An item's supply now against its 7 prior days (6.2): ratio, flooded, priceRatio; memoized per pass.
-local function flood(id)
-  local x = X.fl[id]
-  if x then return x[1], x[2], x[3] end
-  local s, d0 = X.sup[id], X.d0
-  local now = s and s[d0]
-  local r, f, pr
-  if now then
-    local prior, meds = {}, {}
-    for d = d0 - 7, d0 - 1 do
-      local p = s[d]
-      if p and (X.tot[d] or 0) > 0 then
-        prior[#prior + 1] = { n = p.n, tot = X.tot[d] }
-        if p.med and p.med > 0 then meds[#meds + 1] = p.med end
+-- A group's counts on a whole pass (docs/V31_SPEC.md 12.2) from one item's names: order = decode's { name, others, mine }.
+local function countGroups(fx, hk, order, c)
+  local house, today, I = X.house, X.today, Core.IDEA
+  local keys, s0 = QF.itemKeys(tonumber(hk), c), QF.supplyOf(house, hk) or NONE
+  local net = 1 - (QF.db.opt.cut[house] or 0.05)
+  local names, raw = {}, {}
+  for _, r in ipairs(order) do names[r.name] = r end
+  for name in pairs(keys) do names[name] = names[name] or false end -- a sold-out name too: its sales count
+  for _, s in ipairs(Core.salesList(QF.db.sales[house][hk], today)) do -- raw: the cheap sales are the bargains
+    local name = s.g == "0" and "0" or QF.sfxName(s.g)
+    if name then raw[name] = raw[name] or {}; table.insert(raw[name], s) end
+  end
+  for name, r in pairs(names) do
+    local k = bucketOf(fx, name)
+    if k then
+      local b = X.b[k]
+      if not b then
+        b = { key = k, L = 0, S = 0, skeys = 0, sdays = {}, flL = 0, crowdL = 0, deals = {}, items = {}, floors = {} }
+        X.b[k] = b
+      end
+      local n, seen, S, s7 = r and (#r.others + r.mine) or 0, {}, 0, 0
+      for _, o in ipairs((keys[name] or NONE).outs or NONE) do
+        local d = Core.day(o.t)
+        if o.out == "seen" and d > today - 14 and not seen[d .. ":" .. o.ask] then
+          seen[d .. ":" .. o.ask], S = d, S + 1
+          if d > today - 7 then s7 = s7 + 1 end
+          b.sdays[d], X.held[d] = true, true
+        end
+      end
+      b.L, b.S, b.skeys = b.L + n, b.S + S, b.skeys + (S > 0 and 1 or 0)
+      X.mL, X.mS = X.mL + n, X.mS + S
+      if s0.flooded then b.flL = b.flL + n end
+      if Core.crowdedKey(fx.q, n, s7) then b.crowdL = b.crowdL + n end
+      b.items[hk], b.floors[hk] = true, s0.floorR
+      if r and #r.others >= I.snipeCopies then -- bargains: a seen sale well under the cheapest other copy now
+        local floor = math.huge
+        for _, p in ipairs(r.others) do floor = math.min(floor, p) end
+        local got, keep = {}, math.floor(floor * net)
+        for _, s in ipairs(raw[name] or NONE) do
+          if not got[s.d .. ":" .. s.p] and s.p <= I.snipePct * floor and keep - s.p >= I.dealProfit then
+            got[s.d .. ":" .. s.p] = true
+            b.deals[#b.deals + 1] = { d = s.d, profit = keep - s.p }
+          end
+        end
       end
     end
-    r, f = Core.supply(now.n, X.tot[d0], prior)
-    if #meds >= 4 and now.med then pr = now.med / Core.medianRaw(meds) end
   end
-  X.fl[id] = { r, f or false, pr }
-  return r, f or false, pr
 end
 
--- The first unit of an item: its listings by suffix name, yours marked as keysOf does; on a whole pass the bucket
--- counts (10.2).
+-- The first unit of an item: its listings by suffix name, yours marked as keysOf does; on a whole pass the groups'
+-- counts.
 local function decode(j, hk)
   local id = tonumber(hk)
   if not id then return end -- pets: their search needs a species ItemKey the snapshot lacks
@@ -124,40 +150,17 @@ local function decode(j, hk)
   X.names[id] = QF.db.names[id] or C_Item.GetItemInfo(id) -- the scan's saved name first: no cache needed
   local sim = Core.simGroup(fx.class, fx.sub, fx.inv, fx.q)
   if sim then mark(X.bySim, sim, id) end
-  if j.full and (fx.class == 2 or fx.class == 4) then -- listings and seen sales per bucket and for the market
-    local keys, _, fl = QF.itemKeys(id, j.c), flood(id)
-    local function at(k)
-      local b = X.b[k] or { L = 0, S = 0, flL = 0, items = {} }
-      X.b[k] = b
-      return b
-    end
-    for _, r in ipairs(order) do -- listings: the names listed now
-      local n = #r.others
-      if n > 0 then
-        X.mL = X.mL + n
-        local k = bucketOf(fx, r.name)
-        if k then
-          local b = at(k)
-          b.L, b.flL = b.L + n, b.flL + (fl and n or 0)
-          b.items[id] = true
-        end
-      end
-    end
-    for name, key in pairs(keys) do -- seen sales: every name, a sold-out one too (sales empty a name's listings)
-      local seen = 0
-      for _, o in ipairs(key.outs or NONE) do if o.out == "seen" then seen = seen + 1 end end
-      if seen > 0 then
-        X.mS = X.mS + seen
-        local k = bucketOf(fx, name)
-        if k then local b = at(k); b.S = b.S + seen end
-      end
-    end
-  end
+  if j.full and (fx.class == 2 or fx.class == 4) then countGroups(fx, hk, order, j.c) end
   j.cur = { hk = hk, id = id, fx = fx, names = order, i = 0 }
 end
 
+local F = {} -- maxPct, minProfit (copper): the At most and Min profit boxes
+-- The boxes as the judge's rule (7.5): QF.gateWords names them At most and Min profit.
+local function boxRule() return { maxPct = F.maxPct, minProfit = F.minProfit, minEv = "Some", src = "explore" } end
+
 -- One item + suffix name (7.3): its fair value and resale at its cheapest other listing; an entry when that is a
--- candidate.
+-- candidate, judged by the one judge (QF.verdict) under the boxes: e.vd, its facts e.x, e.base and e.profit against
+-- the base; e.gate0 = the first gate the boxes can't change.
 local function judgeName(j, it, nm)
   local others = nm.others
   if #others == 0 then return end -- only yours
@@ -174,11 +177,14 @@ local function judgeName(j, it, nm)
     n = #others, mine = nm.mine, v = f.v, ev = f.ev, dep = dep, str = str, st = f.st, class = fx.class, sub = fx.sub, inv = fx.inv,
     q = fx.q, req = fx.req, ilvl = fx.ilvl, vendor = fx.vendor, r = f.r, rTerm = f.rTerm, rIn = f.rIn, rEv = f.rEv }
   e.gain = Core.profit(0, f.v, o)
-  e.profit = e.r and Core.profit(e.p, e.r, o) -- never with a nil value
   e.cls = QF.sfxClassOf(X.house, fx.class, fx.sub, nm.name)
-  e.ratio, e.flooded, e.priceRatio = flood(it.id)
-  e.gate0 = Core.stealGate({ p = e.p, r = e.r, profit = e.profit, rEv = e.rEv, cls = e.cls, q = e.q, vendor = e.vendor,
-    flooded = e.flooded, maxPct = math.huge, minProfit = -math.huge }) -- the rule-free gates
+  e.vd = QF.verdict(e.p, f, boxRule(), c, fx.vendor)
+  local x = e.vd.x
+  e.x, e.V, e.base, e.profit = x, x.V, x.base, e.vd.profit
+  local mp, mn = x.maxPct, x.minProfit
+  x.maxPct, x.minProfit = nil, nil
+  e.gate0 = Core.stealGate(x) -- without the boxes
+  x.maxPct, x.minProfit = mp, mn
   e.bucket = bucketOf(fx, nm.name)
   if j.full then X.entries[#X.entries + 1] = e end -- a dirty run's go in at its end (UNIT.show)
   j.byId[it.id] = j.byId[it.id] or {}
@@ -188,7 +194,7 @@ end
 
 local UNIT = {}
 
-function UNIT.start(j) -- a whole pass: classes, classify, supply, items, show
+function UNIT.start(j) -- a whole pass: items, show (Data.lua's market phases ran first: QF.marketReady)
   local db, house = QF.db, QF.house()
   local snap = db.snap[house]
   if X.snapT ~= snap.t or X.house ~= house then -- another snapshot: what was bought from the old one, and Buy, end here
@@ -197,72 +203,12 @@ function UNIT.start(j) -- a whole pass: classes, classify, supply, items, show
   end
   X.house, X.snapT, X.n, X.simX, X.today, X.at, X.d0 = house, snap.t, snap.n, db.opt.sim, QF.today(), QF.now(), Core.day(snap.t)
   X.entries, X.byId, X.names, X.bySim, X.dirty = {}, {}, {}, {}, {}
-  X.tot, X.sup, X.fl, X.b, X.mL, X.mS = {}, {}, {}, {}, 0, 0
+  X.b, X.mL, X.mS, X.held = {}, 0, 0, {}
   X.noName, X.noFacts, X.keys, X.stale = 0, 0, 0, nil
-  j.snap, j.keys, j.k, j.new, j.byId, j.pools, j.ci = snap, {}, 0, {}, X.byId, {}, 0
+  j.snap, j.keys, j.k, j.new, j.byId = snap, {}, 0, {}, X.byId
   for hk in pairs(snap.i) do j.keys[#j.keys + 1] = hk end
-  j.hkeys, j.hi = {}, 0
-  for hk in pairs(db.h[house]) do j.hkeys[#j.hkeys + 1] = hk end
-  X.total, X.done = 2 * #j.keys + #j.hkeys, 0
-  j.phase = "classes"
-end
-
-function UNIT.classes(j) -- one snapshot item: its ask samples and sale ratios into its pool (5.2)
-  j.ci = j.ci + 1
-  local hk = j.keys[j.ci]
-  if not hk then
-    j.plist, j.pi = {}, 0
-    for pool in pairs(j.pools) do j.plist[#j.plist + 1] = pool end
-    j.sfc = { t = j.snap.t, cls = {}, why = {} }
-    QF.sfc[X.house] = j.sfc
-    j.phase = "classify"
-    return
-  end
-  X.done = X.done + 1
-  local id = tonumber(hk)
-  local fx = id and factsOf(id)
-  local pool = fx and fx.class and Core.sfxPool(fx.class, fx.sub)
-  if not pool then return end
-  local str = j.snap.i[hk]
-  local med = Core.median(Core.snapPrices(str))
-  if not med or med <= 0 then return end
-  local P = j.pools[pool] or {}
-  j.pools[pool] = P
-  local function at(name) local x = P[name] or { f = {}, r = {} }; P[name] = x; return x end
-  for name, ratio in pairs(Core.sfxSamples(Core.snapDecode(str), med, QF.sfxName)) do table.insert(at(name).f, ratio) end
-  for _, s in ipairs(Core.salesList(QF.db.sales[X.house][hk], X.today)) do
-    local name = s.g ~= "0" and QF.sfxName(s.g)
-    if name then table.insert(at(name).r, s.p / med) end
-  end
-end
-
-function UNIT.classify(j) -- one pool: its suffix classes (5.3, 5.4)
-  j.pi = j.pi + 1
-  local pool = j.plist[j.pi]
-  if not pool then j.phase = "supply"; return end
-  local cls, why = {}, {}
-  for name, x in pairs(j.pools[pool]) do
-    local ns, sr, factor, nf = #x.r, Core.medianRaw(x.r), Core.sfxFactor(x.f), #x.f
-    cls[name], why[name] = Core.sfxClass(ns, sr, factor, nf), { ns = ns, sr = sr, factor = factor, nf = nf }
-  end
-  j.sfc.cls[pool], j.sfc.why[pool] = cls, why
-end
-
-function UNIT.supply(j) -- one history key: the window's totals and its own points (6.1)
-  j.hi = j.hi + 1
-  local hk = j.hkeys[j.hi]
-  if not hk then j.phase = "items"; return end
-  X.done = X.done + 1
-  local d0, id = X.d0, tonumber(hk)
-  for _, p in ipairs(Core.decode(QF.db.h[X.house][hk])) do
-    if p.d >= d0 - 7 and p.d <= d0 then
-      X.tot[p.d] = (X.tot[p.d] or 0) + p.n
-      if id then
-        X.sup[id] = X.sup[id] or {}
-        X.sup[id][p.d] = { n = p.n, med = p.med }
-      end
-    end
-  end
+  X.total, X.done = #j.keys, 0
+  j.phase = "items"
 end
 
 function UNIT.dirty(j) -- the items of every dirty group again, with a fresh ctx and memo; the old rows stay till its end
@@ -335,10 +281,11 @@ local function valid()
     and X.today == QF.today() and QF.now() - (X.at or 0) < H3
 end
 
--- At a show: a new pass when this one no longer holds, else the dirty groups.
+-- At a show: a new pass when this one no longer holds, else the dirty groups; none before the market phases end
+-- (QF.onMarket starts it then).
 local function ensure()
   local snap = snapNow()
-  if not (snap and Core.snapFresh(snap, QF.today())) then return end
+  if not (snap and Core.snapFresh(snap, QF.today())) or not QF.marketReady(QF.house()) then return end
   if not valid() then return UNIT.restart("start") end
   if J then return end
   if next(X.dirty) then return UNIT.restart("dirty") end
@@ -361,9 +308,9 @@ QF.onScanDone(function()
   if shown() then ensure(); refresh() end
 end)
 QF.onLive(markDirty)
+QF.onMarket(function() if shown() then ensure(); refresh() end end)
 
 -- The rule and the lists (8, 10) ----------------------------------------------------------------------------------
-local F = {} -- maxPct, minProfit (copper): the At most and Min profit boxes
 -- V: section, showLeft, sel[list] = the selected key, saved[card key] = the search name; d / de: Check now's request and
 -- its entry; buying / failed: Buy's request; bought = { e, amt }; note: the footnote's Busy words.
 local V = { section = "steals", sel = {}, saved = {} }
@@ -375,9 +322,11 @@ local function resetRule()
   F.maxPct, F.minProfit = r.maxPct, math.floor(r.minProfit / 10000) * 10000 -- the box shows whole gold
 end
 
+-- An entry's first gate under the boxes now: a gate before price stands; else the boxes judge it again.
 local function gateOf(e)
-  return e.gate0 or Core.stealGate({ p = e.p, r = e.r, profit = e.profit, rEv = e.rEv, cls = e.cls, q = e.q, vendor = e.vendor,
-    flooded = e.flooded, maxPct = F.maxPct, minProfit = F.minProfit })
+  if e.gate0 and Core.GATE_AT[e.gate0] < Core.GATE_AT.price then return e.gate0 end
+  e.x.maxPct, e.x.minProfit = F.maxPct, F.minProfit
+  return Core.stealGate(e.x)
 end
 local function underFair(e) return e.p <= F.maxPct * e.v and e.gain - e.p >= F.minProfit end
 
@@ -403,37 +352,28 @@ local function searchQs()
   return qs
 end
 
--- The supply trend of a bucket's items (6.3): now (index on d0) and every window day's index; nil without 4 prior days.
-local function trend(items)
-  local d0, shares = X.d0, {}
-  for d = d0 - 7, d0 do
-    local tot = X.tot[d]
+-- A group's shares of the market by day (12.2) from QF.sup, d1 - 7 .. d0; and d0, d1.
+local function sharesOf(items)
+  local m0, sh = QF.sup[X.house] or NONE, {}
+  local d0 = m0.d0 or X.d0
+  for d = (m0.d1 or d0) - 7, d0 do
+    local tot = m0.tot and m0.tot[d]
     if tot and tot > 0 then
       local n = 0
-      for id in pairs(items) do local p = X.sup[id] and X.sup[id][d]; if p then n = n + p.n end end
-      shares[d] = n / tot
+      for hk in pairs(items) do local p = m0.s[hk] and m0.s[hk][d]; if p then n = n + p.n end end
+      sh[d] = n / tot
     end
   end
-  local prior = {}
-  for d = d0 - 7, d0 - 1 do if shares[d] then prior[#prior + 1] = shares[d] end end
-  local usual = #prior >= 4 and shares[d0] and Core.medianRaw(prior)
-  if not usual or usual <= 0 then return nil end
-  local days = {}
-  for d = d0 - 7, d0 do if shares[d] then days[#days + 1] = shares[d] / usual end end
-  return shares[d0] / usual, days
-end
-local function pricesOf(items)
-  local r = {}
-  for id in pairs(items) do local _, _, pr = flood(id); if pr then r[#r + 1] = pr end end
-  return Core.medianRaw(r)
+  return sh, d0, m0.d1
 end
 
--- Every search idea's card (10): buckets from the steals now and your flips of the last 14 days at this house.
+-- Every group's bars (docs/V31_SPEC.md 12.3; its deals are its bargains and its steals now); the passing ones ranked
+-- (12.4), at most 5; the closest failing ones with 20+ listings for the empty card (12.6).
 local function makeCards()
   local now, B = QF.now(), {}
   local function at(k)
     local b = B[k]
-    if not b then b = { key = k, U = 0, flips = 0, profits = {}, ev = {}, evList = {} }; B[k] = b end
+    if not b then b = { key = k, U = 0, flips = 0, profits = {}, steals = {}, ev = {}, evList = {} }; B[k] = b end
     return b
   end
   local function evAdd(b, id, sfx, x) -- the card's evidence: distinct item + suffix, as Core.searchFinds reads a listing
@@ -448,6 +388,7 @@ local function makeCards()
     if e.bucket then
       local b = at(e.bucket)
       b.U, b.profits[#b.profits + 1] = b.U + 1, e.profit
+      b.steals[#b.steals + 1] = { d = X.d0, profit = e.profit }
       evAdd(b, e.id, e.sfx, e)
     end
   end
@@ -469,14 +410,26 @@ local function makeCards()
   L.flips = n
   local days = math.max(1, math.min(14, oldest and (now - oldest) / 86400 or 1)) -- one value for the house
   local mST = X.mL > 0 and X.mS / X.mL or 0
-  local list, qs = {}, nil
-  for k, b in pairs(B) do
-    local xb = X.b[k] or { L = 0, S = 0, flL = 0, items = {} }
-    local score, ok, parts = Core.ideaScore({ U = b.U, flips = b.flips, profits = b.profits, L = xb.L, S = xb.S, flL = xb.flL }, mST, days)
-    local w = mST > 0 and parts.st / mST or 0
-    -- the flood bar: a flooded group needs your own flips; the steals-only bar: without 10 flips, 3 steals now or a
-    -- group that sells at least at the market's rate
-    if ok and (parts.flood < 0.4 or b.flips >= 10) and (b.flips >= 10 or b.U >= 3 or w >= 1) then
+  local held = 0
+  for _ in pairs(X.held) do held = held + 1 end
+  local need = Core.needDays(held)
+  local list, near, qs = {}, {}, nil
+  for k, xb in pairs(X.b) do
+    local b = at(k)
+    local sh, d0, d1 = sharesOf(xb.items)
+    local cd = { key = k, S = xb.S, skeys = xb.skeys, sdays = xb.sdays, L = xb.L, flL = xb.flL, crowdL = xb.crowdL, deals = {},
+      items = xb.items, sh = sh, d0 = d0, U = b.U, flips = b.flips, days = days, mST = mST, need = need }
+    for _, d in ipairs(xb.deals) do cd.deals[#cd.deals + 1] = d end
+    for _, d in ipairs(b.steals) do cd.deals[#cd.deals + 1] = d end
+    cd.ratio0, cd.growth0 = Core.groupTrend(sh, d0)
+    if d1 then cd.ratio1, cd.growth1 = Core.groupTrend(sh, d1) end
+    local fl = {}
+    for _, r in pairs(xb.floors) do fl[#fl + 1] = r end
+    cd.floorMed = Core.medianRaw(fl)
+    local ok, fails = Core.ideaBars(cd, mST, need)
+    cd.fails = fails
+    if ok then
+      cd.score, cd.parts = Core.ideaScore({ U = b.U, flips = b.flips, profits = b.profits, L = xb.L, S = xb.S, flL = xb.flL }, mST, days)
       qs = qs or searchQs()
       local best, by = 0, nil
       for _, q in ipairs(qs) do
@@ -485,15 +438,24 @@ local function makeCards()
         local share = #b.evList > 0 and found / #b.evList or 0
         if share > best then best, by = share, q.s end
       end
-      list[#list + 1] = { key = k, score = score, parts = parts, U = b.U, flips = b.flips, days = days, L = xb.L, S = xb.S,
-        flL = xb.flL, items = xb.items, mST = mST, cover = best >= 0.75 and { s = by, share = best } or nil }
+      cd.cover = best >= 0.75 and { s = by, share = best } or nil
+      list[#list + 1] = cd
+    elseif xb.L >= 20 then
+      near[#near + 1] = cd
     end
   end
   table.sort(list, function(a, b)
     if (a.cover ~= nil) ~= (b.cover ~= nil) then return b.cover ~= nil end -- uncovered first
     if a.score ~= b.score then return a.score > b.score end
+    if a.S ~= b.S then return a.S > b.S end
     return a.key < b.key
   end)
+  table.sort(near, function(a, b)
+    if #a.fails ~= #b.fails then return #a.fails < #b.fails end
+    if a.S ~= b.S then return a.S > b.S end
+    return a.key < b.key
+  end)
+  L.nearCards = { near[1], near[2], near[3] }
   local cards, keys = {}, {}
   if V.pin then -- after Add to Snipe: the same cards in the same places, so a double click saves once (10.6)
     local byKey = {}
@@ -503,7 +465,7 @@ local function makeCards()
       cards[i] = byKey[c.key]
     end
   end
-  if #cards == 0 then for i = 1, math.min(5, #list) do cards[i] = list[i] end end
+  if #cards == 0 then for i = 1, math.min(Core.IDEA.max, #list) do cards[i] = list[i] end end
   for i, c in ipairs(cards) do keys[i] = c.key end
   table.sort(keys)
   local sig = table.concat(keys, ",")
@@ -535,46 +497,53 @@ local function refilter()
   end)
   L.steals, L.left, L.gates, L.under, L.rare, L.rareSteals = steals, left, gates, #steals + #left, rare, rareSteals
   L.rareGates, L.ruleOnly = rareGates, ruleOnly
+  -- near misses (docs/V31_SPEC.md 11.4): past reading .. unknown, a sale value or a deal on the resale, some profit
+  local near, mp = {}, F.maxPct > 0 and F.maxPct or 1
+  for _, e in ipairs(left) do
+    e.x.maxPct, e.x.minProfit = F.maxPct, F.minProfit
+    local all = Core.stealGate(e.x, true)
+    if Core.GATE_AT[all[1]] > Core.GATE_AT.unknown and e.r and (e.profit or 0) > 0
+      and (e.V or (e.p <= mp * e.r and e.profit >= F.minProfit)) then
+      e.fails, near[#near + 1] = all, e
+    end
+  end
+  table.sort(near, function(a, b)
+    if #a.fails ~= #b.fails then return #a.fails < #b.fails end
+    if a.profit ~= b.profit then return a.profit > b.profit end
+    return a.key < b.key
+  end)
+  L.near = { near[1], near[2], near[3] }
   if V.showLeft then sortLeft() else L.leftSorted = left end
   makeCards()
 end
 
 -- Words ------------------------------------------------------------------------------------------------------------
-local function salesNote(t) return " (" .. plural(t.ns or 0, "sale") .. (t.salesFrom == "similar" and ", similar items" or "") .. ")" end
--- A resale term in words (4.5): t is the entry's rIn (or a live copy), sfx its suffix name.
-local function termWords(term, t, sfx)
-  if not t then return "no resale value with enough data" end
-  if term == "sales" then return "sells for " .. m(math.floor(t.sale), "price") .. salesNote(t) end
-  if term == "next" then return "next copy lists at " .. m(t.next, "price") end
-  if term == "better" then return short(t.betterName) .. " version lists at " .. m(t.better, "price") end
-  if term == "sim" then return (sfx and (short(sfx) .. " on similar items lists at ") or "similar items list at ") .. m(t.sim, "price") end
-  return "fair value " .. m(t.fair, "price") .. (t.sale and salesNote(t) or "")
-end
-local function reasonOf(e) return termWords(e.rTerm, e.rIn, e.sfx) end
-local function nowListed(e) local s = X.sup[e.id] and X.sup[e.id][X.d0]; return s and s.n or e.n end
+local function reasonOf(e) return QF.resaleWords(e.x, e.rTerm, e.rIn, e.sfx) end
 local function poolOf(e) return Core.sfxPool(e.class, e.sub) end
--- A left-out entry's gate in words (8.5); full adds the strip's extra words.
-local function gateWords(e, gate, full)
-  if gate == "vendor" then return "a vendor pays " .. m(e.vendor, "price") end
-  if gate == "suffix" then return (e.cls == "mid" and "an average suffix for " or "a bad suffix for ") .. poolWord(poolOf(e)) end
-  if gate == "unknown" then
-    local pool = poolOf(e)
-    return "too little data on this suffix" .. ((full and pool) and (" for " .. poolWord(pool)) or "")
-  end
-  if gate == "flooded" then return ("flooded, %.1fx usual supply (%d listed)"):format(e.ratio or 0, nowListed(e)) end
-  if gate == "evidence" then return "no resale value with enough data" end
-  if gate == "price" then return ("%d%% of resale, over your At most %d%%"):format(Core.band(e.p, e.r), math.floor(F.maxPct * 100 + 0.5)) end
-  if gate == "profit" then return "only " .. QF.money(e.profit, "signed") .. " profit, under your Min profit" end
-  return termWords(e.rTerm, e.rIn, e.sfx)
-end
-local GATE_ORDER = { "vendor", "suffix", "unknown", "flooded", "evidence" }
-local GATE_COUNT = { vendor = "at the vendor price", suffix = "with a bad or average suffix", unknown = "with too little suffix data",
-  flooded = "flooded", evidence = "with no resale value" }
+-- An entry's gate in words (docs/V31_SPEC.md 14.1): the row's word form, or long (the strip, the tooltips).
+local function gateWords(e, gate, long) return QF.gateWords(gate, e.x, boxRule(), long and "long" or "word") end
+-- Gate counts in words (14.3), in C.GATES order: evidence and known add up, so do price and profit.
+local COUNTW = { { { "reading" }, "still reading your last scan" }, { { "vendor" }, "at the vendor price" },
+  { { "suffix" }, "with a bad or average suffix" }, { { "unknown" }, "with too little suffix data" },
+  { { "evidence", "known" }, "with too little data" }, { { "price", "profit" }, "not cheap against resale" },
+  { { "listed" }, "with too many listed" }, { { "flooded" }, "flooded" }, { { "growing" }, "with supply growing" },
+  { { "sliding" }, "with prices sliding" }, { { "yours" }, "where yours did not sell" } }
 local function countsOf(g)
   local p = {}
-  for _, k in ipairs(GATE_ORDER) do if (g[k] or 0) > 0 then p[#p + 1] = g[k] .. " " .. GATE_COUNT[k] end end
-  local res = (g.price or 0) + (g.profit or 0)
-  if res > 0 then p[#p + 1] = res .. " not cheap against resale" end
+  for _, c in ipairs(COUNTW) do
+    local n = 0
+    for _, k in ipairs(c[1]) do n = n + (g[k] or 0) end
+    if n > 0 then p[#p + 1] = n .. " " .. c[2] end
+  end
+  return table.concat(p, ", ")
+end
+-- Every failing gate's word form once, joined (the near misses).
+local function failWords(e)
+  local p, seen = {}, {}
+  for _, g in ipairs(e.fails) do
+    local w = gateWords(e, g)
+    if not seen[w] then seen[w], p[#p + 1] = true, w end
+  end
   return table.concat(p, ", ")
 end
 local function gateCounts() return countsOf(L.gates) end
@@ -590,10 +559,10 @@ local function priceWords(r)
   local pct = math.floor(math.abs(1 - r) * 100 + 0.5)
   return pct == 0 and "prices as usual" or ("prices " .. pct .. "% " .. (r < 1 and "under" or "over") .. " usual")
 end
--- The saturation line of a steal (12.1).
+-- The saturation line of a steal (12.1): its supply on d0 and its low now against the usual lows.
 local function satOf(e)
-  local p = { e.n .. " listed", supplyWords(e.ratio) }
-  p[#p + 1] = priceWords(e.priceRatio)
+  local p = { e.n .. " listed", supplyWords(e.x.s0.ratio) }
+  p[#p + 1] = priceWords(e.x.slide0)
   return table.concat(p, " · ")
 end
 
@@ -643,24 +612,56 @@ local function goodNames(pool)
 end
 local function cardName(k)
   local kind, a, lo, hi = parseBucket(k)
-  if kind == "E" then return "Epic gear" end
-  if kind == "R" then return "Rare " .. (a == 4 and "armor" or "weapons") .. " " .. lo .. "-" .. hi end
+  if kind == "E" then return "Epic " .. a end
+  if kind == "R" then return "Rare " .. poolWord(a) .. " " .. lo .. "-" .. hi end
   return cap1(poolWord(a)) .. " " .. lo .. "-" .. hi .. " · good suffixes"
 end
 local function cardSat(cd)
-  local p = {}
-  if cd.parts.flood >= 0.1 then p[#p + 1] = math.floor(cd.parts.flood * 100 + 0.5) .. "% on flooded items" end
-  p[#p + 1] = supplyWords((trend(cd.items)))
-  p[#p + 1] = priceWords(pricesOf(cd.items))
+  local p, fl = {}, cd.L > 0 and cd.flL / cd.L or 0
+  if fl >= 0.1 then p[#p + 1] = math.floor(fl * 100 + 0.5) .. "% on flooded items" end
+  p[#p + 1] = supplyWords(cd.ratio0)
+  p[#p + 1] = priceWords(cd.floorMed)
   return table.concat(p, " · ")
 end
+local function dealDays(cd)
+  local t, n = {}, 0
+  for _, d in ipairs(cd.deals) do if not t[d.d] then t[d.d], n = true, n + 1 end end
+  return n
+end
+local function sellsAs(cd) return ("sells %.1fx as fast as the market"):format(cd.L > 0 and cd.mST > 0 and cd.S / cd.L / cd.mST or 0) end
 local function cardReason(cd)
-  local p = {}
+  local ps = {}
+  for i, d in ipairs(cd.deals) do ps[i] = d.profit end
+  local p = { plural(cd.S, "sale") .. " seen on " .. plural(cd.skeys, "item"), "bargains on " .. plural(dealDays(cd), "day")
+    .. ", typical " .. m(math.floor((Core.medianRaw(ps) or 0) / 100) * 100, "price"), sellsAs(cd) }
   if cd.flips > 0 then p[#p + 1] = plural(cd.flips, "flip") .. " in " .. plural(math.floor(cd.days + 0.5), "day") end
   if cd.U > 0 then p[#p + 1] = plural(cd.U, "steal") .. " now" end
-  p[#p + 1] = m(math.floor(cd.parts.profit / 100) * 100, "price") .. " typical profit"
-  p[#p + 1] = ("sells %.1f per 100 listed (market %.1f)"):format(cd.parts.st * 100, (cd.mST or 0) * 100)
   return table.concat(p, " · ")
+end
+-- A failing bar in words (14.4).
+local function barWords(cd, bar)
+  local I = Core.IDEA
+  if bar == "sales" then
+    if cd.S < I.S or cd.skeys < I.keys then
+      return plural(cd.S, "sale") .. " seen on " .. plural(cd.skeys, "item") .. " (" .. I.S .. " on " .. I.keys .. " needed)"
+    end
+    local n = 0
+    for _ in pairs(cd.sdays) do n = n + 1 end
+    return "sales on " .. plural(n, "day") .. " (" .. cd.need .. " needed)"
+  end
+  if bar == "sellthrough" then return sellsAs(cd) end
+  if bar == "deals" then
+    local dd = dealDays(cd)
+    if #cd.deals < I.deals or dd < I.dealDays then
+      return plural(#cd.deals, "bargain") .. ", on " .. plural(dd, "day") .. " (" .. I.deals .. " on " .. I.dealDays .. " days needed)"
+    end
+    return "bargains worth under " .. Core.goldText(I.dealProfit)
+  end
+  if bar == "flooded" then return math.floor(cd.flL / cd.L * 100 + 0.5) .. "% of its listings flooded" end
+  if bar == "supply" then return supplyWords(math.max(cd.ratio0 or 0, cd.ratio1 or 0)) end
+  if bar == "growing" then return "supply growing" end
+  if bar == "sliding" then return "prices sliding" end
+  return math.floor(cd.crowdL / cd.L * 100 + 0.5) .. "% of listings on crowded items"
 end
 local function cardSuffixes(cd)
   local kind, pool = parseBucket(cd.key)
@@ -687,10 +688,8 @@ local function judgeLive(e, unit, units, at)
   t.next = units[2]
   if t.mine then t.next = math.min(t.next or math.huge, t.mine) end
   local r, term = Core.resale(t)
-  local profit = r and Core.profit(unit, r, { cut = QF.db.opt.cut[c.house], deposit = e.dep, str = e.str })
-  jd.r, jd.term, jd.t, jd.profit = r, term, t, profit
-  jd.gate = Core.stealGate({ p = unit, r = r, profit = profit, rEv = f.rEv, cls = e.cls, q = e.q, vendor = fx.vendor,
-    flooded = e.flooded, maxPct = F.maxPct, minProfit = F.minProfit })
+  jd.vd = QF.verdict(unit, f, boxRule(), c, fx.vendor, r) -- only price, profit and the next copy are live
+  jd.r, jd.base, jd.term, jd.t, jd.profit, jd.gate = r, jd.vd.x.base, term, t, jd.vd.profit, jd.vd.gate
   return jd.gate == nil
 end
 local function judgedOf(e) return V.de and V.de.key == e.key and V.de.judged or nil end
@@ -746,7 +745,9 @@ local function searchOf(cd)
   local s = ui.blank()
   local kind, a, lo, hi = parseBucket(cd.key)
   local name
-  if kind == "U" then
+  if kind == "E" then
+    s.classes, s.qualities, name = { a == "armor" and 4 or 2 }, { 4 }, "Epic " .. a
+  else -- one armor type (Rare "4.0": jewelry & other) or one weapon role
     local sub = a:match("^4%.(%d+)$")
     if sub then
       s.classes = { 4, { class = 4, sub = tonumber(sub) } }
@@ -759,13 +760,13 @@ local function searchOf(cd)
       for i, x in ipairs(subs) do s.classes[i] = { class = 2, sub = x } end
       name = SEARCHW[a]
     end
-    name = name .. " " .. lo .. "-" .. hi .. " good suffixes"
-    s.qualities, s.suffixes = { 2 }, goodNames(a)
-    table.sort(s.suffixes)
-  elseif kind == "R" then
-    s.classes, s.qualities, name = { a }, { 3 }, "Rare " .. (a == 4 and "armor" or "weapons") .. " " .. lo .. "-" .. hi
-  else
-    s.classes, s.qualities, name = { 4, 2 }, { 4 }, "Epic gear"
+    if kind == "R" then
+      s.qualities, name = { 3 }, "Rare " .. name:lower() .. " " .. lo .. "-" .. hi
+    else
+      name = name .. " " .. lo .. "-" .. hi .. " good suffixes"
+      s.qualities, s.suffixes = { 2 }, goodNames(a)
+      table.sort(s.suffixes)
+    end
   end
   s.minLevel, s.maxLevel = lo or 0, hi or 0
   s.maxPct, s.minProfit, s.minEv, s.sim = F.maxPct, F.minProfit, "Some", QF.db.opt.sim
@@ -875,8 +876,8 @@ local function numBox(parent, w, lo, hi, get, set)
 end
 
 -- Badges on a steal row (12.1), in display order. The whole name comes first: badges drop for it in the order quality,
--- N listed (the strip says it too), Good suffix (the strip's meta line too); Supply up never drops.
-local BADGE = { { "good", "vendor" }, { "rare", "rare" }, { "epic", "epic" }, { "crowd", "crowd" }, { "supply", "supply" } }
+-- N listed (the strip says it too), Good suffix (the strip's meta line too).
+local BADGE = { { "good", "vendor" }, { "rare", "rare" }, { "epic", "epic" }, { "crowd", "crowd" } }
 local DROP = { "rare", "epic", "crowd", "good" }
 local function goodTip(e)
   local pool = poolOf(e)
@@ -895,9 +896,6 @@ local function badgeTips(e)
   on.epic, words.epic, tips.epic = e.q == 4, "Epic", "An Epic item: judged on its price; any suffix but a bad one."
   on.crowd, words.crowd = e.n >= 2, e.n .. " listed"
   tips.crowd = e.n .. " listed by other sellers at your last scan, from " .. m(e.p, "price") .. ". More copies at once can be slow to resell."
-  on.supply = e.ratio ~= nil and e.ratio >= 1.25 -- 1.5x with under 10 listed is not flooded, but marked all the same
-  words.supply = on.supply and (e.ratio >= 1.5 and ("Supply %.1fx"):format(e.ratio) or "Supply up")
-  tips.supply = e.ratio and ("This item has %.1fx its usual share of listings: it may resell slower."):format(e.ratio)
   return on, words, tips
 end
 
@@ -929,14 +927,29 @@ local function scrollTrack(tbl, head, n, h, items)
   end
 end
 
--- A state card in place of the section area (13.2), y top to bottom.
-local function showCard(title, body, scan, top, bottom)
+-- A state card in place of the section area (13.2), y top to bottom; near = up to 3 near misses { line 1, line 2, line
+-- 1's tail } after "Closest:" (docs/V31_SPEC.md 11.4, 12.6), each line cut, never wrapped, line 2 whole in its tooltip;
+-- extra (the Rare and Epic line) goes after the body while it leaves room for them.
+local function showCard(title, body, scan, top, bottom, near, extra)
   local c = P.card
   c:ClearAllPoints()
   c:SetPoint("TOPLEFT", 12, -top)
   c:SetSize(736, bottom - top)
   c.title:SetText(title)
-  c.body:SetText(body or "")
+  near = near or NONE
+  local tail = #near > 0 and "\nClosest:" or ""
+  c.body:SetText((body or "") .. (extra and ("\n" .. extra) or "") .. tail)
+  if extra and 48 + c.body:GetStringHeight() + 34 * #near > bottom - top - 8 then c.body:SetText((body or "") .. tail) end
+  for i, r in ipairs(c.near) do
+    local x = near[i]
+    r:SetShown(x ~= nil)
+    if x then
+      r:SetPoint("TOPLEFT", c.body, "BOTTOMLEFT", 0, -4 - 34 * (i - 1))
+      fitText(r.l1, x[1], 688, x[3])
+      fitText(r.l2, x[2], 676)
+      r.tipText = x[2]
+    end
+  end
   c.scan:SetShown(scan == true)
   c:Show()
 end
@@ -978,12 +991,10 @@ local function statusOf(e)
     local g, why = jd.gate, nil
     if g == "price" or g == "profit" then
       if jd.term == "next" and jd.t.next ~= (e.rIn and e.rIn.next) then why = "Its next copy now lists at " .. m(jd.t.next, "price") .. "."
-      elseif jd.term ~= e.rTerm then why = cap1(termWords(jd.term, jd.t, e.sfx)) .. "."
-      elseif g == "price" then why = "It is now " .. (Core.band(jd.unit, jd.r)) .. "% of resale."
+      elseif jd.term ~= e.rTerm then why = cap1(QF.termWords(jd.term, jd.t, e.sfx)) .. "."
+      elseif g == "price" then why = "It is now " .. (Core.band(jd.unit, jd.base)) .. "% of resale."
       else why = "Only " .. QF.money(jd.profit, "signed") .. " profit at the live price." end
-    elseif g == "flooded" then why = "It is flooded."
-    elseif g == "evidence" then why = "No resale value with enough data."
-    else why = cap1(gateWords(e, g, true)) .. "." end
+    else why = cap1(QF.gateWords(g, jd.vd and jd.vd.x or e.x, boxRule(), "long")) .. "." end
     words = words .. "\n" .. why
   end
   return words
@@ -1000,10 +1011,10 @@ local function paintStrip(e)
   cut(s.name, ideaName(e), 428)
   cut(s.meta, metaOf(e), 428)
   local jd = judgedOf(e)
-  local live = not left and not bought and V.d and V.d.ekey == e.key and QF.snipe.opened == V.d and jd and jd.r
+  local live = not left and not bought and V.d and V.d.ekey == e.key and QF.snipe.opened == V.d and jd and jd.base
     and GetTime() - jd.at <= 120 -- Check now's answer, armed or not, while a Buy could still use it
-  local r, p, profit = e.r, e.p, e.profit
-  if live then r, p, profit = jd.r, jd.unit, jd.profit end
+  local r, p, profit = e.base, e.p, e.profit -- against the base: the sale value, else the resale
+  if live then r, p, profit = jd.base, jd.unit, jd.profit end
   local cutPct = math.floor((QF.db.opt.cut[X.house] or 0.05) * 100 + 0.5)
   if live then
     s.resale:SetText("Live price " .. m(p, "price") .. (p ~= e.p and (" (was " .. m(e.p, "price") .. ")") or "") .. " · resale " .. m(r, "price"))
@@ -1014,7 +1025,7 @@ local function paintStrip(e)
   else
     s.resale:SetText("Resale -"); s.pips:Hide(); s.ev:SetText("")
   end
-  local why = cap1((live and termWords(jd.term, jd.t, e.sfx)) or reasonOf(e)) .. "."
+  local why = cap1((live and QF.resaleWords(jd.vd.x, jd.term, jd.t, e.sfx)) or reasonOf(e)) .. "."
   if (live and jd.term or e.rTerm) ~= "fair" then why = why .. " Fair value " .. m(e.v, "price") .. "." end
   if r and not ((live and jd.t) or e.rIn or NONE).sale then why = why .. " No sales seen: from listings only." end
   s.why:SetText(why)
@@ -1049,7 +1060,8 @@ local function footnote()
     f:SetText("From your last scan, " .. scanAgo() .. ": some may have sold."
       .. (#L.steals > 0 and " Check now looks one up (1 search); Buy buys it." or ""))
   else
-    f:SetText("Built from your flips of the last 14 days and the steals now. Add to Snipe saves a search; it sends nothing.")
+    f:SetText("Built from the sales and listings in your last scans; your flips only rank them. Add to Snipe saves a search; "
+      .. "it sends nothing.")
   end
   f:Show()
 end
@@ -1060,14 +1072,10 @@ local function paintCards()
     c:SetShown(cd ~= nil)
     c.cd = cd
     if cd then
-      local flooded, covered = cd.parts.flood >= 0.4, cd.cover ~= nil or V.saved[cd.key] ~= nil
-      c.badges[1].on, c.badges[2].on = flooded, covered
-      if flooded then
-        c.badges[1]:set("Flooded", math.floor(cd.parts.flood * 100 + 0.5) .. "% of this group's listings are on items with at least 1.5x "
-          .. "their usual supply. Steals there are left out; expect slower resale.")
-      end
-      if covered then c.badges[2]:set("In your searches", nil) end
-      local w = fitLine(c.name, cardName(cd.key), c.badges, 468, { "cover", "flooded" }, 200)
+      local covered = cd.cover ~= nil or V.saved[cd.key] ~= nil
+      c.badges[1].on = covered
+      if covered then c.badges[1]:set("In your searches", nil) end
+      local w = fitLine(c.name, cardName(cd.key), c.badges, 468, { "cover" }, 200)
       placeBadges(c, c.badges, 12 + w + 6, -6)
       cut(c.sat, cardSat(cd), 468)
       local saved = V.saved[cd.key]
@@ -1119,10 +1127,14 @@ refresh = function(fresh)
   footnote()
   if V.section == "ideas" then
     if #L.cards == 0 then
-      local rl = rareLine()
-      return showCard("No search ideas yet", "An idea needs 10 of your own flips in one group within 14 days, or steals in it now "
-        .. "(3, or 2 where it sells as fast as the market). It also needs sales seen in the group, and a flooded group needs the "
-        .. "10 flips. Your flips in 14 days: " .. L.flips .. "." .. (rl and ("\n" .. rl) or ""), false, 128, 560)
+      local near = {}
+      for i, cd in ipairs(L.nearCards or NONE) do
+        local w = {}
+        for k, bar in ipairs(cd.fails) do w[k] = barWords(cd, bar) end
+        near[i] = { cardName(cd.key), table.concat(w, ", ") }
+      end
+      return showCard("No search ideas yet", "An idea needs sales on many items of one group, bargains on 2 different days and a "
+        .. "calm market. None qualifies in your last scans. Your flips only rank ideas that qualify.", false, 128, 560, near)
     end
     return paintCards()
   end
@@ -1131,8 +1143,12 @@ refresh = function(fresh)
   if not V.showLeft and #L.steals == 0 then
     local rl = rareLine()
     if L.under > 0 then
+      local near = {}
+      for i, x in ipairs(L.near or NONE) do
+        near[i] = { ideaName(x), failWords(x), " · " .. m(x.p, "price") .. " · " .. QF.money(x.profit, "signed") .. " at resale" }
+      end
       showCard("No steals in your last scan right now", "All " .. L.under .. " underpriced listings were left out: " .. gateCounts()
-        .. ". Show the ones left out to see why." .. (rl and ("\n" .. rl) or ""), false, 128, 382)
+        .. ". Show the ones left out to see why.", false, 128, 382, near, rl)
     elseif (L.ruleOnly or 0) > 0 then -- the boxes keep them out: loosening them helps, scanning doesn't
       showCard("No steals in your last scan right now", plural(L.ruleOnly, "listing") .. " under fair value, none at At most "
         .. math.floor(F.maxPct * 100 + 0.5) .. "% and Min profit " .. math.floor(F.minProfit / 10000) .. "g: raise At most or lower Min profit to see more.",
@@ -1164,6 +1180,19 @@ local function cardOf(p)
   c.body:SetWidth(688)
   c.body:SetJustifyH("LEFT")
   c.body:SetWordWrap(true)
+  c.near = {}
+  for i = 1, 3 do -- the near misses (showCard)
+    local r = CreateFrame("Frame", nil, c)
+    r:SetSize(688, 32)
+    r.l1 = ui.line(r, FONTS[12][2])
+    r.l1:SetPoint("TOPLEFT", 0, 0)
+    r.l1:SetTextColor(ui.rgb(C.body))
+    r.l2 = ui.line(r, FONTS[12][2])
+    r.l2:SetPoint("TOPLEFT", 12, -16)
+    r.l2:SetTextColor(ui.rgb(C.sec))
+    ui.tip(r, function() return r.tipText end)
+    c.near[i] = r
+  end
   c.scan = ui.btn(c, "primary", 200, 44, "Scan now", function() QF.startScan(); refresh() end)
   c.scan:SetPoint("TOPLEFT", c.body, "BOTTOMLEFT", 0, -20)
   ui.tip(c.scan, ahTip("Full scan of the Auction House. Sends 1 scan (once every 15 min)."))
@@ -1173,7 +1202,7 @@ end
 local function rowTip(e)
   GameTooltip:SetText(ideaName(e), qcolor(e.q))
   GameTooltip:AddLine(m(e.p, "price") .. " at your last scan, " .. scanAgo(), 1, 1, 1, true)
-  if e.r then GameTooltip:AddLine("Resale " .. m(e.r, "price") .. " · " .. tostring(e.rEv) .. " evidence", 1, 1, 1, true) end
+  if e.base then GameTooltip:AddLine("Resale " .. m(e.base, "price") .. " · " .. tostring(e.rEv) .. " evidence", 1, 1, 1, true) end
   if V.showLeft then GameTooltip:AddLine("Left out: " .. gateWords(e, e.gate, true), 1, 1, 1, true)
   else GameTooltip:AddLine("Resale: " .. reasonOf(e), 1, 1, 1, true) end
   GameTooltip:AddLine("Fair value " .. m(e.v, "price"), 0.76, 0.74, 0.7, true)
@@ -1182,7 +1211,7 @@ local function rowTip(e)
     GameTooltip:AddLine("An average suffix for " .. poolWord(poolOf(e)) .. ": it passes on a Rare or Epic, but sells for less than the good ones.", 1, 1, 1, true)
   end
   local on, _, tips = badgeTips(e)
-  for _, k in ipairs({ "good", "crowd", "supply" }) do if on[k] and tips[k] then GameTooltip:AddLine(tips[k], 1, 1, 1, true) end end
+  for _, k in ipairs({ "good", "crowd" }) do if on[k] and tips[k] then GameTooltip:AddLine(tips[k], 1, 1, 1, true) end end
   GameTooltip:AddLine("Click to see it below. Sends nothing.", 0.76, 0.74, 0.7, true)
   return true
 end
@@ -1244,7 +1273,7 @@ local function buildCards(p)
     c.name = ui.line(c, FONTS[14][1])
     c.name:SetPoint("TOPLEFT", 12, -6)
     c.badges = {}
-    for k, x in ipairs({ { "flooded", "risky" }, { "cover", "notin" } }) do
+    for k, x in ipairs({ { "cover", "notin" } }) do
       local b = ui.badge(c, x[2], 20)
       b.kind = x[1]
       c.badges[k] = b
@@ -1258,8 +1287,7 @@ local function buildCards(p)
     c.add = ui.btn(c, "secondary", 120, 28, "Add to Snipe", function() addToSnipe(c.cd) end)
     c.add:SetPoint("TOPLEFT", 492, -8)
     ui.tip(c.add, function()
-      return c.cd and ("Saves this idea as a Snipe search: " .. searchOf(c.cd).name .. ". Snipe judges by fair value for now, so it "
-        .. "may star some listings Explore leaves out. Sends nothing.")
+      return c.cd and ("Saves this idea as a Snipe search: " .. searchOf(c.cd).name .. ". Sends nothing.")
     end)
     c.edit = ui.btn(c, "quiet", 104, 28, "Edit first", function() editFirst(c.cd) end)
     c.edit:SetPoint("TOPLEFT", 620, -8)
@@ -1277,17 +1305,18 @@ local function buildCards(p)
       local cd = c.cd
       if not cd then return nil end
       local lines = { cardSat(cd), cardReason(cd), cardSuffixes(cd) }
-      local _, days = trend(cd.items)
-      if days then
-        local t = {}
-        for k, x in ipairs(days) do t[k] = ("%.1f"):format(x) end
+      local prior, t = {}, {}
+      for d = cd.d0 - 7, cd.d0 - 1 do prior[#prior + 1] = cd.sh[d] end
+      local u = #prior >= 4 and Core.medianRaw(prior)
+      if u and u > 0 then
+        for d = cd.d0 - 7, cd.d0 do if cd.sh[d] then t[#t + 1] = ("%.1f"):format(cd.sh[d] / u) end end
         lines[#lines + 1] = "Supply by day (1.0 = usual): " .. table.concat(t, " ")
       end
       if cd.cover then
         lines[#lines + 1] = "Your " .. cd.cover.s.name .. " search already finds " .. math.floor(cd.cover.share * 100 + 0.5)
           .. "% of what this idea is built on. Add to Snipe saves this one as its own search."
       end
-      lines[#lines + 1] = "Snipe judges by fair value for now, so it may star some listings Explore leaves out. Sends nothing."
+      lines[#lines + 1] = "Sends nothing."
       return cardName(cd.key), lines
     end)
     P.cards[i] = c
@@ -1349,9 +1378,9 @@ function ui.buildExplore(p)
   ui.tip(P.atMost, function() return "A steal costs at most this share of its resale value. Sends nothing." end)
 
   -- rows 128-382: Steals (Snipe's table look)
-  local HT = { "Steals in your last scan, best profit first: under their resale value, not flooded, a suffix that sells.",
+  local HT = { "Steals in your last scan, best profit first: cheap against their resale, a real sale in 14 days and a calm market.",
     "The cheapest listing of this item and suffix at your last scan.",
-    "What a copy bought now relists and sells for: its sales, else the cheapest copy a buyer has instead. Never over fair value.",
+    "What a copy bought now relists and sells for (never over fair value), and no more than its newest real sale in 14 days.",
     "The price as a share of its resale value.", "What you'd keep if it sells at its resale value, after the AH cut and about one lost deposit." }
   P.steals = ui.makeTable(p, { cols = { { "Item", nil, HT[1] }, { "Price", 106, HT[2] }, { "Resale", 104, HT[3] },
       { "% of resale", 80, HT[4] }, { "Profit", 88, HT[5] } }, gap = 0, pad = 16, rows = 6, h = 38, icon = 30, head = 26,
@@ -1376,7 +1405,7 @@ function ui.buildExplore(p)
       r.cells[3]:SetTextColor(ui.rgb(C.body))
       r.pips = ui.pips(r)
       r.pips:SetPoint("LEFT", r, "TOPLEFT", 518, -19)
-      r.vchip = ui.vchip(r)
+      r.vchip = ui.vchip(r, "resale")
       r.vchip:SetPoint("CENTER", r, "TOPLEFT", 586, -19)
     end,
     fill = function(r, e)
@@ -1394,12 +1423,12 @@ function ui.buildExplore(p)
       placeBadges(r, r.badges, 42 + w + 6, -2)
       cut(r.line2, V.showLeft and ("Left out: " .. gateWords(e, e.gate)) or ("Resale: " .. reasonOf(e)), 292)
       r.cells[2]:SetText(m(e.p, "price"))
-      r.pips:SetShown(e.r ~= nil)
-      r.vchip:SetShown(e.r ~= nil)
-      if e.r then
-        r.cells[3]:SetText(m(e.r))
+      r.pips:SetShown(e.base ~= nil)
+      r.vchip:SetShown(e.base ~= nil)
+      if e.base then
+        r.cells[3]:SetText(m(e.base))
         r.pips:set(EVN[e.rEv])
-        r.vchip:set(Core.band(e.p, e.r))
+        r.vchip:set(Core.band(e.p, e.base))
         r.cells[4]:SetText("")
         r.cells[5]:SetText(ui.signed(e.profit))
       else -- only a left-out row: no resale, so no share and no profit

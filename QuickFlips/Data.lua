@@ -260,7 +260,7 @@ local function stepJob() -- one unit; a unit returning true ends its phase
   local name = J.phases[J.p]
   if UNIT[name](J) then
     endPhase()
-    if name == "supply" then QF.fire(QF.onMarket) end
+    if name == "supply" then QF.fairChanged(); QF.fire(QF.onMarket) end -- fair values read the new suffix classes
   end
 end
 
@@ -1013,7 +1013,7 @@ function QF.gateWords(gate, x, rule, form)
     if x.cls == "mid" then return long and ("an average suffix for " .. pool .. " (Uncommon items need a good one)") or "average suffix" end
     return long and ("a bad suffix for " .. pool) or "bad suffix"
   end
-  if gate == "unknown" then return long and ("too little data on this suffix for " .. pool) or "too little suffix data" end
+  if gate == "unknown" then return long and ("too little data on this suffix" .. (x.pool and (" for " .. pool) or "")) or "too little suffix data" end
   if gate == "evidence" then
     if not long then return "too little data" end
     if not x.r then return "no resale value" end

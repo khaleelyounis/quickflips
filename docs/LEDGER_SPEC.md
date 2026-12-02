@@ -113,7 +113,7 @@ end
 - **Export:** opens a child copy box (`BasicFrameTemplateWithInset`, strata `DIALOG`, about 500 x 300) holding a `ScrollFrame` with `UIPanelScrollFrameTemplate` (verify it exists for Mainline/forever; if not, use a plain `ScrollFrame` with mouse-wheel scrolling) and a multi-line `EditBox` (`SetMultiLine(true)`, `SetAutoFocus(false)`, `SetFontObject(ChatFontNormal)`). It sets the text to `QF.ledger().csv()`, then `HighlightText()` and `SetFocus()`. `OnEscapePressed` hides the box. Label: "Press Ctrl+C to copy, then paste into a spreadsheet."
 
 ## Tests
-Run from the repo root with `lua5.1 tests/<file>.lua`; each exits 1 on failure. Model mocks on the existing glue tests (recorded call log, strict env that errors on unknown globals, global-write check).
+Run each with a Lua 5.1 interpreter (`lua5.1 tests/<file>.lua`) from the repo root; each exits 1 on failure. Model mocks on the existing glue tests (recorded call log, strict env that errors on unknown globals, global-write check).
 - **`tests/run.lua`** (fixed file) must stay green, including the new pure tests in `tests/ledger_test.lua`.
 - **`tests/glue_mail_test.lua`** (A) loads Core, Ledger, Data, Mail into a mock with an inbox (`GetInboxNumItems`, `GetInboxHeaderInfo`, `GetInboxInvoiceInfo`) and covers:
   - a sold mail gives one `sold` event with `amt` = header money and the key/link of the newest same-name post, and `QF.lastSale(key)` returns it;

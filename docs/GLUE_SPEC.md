@@ -321,7 +321,7 @@ Implement exactly these names; the other worker relies on them.
   - **UI.lua / LedgerUI.lua.** The tab, the build call; Snipe's detail strip link and the Ledger rows' link read "Price check >" and call `QF.showPrice`.
 
 ## Tests (pure Lua, no game)
-Write one standalone test script per worker that loads the real addon files into a **mock WoW environment** and asserts the rules. Run each with `lua5.1 tests/<file>.lua` from the repo root; it exits 1 on failure.
+Write one standalone test script per worker that loads the real addon files into a **mock WoW environment** and asserts the rules. Run each with a Lua 5.1 interpreter (`lua5.1 tests/<file>.lua`) from the repo root; it exits 1 on failure.
 - **Worker A, `tests/glue_data_scan_test.lua`:**
   - defaults are applied and the house is detected;
   - the market lookup falls back to the itemID key;

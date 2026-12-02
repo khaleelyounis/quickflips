@@ -47,18 +47,16 @@ The panel has five tabs: **Snipe, Explore, Price check, Sell, Ledger**. The head
 - A new full-star deal prints one chat line (`New deal: ... Press <key> at the auction house.`) once per item and price per session (not on a search's first run this session, when every row is new; Options can turn the line off), and the search's sound plays if both its own "Sound on new deals" and Options sound are on.
 - **Search editor**: (1) what the AH is asked for: Req. level, Quality (Uncommon, Rare, Epic), "Only appearances I haven't collected", Type (Cloth, Leather, Mail, Plate, Shields, Jewelry & other, Weapons, Recipes, Other), armor slots, Name has. (2) what counts as a deal: Price at most N% of fair (0 = anything under fair), Profit at least, Evidence at least, Similar items within N required levels, also flag vendor flips, Item level range (checked after results arrive). (3) Only these suffixes (empty = any). Plus "In Next rotation" and "Sound on new deals". Buttons: Delete (click twice), Cancel, Save, Save and search (1 search).
 
-### Explore: the flips in your whole last scan
+### Explore: steals to buy now and searches worth adding
 
-Reads the saved last scan and sends nothing except its buttons. One idea = the cheapest listing by another seller of each item + suffix that has a fair value with Some or Solid evidence and is at or under fair value (pets and your own listings are left out). It needs a scan from the last 3 server days. Views:
+Reads the saved last scan and sends nothing except its buttons. It needs a scan from the last 3 server days. Two sections:
 
-| View | Shows |
-|---|---|
-| Where the flips are | Groups (type, slot, quality, 5-level required-level band) by total profit; a click previews the top 3 and offers **Open all N >** |
-| Underpriced | Every idea, best profit first, with a detail strip and badges (`Not in your searches`, `Risky`, `N listed`) |
-| Price gaps | The cheapest 1-3 listings of an item and suffix when the last of them is at most 60% of the next listing and that next one is at most 110% of fair; relist at 1s under the next listing |
-| Sells fast | Groups that sell most per day (listings that vanished between your scans plus your own sales, 14 days), with typical sale and cheapest now |
+- **Steals**: one row per item + suffix, its cheapest listing by another seller (pets and your own listings are left out), judged against its **resale value**: what a copy bought now relists and sells for. That is its recent sales, else the cheapest copy a buyer has instead (the next copy of it, a same-or-better suffix of the same item, or the same suffix on similar items), each minus 1s, and never above fair value. Columns: Item, Price, Resale (with its evidence), % of resale, Profit; best profit first. The second line of a row says where the resale value comes from (`Resale: next copy lists at 4g 90s`). Badges: `Good suffix`, `Rare` / `Epic`, `N listed`, `Supply up`.
+- **Left out**: a listing is not a steal when its suffix sells badly for its armor or weapon type, too little is known about its suffix (Uncommon items), a vendor pays about as much, the item is flooded (1.5x its usual share of listings and 10 or more listed), it has no resale value with enough data, or it breaks your rule: **At most N% of resale** and **Min profit** (session only, they start at your default rule). **Show the ones left out (N)** lists them, each with its reason.
+- **Check now** (1 item search) looks the selected steal up and judges it again at its live price and next copy; **Buy** (1 purchase) is then ready for that listing of that suffix only, for 120 s, with the AH open and no spending cap broken. Buy is the same button as Snipe's.
+- **Search ideas**: up to 5 cards, never padded. Each is a group (good suffixes of one armor type or weapon kind, or Rare armor or weapons, in a 10-level band; or Epic gear) scored by deals per day (your flips of the last 14 days and the steals now) x typical profit x how fast it sells against the market, less its flooded share. A card shows only with 10 of your own flips in it or 2 steals now, a flooded group only with 10 flips. Cards your saved searches already cover read `In your searches` and come last. **Add to Snipe** saves the card as a search; **Edit first** opens the editor prefilled. Neither sends anything.
 
-Filters (local, instant): Like (a saved search, which also takes its % and profit, or "Items you've flipped"), Type, Slot, Quality, Req., Suffix, Min profit, At most N% of fair. Buttons: **Snipe it** (1 item search, then Snipe with Buy armed on that suffix only), **Save as search** (opens the editor prefilled, sends nothing), **Search in Snipe** (Sells fast: one temporary search with the default rule), **Scan now**. The pass runs in 5 ms slices per frame and re-runs after a new scan, a new day, a changed house or Similar-items setting, or after 3 h.
+The pass runs in 5 ms slices per frame and runs again after a new scan, a new day, a changed house or Similar-items setting, or after 3 h. **Scan now** sends 1 scan.
 
 ### Price check: is this price a good deal?
 
@@ -89,7 +87,7 @@ Range 7 days / 30 days / All time. Cards: **Profit**, **Typical flip** (median),
 
 ### Fair value
 
-One model is used everywhere (tooltip, Snipe, Explore, Price check, Sell, Ledger). Money is rounded down to whole silver.
+One model is used everywhere (tooltip, Snipe, Explore, Price check, Sell, Ledger). Explore judges steals by resale value; the other tabs show fair value. Money is rounded down to whole silver.
 
 **Gear** (armor and weapons) is priced per item **and suffix**, from three layers:
 
@@ -161,7 +159,7 @@ Caps (Options > Spending caps, gold, 0 = off): **Daily** (today's logged buys, s
 
 ## What it never does
 
-- **One click or key press = at most one search or one AH action.** Scan, Next, a chip, a row click, Load more, Snipe it, Check listings now, Check this item now, Check nearby now, Check next and Refresh each send one request. Buy, Post, Confirm post and Cancel each do one AH action, only from your click. Nothing is queued, repeated on a timer or sent on an event.
+- **One click or key press = at most one search or one AH action.** Scan, Next, a chip, a row click, Load more, Check now (Explore), Check listings now, Check this item now, Check nearby now, Check next and Refresh each send one request. Buy (Snipe's and Explore's), Post, Confirm post and Cancel each do one AH action, only from your click. Nothing is queued, repeated on a timer or sent on an event.
 - **The one exception**: Sell's single automatic check when an item comes into view (above). It is a search, never a post.
 - It never opens, takes or deletes mail, never changes Blizzard's settings, and never buys or posts on its own.
 - **No data leaves your PC.** It sends no chat or add-on messages; everything stays in your SavedVariables file.

@@ -339,7 +339,7 @@ All groups with `L >= 20`, ordered by fewest failing bars, then `S`, then key; u
 `db.sales[house][hk]` keeps every sale of the last **14 days** for each item + suffix (the `g` group). The 10-newest-per-base-item cap (`Core.lua:356`) goes. Format unchanged ("day:price[:group]" joined by ",", oldest first).
 
 ### 13.2 The bound
-**`C.SALES_BYTES = 560000`** per house, counted as each entry's text plus its comma. With the per-item overhead measured on the real file (about 17 B per item string: 55,248 B saved for 37,336 string bytes over 1,077 items), one house's `db.sales` stays at or under **0.65 MB**, phase 2A's allowance for sales (`V2_PHASE2A_SPEC.md` 9), **while up to about 5,000 items hold sales** (560,000 + 5,000 x 17 = 645,000 B; 4,371 items have history today, so about 634 KB at most). Past about 5,300 items the overhead alone takes it over 0.65 MB (Limit: the bound counts entries, not the per-item overhead). The bound is **per house**: a player who scans both factions' houses can hold about 1.3 MB of sales in all. When a house's tally passes the bound, the oldest days go first, whole days at a time, for every key (never newest data).
+**`C.SALES_BYTES = 560000`** per house, counted as each entry's text plus its comma. With the per-item overhead measured on the real file (about 17 B per item string: 55,203 B saved for 37,336 string bytes over 1,077 items), one house's `db.sales` stays at or under **0.65 MB**, phase 2A's allowance for sales (`V2_PHASE2A_SPEC.md` 9), **while up to about 5,000 items hold sales** (560,000 + 5,000 x 17 = 645,000 B; 4,371 items have history today, so about 634 KB at most). Past about 5,300 items the overhead alone takes it over 0.65 MB (Limit: the bound counts entries, not the per-item overhead). The bound is **per house**: a player who scans both factions' houses can hold about 1.3 MB of sales in all. When a house's tally passes the bound, the oldest days go first, whole days at a time, for every key (never newest data).
 
 ### 13.3 Functions
 - `C.salesPush(str, today, adds, from)` (**changed**): keeps entries with `d > today - 14` and `d >= (from or 0)`, appends `adds` dated today; no count cap.
@@ -355,14 +355,14 @@ None: no format change, `db.v` stays 2. On the owner's file the next daily upkee
 ### 13.5 Measured on the real copy (`tests/tools/sales_size.lua <saved file>`, **new**: reads only, prints sizes, no names)
 | Case | `db.sales` | Saved file |
 |---|---|---|
-| Today, old rule | 55,248 B (2,328 entries, 1,077 items, 17 at the cap) | 2,790,732 B |
-| Today, new rule (same data) | 55,248 B (strings unchanged) | 2,790,732 B |
-| 14 days at 12-01's rate (1,556 sales), same keys selling again, old rule | 141,255 B | 2,876,739 B |
-| The same, new rule | 361,136 B (21,784 entries) | 3,096,620 B |
-| 14 days, every day's sales on new keys, new rule | 424,200 B (21,784 entries, 18.9 B an entry) | 3,159,684 B |
-| 14 days at twice 12-01's rate, new rule before the bound | 709,932 B | 3,445,416 B |
-| The same after the bound (about 11 days kept) | about 0.65 MB | about 3.39 MB |
-The tool prints these rows from any saved file (today taken from its newest sale day). Today's other parts: snapshot 978,423 B, history 716,886 B (8 days), log 640,225 B. **See 19.1: the whole file passes 3 MB with or without this change.**
+| Today, old rule | 55,203 B (2,328 entries, 1,077 items, 17 at the cap) | 2,790,732 B |
+| Today, new rule (same data) | 55,203 B (strings unchanged) | 2,790,732 B |
+| 14 days at 12-01's rate (1,556 sales), same keys selling again, old rule | 141,210 B (7,900 entries, 790 items) | 2,876,739 B |
+| The same, new rule | 361,091 B (21,784 entries) | 3,096,620 B |
+| 14 days, every day's sales on new keys, new rule | 587,234 B (21,784 entries on 11,060 keys) | 3,322,763 B |
+| 14 days at twice 12-01's rate, new rule before the bound | 709,887 B (43,568 entries) | 3,445,416 B |
+| The same after the bound (11 days kept) | 560,403 B (34,232 entries) | 3,295,932 B |
+The tool prints these rows from any saved file (today taken from its newest sale day). `db.sales` is the house's table as saved; the file column swaps it into the whole file. The new-keys row names each key the item key plus `#` and the day, about 6 B longer than a real key (about 66 KB of its 587,234 B), so it overstates that case a little. Today's other parts: snapshot 978,423 B, history 716,886 B (8 days), log 640,225 B. **See 19.1: the whole file passes 3 MB with or without this change.**
 
 ### 13.6 Known effect
 Gear fair value and the suffix sale ratios see more retained sales (the model is unchanged): more Solid evidence on liquid keys over time. No change on the real file today: every string is already within 14 days, and the 17 base items at the old cap keep what they hold. **Sell drifts too**: its code, words and fair-value model are unchanged (259), but `QF.scanSalePrices` and gear's sale layers read every kept sale, so on liquid items its suggested price can move as more than 10 sales per item are kept. This is the fair-value model seeing more data, not a switch to resale.

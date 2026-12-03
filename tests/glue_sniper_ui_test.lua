@@ -1358,7 +1358,7 @@ T("rows: name, star slot, badges, meta, Price, Fair value with pips, the verdict
   QF.showPrice = rec("QF.showPrice")
   r[3].__scripts.OnClick(r[3], "RightButton", false)
   eq(count("QF.showPrice"), 1); eq(lastCall("QF.showPrice").args[1], d3, "right-click: the row's entry")
-  db.names[105] = "Thin Belt"
+  db.names[105], d3.name = "Thin Belt", "Thin Belt of the Bear" -- the base name, not the entry's
   S.shift, S.buyTab = true, true
   click(r[3])
   eq(lastCall("AuctionHouseFrame:SetSearchText").args[1], "Thin Belt", "Shift: the base name")
@@ -1370,7 +1370,7 @@ T("rows: name, star slot, badges, meta, Price, Fair value with pips, the verdict
   ah.__shown = false
   click(r[3])
   eq(count("AuctionHouseFrame:SetSearchText"), n, "the AH hidden: not called"); eq(lastCall("GameTooltip:SetText").args[1], "Open Blizzard's Buy tab first")
-  ah.__shown, S.shift, db.names[105] = true, false, nil
+  ah.__shown, S.shift, db.names[105], d3.name = true, false, nil, "Thin Belt"
   eq(requests(), r0, "right and Shift send nothing"); eq(QF.snipe.opened, opened, "nor open the row")
   eq(count("QF.showPrice"), 1, "Shift is not a right-click")
   for _, c in ipairs(calls) do

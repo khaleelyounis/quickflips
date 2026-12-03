@@ -765,7 +765,7 @@ searchOf = function(cd)
       table.sort(subs)
       s.classes = {}
       for i, x in ipairs(subs) do s.classes[i] = { class = 2, sub = x } end
-      name = SEARCHW[a]
+      name = SEARCHW[a] or a -- a key no pass makes still names (the cover reads it for every card)
     end
     if kind == "R" then
       s.qualities, name = { 3 }, "Rare " .. name:lower() .. " " .. lo .. "-" .. hi

@@ -2346,6 +2346,8 @@ T("searchkey_real_data (282): every real browse key built again from the stored 
       k, sell = QF.searchKey(id, name, nil) -- no item level
       eq(keyStr(k), id .. ":0:0:0", want .. ": no item level, the cleared key"); eq(sell == true, gear, want .. ": the Sell tab's way for gear only")
       eq(QF.everyListing(k), true)
+      k, sell = QF.searchKey(id, name, 0) -- an item level of 0 is none
+      eq(keyStr(k), id .. ":0:0:0", want .. ": item level 0, the cleared key"); eq(sell == true, gear)
       if sx > 0 then
         QF.db.sfxId[sx] = nil
         k, sell = QF.searchKey(id, name, ilvl)

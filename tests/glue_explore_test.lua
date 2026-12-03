@@ -889,6 +889,7 @@ T("explore_resale_fields: r, rTerm, rEv; the listing left out; a partial answer'
   eq(e.ev, "Solid"); eq(e.rEv, "Some", "Solid only with a sale behind it")
   e = entry("9024|of the Monkey")
   eq(e.rIn.ns, 2); eq(e.rIn.sale, 40000); eq(e.rTerm, "fair", "2 sales of its own set no cap"); eq(e.r, e.v)
+  eq(e.rIn.salesFrom, "item", "its own 2 sales, never mixed with similar items'")
   eq(e.x.V, 39900, "V: min(R, the newest sale)")
   e = entry("9024|of Agility")
   eq(e.r, 29900, "the Monkey at 5,000 no longer caps it"); eq(e.rTerm, "next")

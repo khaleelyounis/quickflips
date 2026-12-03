@@ -1562,6 +1562,7 @@ T("price check: the rule: the row's search, the first matching search, else the 
   eq(tipLines(LOFTY)["Good buy up to"], "3g 92s", "the tooltip's: the same number")
   opt.defaultMaxPct = 0.6
   penter()
+  ok(tipsOf(pc().head):find("at most 60% of resale", 1, true), "the rule tooltip follows /qf opt defaultMaxPct")
   eq(PS().good, 33600, "it follows /qf opt defaultMaxPct"); eq(tipLines(LOFTY)["Good buy up to"], "3g 36s", "as the tooltip does")
   opt.defaultMaxPct = 0.7
   opt.defaultMinProfit = 30000

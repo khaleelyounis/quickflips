@@ -2113,7 +2113,7 @@ do
   add(9313, nil, { p = 100, p2 = 150, v = 40400, n = 5 })
   add(9315, "of the Defender", { p = 15000, p2 = 60000, v = 61000, n = 3, copies = 3 })
   add(9316, "of Frost Protection", { p = 9000, p2 = 40000, v = 41000, n = 2, newest = false })
-  add(9314, "of the Elder", { p = 700000, p2 = 1200000, v = 2000000, rIn = { fair = 2000000, sale = 2100000, ns = 12, salesFrom = "similar" } })
+  add(9314, "of the Elder", { p = 700000, p2 = 1200000, v = 2000000, newest = 900000, rIn = { fair = 2000000, sale = 2100000, ns = 12, salesFrom = "similar" } })
   -- your flips by bucket (14 days): plate 50-60 flooded and covered, plate 40-49, cloth, leather, Rare armor
   local FLIPS = {}
   local function flips(key, n, profit, daysAgo)

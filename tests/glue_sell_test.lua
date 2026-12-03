@@ -4297,6 +4297,11 @@ T("282: Check this item now with no key to ask (goods whose item level the game 
   QF.searchKey = searchKey
   eq(plain(B.cap.__text), "Item info loading: press again")
   sendsOnly("a key again", function() click(H.check) end, 1)
+  W.items[5000].ilvl = 0 -- the client gives no item level now: the row's own 30 still asks the exact key
+  local fine, err = pcall(sendsOnly, "the row's item level", function() click(H.check) end, 1)
+  W.items[5000].ilvl = nil
+  if not fine then error(err, 0) end
+  eq(keyStr(lastCall("C_AuctionHouse.SendSearchQuery").args[1]), "5000:30:0:0")
   eq(#violations, 0, table.concat(violations, "; "))
 end)
 

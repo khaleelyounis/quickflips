@@ -1182,6 +1182,21 @@ T("explore_check_now_unlearned_suffix (282): no suffix id yet: 1 SendSellSearchQ
   eq(#violations, 0, table.concat(violations, "; "))
 end)
 
+T("explore_check_now_cold_item (282): the client has not cached the steal's item: 1 SendSearchQuery on the exact key from the stored level, no Sell-tab search", function()
+  QF.db.sfxId[104] = "of the Defender"
+  W.items[9004].cold = true -- GetItemInfo returns nil: only the steal's stored item level gives 55
+  local q0, s0 = count("C_AuctionHouse.SendSearchQuery"), count("C_AuctionHouse.SendSellSearchQuery")
+  local fine, err = pcall(arm, DEF, { res(9004, 104, 20000, 3101) })
+  W.items[9004].cold = nil
+  if not fine then error(err, 0) end
+  eq(count("C_AuctionHouse.SendSellSearchQuery"), s0, "no Sell-tab search")
+  eq(count("C_AuctionHouse.SendSearchQuery"), q0 + 1, "one exact search")
+  eq(keyStr(lastCall("C_AuctionHouse.SendSearchQuery").args[1]), "9004:55:104:0", "the exact key from the steal's level")
+  eq(QF.snipe.target and QF.snipe.target.auctionID, 3101, "Buy armed on it")
+  QF.snipe.target = nil
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
 T("explore_buy_p13: armed after an answer; OnClick makes one call, PlaceBid; PostClick books it; pending greys both Buys; another's target never buys", function()
   arm(DEF, { res(9004, 104, 20000, 901), res(9004, 104, 70000, 902) })
   eq(QF.snipe.status, "target")

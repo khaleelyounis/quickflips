@@ -66,6 +66,7 @@ function M.Hide(f)
 end
 function M.SetShown(f, v) if v then M.Show(f) else M.Hide(f) end end
 function M.IsShown(f) return f.__shown end
+function M.SetSearchText(f, t) return S.buyTab end -- AuctionHouseFrameMixin's: true only in a Buy mode
 function M.IsVisible(f) return visible(f) end
 function M.Enable(f) f.__enabled = true end
 function M.Disable(f) f.__enabled = false end
@@ -800,6 +801,13 @@ T("Price check > and Sell > call their functions and send nothing; rows answer t
   S.shift = false
   view("Unsold")
   r = shownRows()
+  S.shift, S.buyTab = true, true -- D has no link, so no item id: the row's own name goes in Blizzard's box
+  local s0 = count("AuctionHouseFrame:SetSearchText")
+  click(r[1])
+  eq(count("AuctionHouseFrame:SetSearchText"), s0 + 1, "Shift, no item id: Blizzard's box filled")
+  eq(lastCall("AuctionHouseFrame:SetSearchText").args[1], "D", "Shift, no item id: the row's name")
+  eq(lastCall("GameTooltip:SetText").args[1], "Press Search in Blizzard's Buy tab")
+  S.shift, S.buyTab = false, nil
   click(r[1])
   click(r[1].sell)
   eq(lastCall("QF.showSell").args[1], "D", "Sell > puts it on top of Sell")

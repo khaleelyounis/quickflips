@@ -2400,7 +2400,7 @@ T("supplyDay: no scan, nothing listed, ratio, growth, floorR, known, min", funct
   eq(next(C.supplyDay(series, tot, 101)), nil, "no scan that day: {}")
   tot[101] = 1000
   local e = C.supplyDay(series, tot, 101); eq(e.n, 0); eq(e.known, true, "nothing listed: nothing to saturate")
-  series[101] = { n = 20, min = 80 }
+  series[101] = { n = 20, min = 80 }; series[95].min, series[96].min = 1000, 50 -- unequal lows: the median 100, the mean 221
   local s = C.supplyDay(series, tot, 101)
   eq(s.ratio, 2); eq(s.min, 80); eq(s.growth, 2, "against d-2"); eq(s.floorR, 0.8); eq(s.known, true); eq(#s.lows, 7)
   series[99] = nil; eq(C.supplyDay(series, tot, 101).growth, nil, "no d-2 point")

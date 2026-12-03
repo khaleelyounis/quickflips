@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.2 - 2026-12-03
+
+- Fixed: Check now in Explore said "Sold out: someone bought it" for gear that was still listed, and Check listings now in Price check and Check this item now in Sell found none of its listings. The auction house keys every item by its item level and suffix and the search asked for neither; it now asks for that exact item level and suffix. With Any suffix, or a suffix not seen in a scan yet, it asks every listing of the item the way Blizzard's Sell tab does.
+- Explore says how to buy a steal right there: Check now (1 search), wait for Ready to buy, then Buy buys that one listing.
+- Search ideas: a card you saved with Add to Snipe (or a saved search with the card's own name) stays "In your searches", after a /reload too, sorts after the others, and its Add to Snipe stays off, so it is never saved twice.
+- Right-click any item row (Snipe, Explore, Ledger, Sell, Price check) to open it in Price check with its suffix. Sends nothing.
+- Shift + left-click an item row to put its name in Blizzard's search box while Blizzard's Buy tab is open, then press Blizzard's Search. Sends nothing; Blizzard's own Buy works as before.
+
 ## 0.4.1 - 2026-12-03
 
 - Resale now rests on the item's own copies and sales: the lower of its sales (once it has 3 or more in 14 days) and its next copy minus 1s, never above fair value counted without the copy being judged (with no price, the tooltip says "fair value ... without the cheapest copy" when that sets it and differs from the Fair value line, which counts that copy). A cheaper copy with another suffix, or the same suffix on a similar item, no longer pulls it down. Explore, Snipe stars, Price check and the tooltip all follow; Sell and the Ledger still use fair value.

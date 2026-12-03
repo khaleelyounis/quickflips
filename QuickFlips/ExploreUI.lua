@@ -518,7 +518,7 @@ local function refilter()
 end
 
 -- Words ------------------------------------------------------------------------------------------------------------
-local function reasonOf(e) return QF.resaleWords(e.x, e.rTerm, e.rIn, e.sfx) end
+local function reasonOf(e) return QF.resaleWords(e.x, e.rTerm, e.rIn) end
 local function poolOf(e) return Core.sfxPool(e.class, e.sub) end
 -- An entry's gate in words (docs/V31_SPEC.md 14.1): the row's word form, or long (the strip, the tooltips).
 local function gateWords(e, gate, long) return QF.gateWords(gate, e.x, boxRule(), long and "long" or "word") end
@@ -991,7 +991,7 @@ local function statusOf(e)
     local g, why = jd.gate, nil
     if g == "price" or g == "profit" then
       if jd.term == "next" and jd.t.next ~= (e.rIn and e.rIn.next) then why = "Its next copy now lists at " .. m(jd.t.next, "price") .. "."
-      elseif jd.term ~= e.rTerm then why = cap1(QF.termWords(jd.term, jd.t, e.sfx)) .. "."
+      elseif jd.term ~= e.rTerm then why = cap1(QF.termWords(jd.term, jd.t)) .. "."
       elseif g == "price" then why = "It is now " .. (Core.band(jd.unit, jd.base)) .. "% of resale."
       else why = "Only " .. QF.money(jd.profit, "signed") .. " profit at the live price." end
     else why = cap1(QF.gateWords(g, jd.vd and jd.vd.x or e.x, boxRule(), "long")) .. "." end
@@ -1025,7 +1025,7 @@ local function paintStrip(e)
   else
     s.resale:SetText("Resale -"); s.pips:Hide(); s.ev:SetText("")
   end
-  local why = cap1((live and QF.resaleWords(jd.vd.x, jd.term, jd.t, e.sfx)) or reasonOf(e)) .. "."
+  local why = cap1((live and QF.resaleWords(jd.vd.x, jd.term, jd.t)) or reasonOf(e)) .. "."
   if (live and jd.term or e.rTerm) ~= "fair" then why = why .. " Fair value " .. m(e.v, "price") .. "." end
   if r and not ((live and jd.t) or e.rIn or NONE).sale then why = why .. " No sales seen: from listings only." end
   s.why:SetText(why)

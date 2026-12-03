@@ -526,7 +526,7 @@ T("create a saved search in the editor", function()
   click(find(function(f) return f.__text == "Save" and f.__parent == editor end))
   eq(#QF.db.searches, 1, "saved")
   local s = QF.db.searches[1]
-  eq(s.name, "Green legs"); eq(s.minProfit, 10000, "gold to copper"); eq(s.maxPct, 0.6, "default max %")
+  eq(s.name, "Green legs"); eq(s.minProfit, 10000, "gold to copper"); eq(s.maxPct, 0.7, "default max %: 70%")
   eq(s.rotate, true, "in rotation")
 end)
 
@@ -754,7 +754,7 @@ T("price check: the same value as the Ledger's Fair now and the tooltip", functi
   local tip = tooltip(GIL)
   ok(tip:find("Fair value=" .. QF.money(P.f.v, "table") .. " · " .. P.f.ev .. " evidence", 1, true), "the tooltip's fair value: " .. tip)
   ok(tip:find("Good buy up to=none: " .. QF.gateWords("listed", P.goodX, P.rule, "word"), 1, true), "the tooltip says the same: " .. tip)
-  eq(plain(pc().head.rule.__text), "Green legs rule: at most 60%, 1g profit, Some evidence", "the saved search that returns it")
+  eq(plain(pc().head.rule.__text), "Green legs rule: at most 70%, 1g profit, Some evidence", "the saved search that returns it")
   QF.showPrice({ name = "Green Iron Leggings", link = GIL, key = key, quality = 4 })
   eq(PS().f.v, (QF.market(key)), "a link whose quality differs: the same value")
   eq(pc().head.line.__text, "Resale 4g 00s: no good buy: too many listed.")
@@ -837,10 +837,10 @@ T("tooltip block (12.1): fair value, typical, sells, good buy, You and Risky in 
   local net = QF.ledger().flips[1].net
   replays = 0
   local s = tooltip(GIL)
-  eq(s, " \nQuickFlips\nFair value=4g 28s · Some evidence\nResale=4g 00s · sells for 4g 00s (1 sale)\n"
+  eq(s, " \nQuickFlips\nFair value=4g 28s · Some evidence\nResale=4g 00s · newest sale 4g 00s\n"
     .. "Sells=1 sale seen (14 days)\nGood buy up to=none: no recent scan\n"
     .. "You=bought 1g 50s 00c · sold " .. QF.money(QF.ledger().flips[1].ask or net, "exact"),
-    "no trend, no Based on, no listings line without a fresh scan; your sale at its asked price is a sale sample")
+    "no trend, no Based on, no listings line without a fresh scan; your sale at its asked price is a sale sample; 1 sale sets V, not R")
   for _, old in ipairs({ "Based on", "Listed", "sell-through", "Your flips", "Last buy", "Open lots", "TRAP" }) do
     eq(s:find(old, 1, true), nil, old .. " is retired")
   end
@@ -873,7 +873,8 @@ T("tooltip block (12.1): fair value, typical, sells, good buy, You and Risky in 
   rule.minProfit = 20000
   judgeable(true); QF.db.snap = snap -- a known market: this test is the deposits
   penter()
-  eq(PS().f.v, 43300, "the scan counts too"); eq(PS().good, 17800, "the resale 4g: 38,000 kept after the cut - 200 lost - 2g profit")
+  eq(PS().f.v, 43300, "the scan counts too"); eq(PS().f.rTerm, "next", "1 sale (4g) sets no cap: the next copy 4g 10s - 1s")
+  eq(PS().good, 18600, "the resale 4g 09s: 38,855 kept after the cut - 200 lost - 2g profit, to the silver")
   judgeable(false)
   rule.minProfit = mp
   QF.db.h.F["3842"], L.replay, QF.db.snap = saved, replay, snap
@@ -1552,19 +1553,19 @@ T("price check: the rule: the row's search, the first matching search, else the 
   ok(tipsOf(pc().head):find("Also matching: none", 1, true), "no other search")
   QF.db.searches = { MAIL_LEGS }
   penter()
-  eq(plain(pc().head.rule.__text), "Default rule: at most 60%, 1g profit, Some evidence", "no search returns it")
-  eq(PS().good, 33600); eq(pc().head.good.__text, "Good buy up to 3g 36s", "the default rule (60% at install)")
+  eq(plain(pc().head.rule.__text), "Default rule: at most 70%, 1g profit, Some evidence", "no search returns it")
+  eq(PS().good, 39200); eq(pc().head.good.__text, "Good buy up to 3g 92s", "the default rule (70% at install)")
   W.tipOwner = G.UIParent
-  eq(tipLines(LOFTY)["Good buy up to"], "3g 36s", "the tooltip's: the same number")
-  opt.defaultMaxPct = 0.7
+  eq(tipLines(LOFTY)["Good buy up to"], "3g 92s", "the tooltip's: the same number")
+  opt.defaultMaxPct = 0.6
   penter()
-  eq(PS().good, 39200, "it follows /qf opt defaultMaxPct"); eq(tipLines(LOFTY)["Good buy up to"], "3g 92s", "as the tooltip does")
+  eq(PS().good, 33600, "it follows /qf opt defaultMaxPct"); eq(tipLines(LOFTY)["Good buy up to"], "3g 36s", "as the tooltip does")
+  opt.defaultMaxPct = 0.7
   opt.defaultMinProfit = 30000
   penter()
   eq(PS().good, 20700, "the profit binds: 53295 - the 2534 lost deposit - 30000"); eq(tipLines(LOFTY)["Good buy up to"], "2g 07s")
   opt.defaultMinProfit = 10000
   eq(plain(pc().head.rule.__text):sub(1, 25), "Default rule: at most 70%")
-  opt.defaultMaxPct = 0.6
   QF.db.searches = searches
   penter("Lofty Legguards of Magic")
   eq(PS().isDefault, true, "Plate lists no of Magic"); ok(plain(pc().head.rule.__text):find("^Default rule:"))
@@ -1759,7 +1760,7 @@ T("price check: Any suffix arms nothing; no suffix comes back as No suffix", fun
   pprice("", "", "")
   clearLive()
   penter("Plain Boots")
-  eq(PS().f.v, 50000, "its own three listings"); eq(PS().good, 29900, "60% of the resale 4g 99s 99c, whole silver")
+  eq(PS().f.v, 50000, "its own three listings"); eq(PS().good, 34900, "70% of the resale 4g 99s 99c, whole silver")
   click(pc().check)
   eq(PS().deal.onlySfx, "0", "no suffix: only listings without one")
   answer({ res(PLAIN, nil, 20000, false, 99999), res(PLAIN, nil, 25000), res(PLAIN, nil, 49000), res(PLAIN, nil, 51000) }, PLAIN)

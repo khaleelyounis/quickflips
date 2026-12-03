@@ -232,7 +232,7 @@ T("defaults are applied on ADDON_LOADED for our addon only", function()
   eq(db, A.env.QuickFlipsDB, "QF.db is QuickFlipsDB")
   eq(db.v, 2, "a new install starts at 2"); eq(db.lastScan, 0); eq(db.house, "auto")
   eq(db.opt.cut.F, 0.05); eq(db.opt.cut.G, 0.15); eq(db.opt.k[3], 0.60); eq(db.opt.keepDays, 14)
-  eq(db.opt.minDays, nil, "retired"); eq(db.opt.defaultMaxPct, 0.6); eq(db.opt.defaultMinProfit, 10000); eq(db.opt.sound, true)
+  eq(db.opt.minDays, nil, "retired"); eq(db.opt.defaultMaxPct, 0.7, "At most 70%"); eq(db.max70, true, "a new install needs no upgrade"); eq(db.opt.defaultMinProfit, 10000); eq(db.opt.sound, true)
   eq(db.opt.size, 1, "Size 100%"); eq(db.opt.dock, true, "docked"); eq(db.opt.pos, nil, "no float position yet")
   eq(db.opt.sim, 3, "similar items within 3 levels (D3)"); eq(db.opt.sellDur, 2, "new posts last 8 h")
   ok(db.h.F and db.h.G and db.sales.F and db.sales.G and db.sfx.F and db.sfx.G and db.snap and db.keymap and db.log
@@ -262,6 +262,22 @@ T("defaults fill missing keys only, and old history is pruned", function()
   C.time = C.time + 86400
   login(C)
   eq(db.h.F.old, nil, "pruned again the next day")
+end)
+
+T("At most 70% (0.4.1): a stored 60% moves to 70% once; 65%, 80% and saved searches stay", function()
+  local function load(pct)
+    local db = { opt = { defaultMaxPct = pct }, searches = { { name = "S", maxPct = 0.6 } } }
+    login(newWorld(db))
+    return db
+  end
+  local db = load(0.6)
+  eq(db.opt.defaultMaxPct, 0.7, "0.4.0's 60% moves"); eq(db.max70, true, "the one-time flag")
+  eq(db.searches[1].maxPct, 0.6, "a saved search keeps its own %")
+  db.opt.defaultMaxPct = 0.6 -- set again after the upgrade
+  login(newWorld(db))
+  eq(db.opt.defaultMaxPct, 0.6, "once: a 60% set after the upgrade stays")
+  eq(load(0.65).opt.defaultMaxPct, 0.65, "a user-set 65% stays"); eq(load(0.8).opt.defaultMaxPct, 0.8, "80% stays")
+  eq(load(nil).opt.defaultMaxPct, 0.7, "none stored: the default")
 end)
 
 T("house detection and cut", function()
@@ -323,7 +339,7 @@ T("QF.verdict: the 8 h deposit and one lost relist at 50% sell-through; vendor f
   eq(QF.ruleOf({ minEv = "Solid" }).minEv, "Solid", "the search's own evidence minimum")
   eq(QF.ruleOf({ minEv = "Thin" }).minEv, "Some", "a saved Thin reads as Some")
   local d = QF.defaultRule()
-  eq(d.maxPct .. "|" .. d.minProfit .. "|" .. d.minEv .. "|" .. tostring(d.vendor), "0.6|10000|Some|false", "the default rule")
+  eq(d.maxPct .. "|" .. d.minProfit .. "|" .. d.minEv .. "|" .. tostring(d.vendor), "0.7|10000|Some|false", "the default rule")
 end)
 
 local KNIGHT = "|cnIQ2:|Hitem:10129::::::::1:1491::1:1:12755:1:28:5252:::::|h[Name of the Knight]|h|r"

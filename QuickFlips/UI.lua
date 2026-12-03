@@ -1364,7 +1364,7 @@ local function fillDetail()
     detail.fair:SetText("Resale " .. m(x.base) .. " (fair " .. m(f.v) .. ")")
     detail.pips:set(EVN[x.rEv])
     detail.ev:Hide()
-    detail.src:SetText(sources(d, (QF.resaleWords(x, f.rTerm, f.rIn, f.name):gsub("^%l", string.upper)) .. " ("
+    detail.src:SetText(sources(d, (QF.resaleWords(x, f.rTerm, f.rIn):gsub("^%l", string.upper)) .. " ("
       .. x.rEv:lower() .. " evidence). "))
   elseif f.v then
     detail.fair:SetText("Fair value " .. m(f.v))

@@ -1758,18 +1758,16 @@ function C.searchFinds(s, q, it)
 end
 
 
--- Resale value (rule R, 4.4): what a copy bought now relists and sells for. t = { fair, sale, ns, salesFrom, next,
--- better, sim } in copper (fair: whole silver). min(fair, median sale, next copy - 1s); with no solid sales (3 or more
--- of this item + suffix) the cheapest same-or-better suffix and the same suffix on similar items, each - 1s, cap it
--- too. Whole silver and the term that set it (a tie keeps the earlier term), or nil (none, or under 1s).
+-- Resale value (rule R, docs/V31_SPEC.md 4.5): what a copy bought now relists and sells for, from the item's own
+-- evidence. t = { fair, sale, ns, salesFrom, next } in copper (fair: whole silver). min(fair, the median sale when solid
+-- (3 or more of this item + suffix), next copy - 1s); fewer sales, other suffixes and similar items set no cap (fair
+-- already draws on them). Whole silver and the term that set it (a tie keeps the earlier term), or nil (none, or under 1s).
 function C.resale(t)
   if not (t and t.fair) then return nil end
   local r, term = t.fair, "fair"
   local function cap(v, name) if v and v < r then r, term = v, name end end
-  cap(t.sale, "sales"); cap(t.next and t.next - 100, "next")
-  if not (t.sale and t.salesFrom == "item" and t.ns >= 3) then
-    cap(t.better and t.better - 100, "better"); cap(t.sim and t.sim - 100, "sim")
-  end
+  if t.salesFrom == "item" and (t.ns or 0) >= 3 then cap(t.sale, "sales") end
+  cap(t.next and t.next - 100, "next")
   r = C.floorSilver(math.floor(r))
   if r <= 0 then return nil end
   return r, term
@@ -1781,15 +1779,6 @@ function C.sfxClass(ns, sr, factor, nf)
   if ns >= 5 and sr then return sr >= 0.8 and "good" or sr < 0.4 and "horrible" or "mid" end
   if factor and nf >= 20 then return factor >= 1.1 and "good" or factor < 0.75 and "horrible" or "mid" end
   return "unknown"
-end
-
--- Same or better (5.5): by class in the type's pool, good >= mid >= horrible (unknown and none rank nothing). Never by
--- the ask factor alone: it is compressed, so a suffix with its type's top factor would never meet a better one, while
--- the class follows the sale ratio wherever 5 sales exist.
-C.SFX_RANK = { good = 2, mid = 1, horrible = 0 }
-function C.sameOrBetter(myCls, theirCls)
-  local a, b = C.SFX_RANK[myCls], C.SFX_RANK[theirCls]
-  return a ~= nil and b ~= nil and b >= a
 end
 
 -- Suffix pools (5.1): armor by its subclass, weapons by role; other weapons (fishing poles, misc) have none.

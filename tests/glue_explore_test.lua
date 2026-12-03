@@ -732,6 +732,7 @@ T("fresh_install_explore: the no-scan card; nothing sent; a scan fills Steals; t
   eq(page().atMost.__text, "65", "At most starts at /qf opt defaultMaxPct")
   eq(page().minProfit.__text, "2", "Min profit at defaultMinProfit, rounded down to whole gold")
   eq(X.F.minProfit, 20000, "the rule uses that 2g too, not 2g 50s"); eq(X.F.maxPct, 0.65)
+  eq(OPT0[1], 0.7, "a new install's At most: 70% (0.4.1)")
   QF.db.opt.defaultMaxPct, QF.db.opt.defaultMinProfit = OPT0[1], OPT0[2]
   setBox(page().atMost, "60"); setBox(page().minProfit, "1")
   eq(#violations, 0, table.concat(violations, "; "))
@@ -883,15 +884,17 @@ T("explore_resale_fields: r, rTerm, rEv; the listing left out; a partial answer'
   eq(e.rTerm, "next"); eq(e.rEv, "Some", "one other listing and one sale")
   e = entry("9001|of Agility")
   eq(e.rTerm, "sales", "3 seen sales of the item"); eq(e.rIn.sale, 55000); eq(e.rIn.ns, 3); eq(e.r, 55000); eq(e.rEv, "Solid")
-  eq(e.rIn.better, 19500, "a better suffix is listed lower"); eq(e.rIn.betterName, "of the Monkey")
+  eq(e.rIn.better, nil, "0.4.1: no better term (the Monkey lists at 19,500)"); eq(e.rIn.sim, nil, "no similar-items term")
   e = entry("9025|of the Bear")
-  eq(e.rTerm, "better", "no sale: the Monkey (as good) caps it"); eq(e.rIn.better, 25000); eq(e.r, 24900)
+  eq(e.rTerm, "next", "no sale: the Monkey at 25,000 no longer caps it; its own next copy does"); eq(e.r, 29900)
   eq(e.ev, "Solid"); eq(e.rEv, "Some", "Solid only with a sale behind it")
-  eq(entry("9024|of the Monkey").rIn.better, nil, "a mid suffix listed lower is not same-or-better")
+  e = entry("9024|of the Monkey")
+  eq(e.rIn.ns, 2); eq(e.rIn.sale, 40000); eq(e.rTerm, "fair", "2 sales of its own set no cap"); eq(e.r, e.v)
+  eq(e.x.V, 39900, "V: min(R, the newest sale)")
   e = entry("9024|of Agility")
-  eq(e.rIn.better, 5000, "a good suffix is better than a mid one"); eq(e.r, 4900); eq(e.rTerm, "better")
+  eq(e.r, 29900, "the Monkey at 5,000 no longer caps it"); eq(e.rTerm, "next")
   e = entry("9013|of the Owl")
-  eq(e.rIn.sim, 10000, "the Owl on a similar mail chest"); eq(e.rTerm, "sim"); eq(e.r, 9900)
+  eq(e.rTerm, "fair", "the Owl on a similar mail chest at 10,000 no longer caps it"); eq(e.r, 29200); eq(e.r, e.v)
   e = entry("9021|0")
   eq(e.rIn.next, 150); eq(e.r, nil, "a next copy at 1s 50c: no resale"); eq(e.profit, nil)
   -- a partial live answer: one price of 4 listed; the next copy from the snapshot's prices
@@ -990,8 +993,8 @@ T("explore_left_out_toggle: N, the toggle, the tooltip counts, the reasons; a le
   end
   -- the strip: the gate in full, no Check now, no Buy
   sel("9013|of the Owl")
-  eq(plain(strip().why.__text), "Owl on similar items lists at " .. m(10000, "price") .. ". Fair value " .. m(entry("9013|of the Owl").v, "price")
-    .. ". No sales seen: from listings only.", "the sim term's short suffix word")
+  eq(plain(strip().why.__text), "Fair value " .. m(entry("9013|of the Owl").v, "price") .. ". No sales seen: from listings only.",
+    "the fair term, said once")
   eq(strip().check.__shown, false); eq(page().buy.__shown, false); eq(strip().note.__shown, false)
   local q0 = count("C_AuctionHouse.SendSearchQuery")
   onClick(strip().check) -- forced: a left-out row never sends
@@ -1396,7 +1399,7 @@ T("explore_states: stale at 3 days, running, no steals (both bodies, the Rare an
     .. "too little suffix data, 1 with too little data, 1 not cheap against resale. Show the ones left out to see why.\nClosest:",
     "the Rare and Epic line gives way to the near misses when they do not fit")
   local nr = page().card.near
-  eq(plain(nr[1].l1.__text), "Wolfstalker Gloves of the Bear · " .. m(6000, "price") .. " · +1g 74s at resale")
+  eq(plain(nr[1].l1.__text), "Wolfstalker Gloves of the Bear · " .. m(6000, "price") .. " · +2g 21s at resale")
   eq(plain(nr[1].l2.__text), "too little data, too many listed, flooded", "fewest gates first, each in words")
   eq(plain(nr[2].l1.__text), "Nightscape Tunic of the Monkey · " .. m(19500, "price") .. " · +69s 05c at resale")
   eq(plain(nr[2].l2.__text), "over your At most, under your Min profit, too many listed"); eq(nr[3].__shown, false, "two candidates")
@@ -1691,7 +1694,7 @@ T("caps_still_work: Explore's armed Buy is greyed over the daily cap; the Ledger
   click(tab("Explore")); pump()
 end)
 
-T("explore_resale_terms: a cluster's next copy; similar items' sales; same-or-better by class, never by factor; non-gear; the cheapest similar copy and your lowest copy", function()
+T("explore_resale_terms: a cluster's next copy; similar items' sales, other suffixes and similar copies set no cap; non-gear; your lowest copy", function()
   fresh()
   local function fairOf(id, name, price) local fx = QF.factsFor(id, nil, nil, true); fx.sfx = name; return QF.fair(tostring(id), id, QF.ctx(), price, fx) end
   -- a cluster at one price: only the listing itself is left out, the second copy at that price is the next copy
@@ -1699,21 +1702,16 @@ T("explore_resale_terms: a cluster's next copy; similar items' sales; same-or-be
   local f = fairOf(9004, "of the Defender", 20000)
   eq(f.rIn.next, 20000, "the second copy at the same price is the next copy"); eq(f.r, 19900); eq(f.rTerm, "next")
   QF.db.live.F = {}; QF.fairChanged()
-  -- no sale of the item + suffix: the similar chest's Bear sales, labelled similar, keep the substitutes
+  -- no sale of the item + suffix: the similar chest's Bear sales, labelled similar, set no cap (0.4.1): R is fair
   f = fairOf(9001, "of the Bear", 30000)
   ok(f.rIn and f.rIn.sale, "a sale from the similar chest")
   eq(f.rIn.salesFrom, "similar"); ok(f.rIn.ns >= 3); eq(f.rIn.sale, 68000)
-  eq(f.rTerm, "better", "3+ sales only on similar items keep the substitutes")
-  -- same-or-better: the cheapest of two good suffixes; by class only, so a lower ask factor never hides a better class
+  eq(f.rTerm, "fair", "3+ sales only on similar items: no cap"); eq(f.r, f.v); eq(f.r, 46000)
+  -- a cheaper other suffix of the item, listed live: no cap (0.4.1); the item's own next copy still caps
   QF.recordLive(9024, "of the Bear", { 3000 }, 1)
   f = fairOf(9024, "of Agility", 8000)
-  eq(f.rIn.better, 3000, "the cheaper of Bear (3,000) and Monkey (5,000)"); eq(f.rIn.betterName, "of the Bear")
-  eq(fairOf(9024, "of the Monkey", 5000).rIn.better, 3000, "the same class counts as same-or-better")
+  eq(f.rIn.better, nil); eq(f.rTerm, "next", "the Bear at 3,000 does not cap Agility"); eq(f.r, 29900)
   QF.db.live.F = {}; QF.fairChanged()
-  local old = QF.db.sfx.F["4.2"]
-  QF.db.sfx.F["4.2"] = { ["of Agility"] = "1.50:20", ["of the Monkey"] = "1.20:20" }; QF.fairChanged()
-  eq(fairOf(9024, "of Agility", 8000).rIn.better, 5000, "the Monkey sells better (its class), whatever its ask factor")
-  QF.db.sfx.F["4.2"] = old; QF.fairChanged()
   -- non-gear: its next listed copy and its sales
   f = QF.fair("9019", 9019, QF.ctx(), 10000, { class = 7, sub = 0, q = 3 })
   ok(f.rIn, "a resale for non-gear"); eq(f.gear, false)
@@ -1722,7 +1720,8 @@ T("explore_resale_terms: a cluster's next copy; similar items' sales; same-or-be
   -- the cheapest copy on similar items; the lowest of your own copies
   QF.setItem(9030, { class = 4, sub = 2, inv = 5, q = 2, req = 36, ilvl = 41, vendor = 10000 })
   QF.recordLive(9002, "of the Monkey", { 15000 }, 1); QF.recordLive(9030, "of the Monkey", { 12000 }, 1)
-  eq(fairOf(9001, "of the Monkey", 19500).rIn.sim, 12000, "the cheaper similar copy")
+  f = fairOf(9001, "of the Monkey", 19500)
+  eq(f.rIn.sim, nil, "0.4.1: a cheaper Monkey on a similar chest (12,000) sets no cap"); eq(f.rTerm, "next"); eq(f.r, 29900)
   QF.db.live.F = {}; QF.fairChanged()
   local post = { e = "post", t = NOW - 3 * 3600 + 120, key = "9002:b103", link = lk(9002, nameOf(9002, 103), 103), name = nameOf(9002, 103),
     amt = 66000, qty = 1, dur = 3, house = "F", id = 70003 }
@@ -1946,7 +1945,7 @@ T("explore_ideas_edges: 14 days; farmed flips; the cover share at 75%", function
   fresh()
 end)
 
-T("explore_v31_steal: a similar item's sale makes a steal; a suffix-less key only by its own sale", function()
+T("explore_v31_steal: a similar item's sale makes a steal and caps V, not R; a suffix-less key only by its own sale", function()
   local sales0, t = QF.db.sales.F, {}
   for k, v in pairs(sales0) do t[k] = v end
   W.items[9027] = { name = "Wolfstalker Breeches", class = 4, sub = 2, inv = 7, req = 43, ilvl = 48, vendor = 1500 }
@@ -1954,12 +1953,15 @@ T("explore_v31_steal: a similar item's sale makes a steal; a suffix-less key onl
   QF.setItem(9027, { class = 4, sub = 2, inv = 7, q = 2, req = 43, ilvl = 48, vendor = 1500 })
   QF.setItem(9028, { class = 2, sub = 1, inv = 17, q = 3, req = 55, ilvl = 60, vendor = 6000 })
   t["9024"], t["9019"] = nil, nil -- their own sales gone; the same suffix (or none) sold on a similar item
-  t["9027"], t["9028"] = sales({ { 1, 40000, 100, 2 } }), sales({ { 1, 30000, nil, 1 } })
+  t["9027"], t["9028"] = sales({ { 1, 35000, 100, 2 } }), sales({ { 1, 30000, nil, 1 } })
   QF.db.sales.F = t
   local fine, err = pcall(function()
     QF.fairChanged(); fresh()
     local e = entry("9024|of the Monkey")
-    eq(e.gate, nil, "the Monkey sold on similar legs: a steal"); eq(e.x.V, 39900)
+    eq(e.gate, nil, "the Monkey sold on similar legs: a steal")
+    eq(e.rTerm, "fair", "that sale sets no cap on R (0.4.1): fair, which draws on it"); eq(e.r, e.v); ok(e.r > 35000)
+    eq(e.x.V, 35000, "V: min(R, the newest qualifying sale), similar items' too"); eq(e.x.newestSim, true)
+    eq(QF.resaleWords(e.x, e.rTerm, e.rIn), "newest sale " .. m(35000, "price") .. " (similar items)")
     local z = entry("9019|0").x
     ok(z.V and z.V > 30000, "a suffix-less key: its own sales only (your flips), never the similar cleaver's 3g: " .. tostring(z.V))
     QF.setItem(9024, { q = 3 }); QF.setItem(9027, { q = 3 }) -- the same at Rare: a similar Rare's sale of the suffix

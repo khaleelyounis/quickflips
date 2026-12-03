@@ -15,7 +15,7 @@ local function defaults()
   return {
     v = 2, lastScan = 0, house = "auto", -- v: 1 until the upkeep job's one-time migration (history per base item)
     opt = { cut = { F = 0.05, G = 0.15 }, k = { 0.05, 0.20, 0.60 }, goblinDepositMult = 5,
-            keepDays = 14, defaultMaxPct = 0.6, defaultMinProfit = 10000, sound = true,
+            keepDays = 14, defaultMaxPct = 0.7, defaultMinProfit = 10000, sound = true,
             dailyCap = 0, itemCap = 0, tiedCap = 0, -- bankroll caps in gold, 0 = off (UI.lua, LedgerUI.lua)
             alert = 1, dealChat = 1, loginSummary = 1, -- 1 = on: the sale alert, the new-deal line, the login summary
             size = 1, dock = true, sim = 3, sellDur = 2, sellRange = 10, sellFold3 = false },
@@ -423,7 +423,7 @@ local function keyName(part) return part == "0" and "0" or QF.sfxName(part) or (
 -- newest look at the others' listings (db.live's answer, else the fresh snapshot's listings that are not yours),
 -- view = Core.liveView of them, outs = your outcomes on that key (c.outs). Also all = the snapshot's others' listings
 -- of every suffix; mineLo[name] = the lowest of your own snapshot listings on that key, mineN[name] how many. depth = every
--- snapshot listing of the item (yours too), lo1 / lo2 its two lowest unit prices. k.lo = the cheapest of k.prices;
+-- snapshot listing of the item (yours too), lo1 / lo2 its two lowest unit prices.
 -- k.sp = the snapshot's prices of a key a db.live answer replaced. Memo per house and item, for one ledger (c.outs, c.mine).
 local function keysOf(c, id)
   local m = keysMemo[c.house]
@@ -467,7 +467,6 @@ local function keysOf(c, id)
   for _, k in pairs(keys) do
     if k.prices then
       k.n, k.view = k.n or #k.prices, Core.liveView(k.prices, k.t)
-      for _, p in ipairs(k.prices) do if not k.lo or p < k.lo then k.lo = p end end
     end
   end
   -- other sellers' sales your scans saw (db.sales, 14 days), dated at their day's noon, as "seen" outcomes of their key;
@@ -826,8 +825,8 @@ local function gearFair(id, c, price, fx, g)
   local ty = f.layer == "other" and C_Item.GetItemSubClassInfo(fx.class, fx.sub) -- "of the Knight plate lists at ..."
   f.ty = ty and ty ~= "" and ty:lower() or nil
   f.range = at and ((fx.req and "req. " or "ilvl ") .. (at - x) .. "-" .. (at + x))
-  -- resale (docs/V3_EXPLORE_SPEC.md 4.3): the item's sales, else its similar items'; the next copy with the listing
-  -- itself left out; the cheapest same-or-better suffix of the item; the same suffix on similar items
+  -- resale (docs/V31_SPEC.md 4.5): the item's sales (they cap R at 3 or more), else its similar items' (words only);
+  -- the next copy with the listing itself left out
   if f.v and s ~= "?" then
     local ok, ps, from = own.keys[s], salesOf(own.keys[s], {}), "item"
     if #ps == 0 then
@@ -840,23 +839,8 @@ local function gearFair(id, c, price, fx, g)
     end
     local mine = own.mineLo[s]
     if mine then nx = math.min(nx or math.huge, mine) end
-    local better, betterName, sim
-    if s ~= "0" then
-      local h = c.house
-      local myC = QF.sfxClassOf(h, fx.class, fx.sub, s)
-      for name, kk in pairs(own.keys) do
-        if name ~= s and name ~= "0" and kk.lo and (not better or kk.lo < better or (kk.lo == better and name < betterName))
-          and Core.sameOrBetter(myC, QF.sfxClassOf(h, fx.class, fx.sub, name)) then
-          better, betterName = kk.lo, name
-        end
-      end
-    end
-    for i = 2, #items do
-      local kk = items[i][s]
-      if kk and kk.lo and (not sim or kk.lo < sim) then sim = kk.lo end
-    end
     f.rIn = { fair = f.v, sale = Core.medianRaw(ps), ns = #ps > 0 and #ps or nil, salesFrom = #ps > 0 and from or nil,
-      next = nx, better = better, betterName = betterName, sim = sim, mine = mine }
+      next = nx, mine = mine }
     f.r, f.rTerm = Core.resale(f.rIn)
     f.rEv = resaleEv(f)
     -- the one judge's facts (docs/V31_SPEC.md 5.2): sales of this key, and of this suffix on the similar items
@@ -985,22 +969,19 @@ local POOLW = { ["4.1"] = "cloth", ["4.2"] = "leather", ["4.3"] = "mail", ["4.4"
   ["W.ranged"] = "ranged weapons", ["W.wand"] = "wands" }
 function QF.poolWord(pool) return POOLW[pool] or "armor" end
 
-local function short(name) return ((name or ""):gsub("^of the ", ""):gsub("^of ", "")) end
 local function salesNote(t) return " (" .. plural(t.ns or 0, "sale") .. (t.salesFrom == "similar" and ", similar items" or "") .. ")" end
--- A resale term in words (docs/V3_EXPLORE_SPEC.md 4.5): t is f.rIn (or a live copy), sfx the suffix name.
-function QF.termWords(term, t, sfx)
+-- A resale term in words (docs/V31_SPEC.md 4.5): t is f.rIn (or a live copy).
+function QF.termWords(term, t)
   local mm = function(c) return QF.money(c, "price") end
   if not t then return "no resale value with enough data" end
   if term == "sales" then return "sells for " .. mm(math.floor(t.sale)) .. salesNote(t) end
   if term == "next" then return "next copy lists at " .. mm(t.next) end
-  if term == "better" then return short(t.betterName) .. " version lists at " .. mm(t.better) end
-  if term == "sim" then return (sfx and sfx ~= "0" and (short(sfx) .. " on similar items lists at ") or "similar items list at ") .. mm(t.sim) end
   return "fair value " .. mm(t.fair) .. (t.sale and salesNote(t) or "")
 end
 -- Where the judge's base comes from: the newest sale when it is under the resale (V < R), else the resale's term.
-function QF.resaleWords(x, term, t, sfx)
+function QF.resaleWords(x, term, t)
   if x.V and x.r and x.V < x.r then return "newest sale " .. QF.money(x.V, "price") .. (x.newestSim and " (similar items)" or "") end
-  return QF.termWords(term, t, sfx)
+  return QF.termWords(term, t)
 end
 
 -- One gate in words (docs/V31_SPEC.md 14.1): form "word" (meta lines, Price check's verdict line, Explore's row line 2,
@@ -1208,7 +1189,7 @@ TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, 
   local good, gate, x = QF.goodBuy(gf, rule, c, fx and fx.vendor or select(11, C_Item.GetItemInfo(link or data.id)))
   if f.v then
     lines[#lines + 1] = { "Fair value", m(f.v, "table") .. " · " .. f.ev .. " evidence" }
-    if x and x.r then lines[#lines + 1] = { "Resale", m(x.base, "table") .. " · " .. QF.resaleWords(x, gf.rTerm, gf.rIn, gf.name or gf.sfx) } end
+    if x and x.r then lines[#lines + 1] = { "Resale", m(x.base, "table") .. " · " .. QF.resaleWords(x, gf.rTerm, gf.rIn) } end
     if f.p25 and f.p75 then lines[#lines + 1] = { "Typical", m(f.p25, "table") .. " - " .. m(f.p75, "table") } end
   elseif f.why == "noscan" or f.gear then -- say why there is no price: gear needs a scan in the last 3 days
     lines[#lines + 1] = { "Fair value", f.why == "noscan" and "none yet: press Scan at the Auction House"
@@ -1278,6 +1259,10 @@ function ev.ADDON_LOADED(name)
   frame:UnregisterEvent("ADDON_LOADED")
   QuickFlipsDB = QuickFlipsDB or {}
   local db = QuickFlipsDB
+  if not db.max70 then -- 0.4.1: At most's default went from 60% to 70%; a stored 60% moves once, any other % stays
+    if db.opt and db.opt.defaultMaxPct == 0.6 then db.opt.defaultMaxPct = 0.7 end
+    db.max70 = true
+  end
   fill(db, defaults())
   QF.db = db
   for sfx, parts in pairs(db.sfxBonus) do
@@ -1484,7 +1469,7 @@ local function help()
   QF.say("/qf stats - data and scan summary (for bug reports)")
   QF.say("/qf ledger - your flips, profit and what you hold")
   QF.say("/qf house F|G|auto - faction or goblin AH prices")
-  QF.say("/qf opt defaultMaxPct 0.6 (= 60% of resale) · defaultMinProfit <copper, 10000 = 1g> · keepDays <days>")
+  QF.say("/qf opt defaultMaxPct 0.7 (= 70% of resale) · defaultMinProfit <copper, 10000 = 1g> · keepDays <days>")
   QF.say("/qf opt dailyCap|itemCap|tiedCap <gold> - spending caps, 0 = off")
   QF.say("/qf opt alert|dealChat|loginSummary 1|0 - sale alert, new-deal line, login summary")
 end

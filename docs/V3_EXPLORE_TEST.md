@@ -1,3 +1,5 @@
+Superseded by docs/V31_TEST.md (0.4.0 ships Explore v3.1 and the one judge).
+
 # QuickFlips checklist (Explore v3)
 
 In QuickFlips 0.4.0 Explore has two sections. **Steals**: the listings in your whole last scan worth buying now to relist, each judged against what it resells for (its recent sales, else the next copy, a same-or-better suffix of the item or the same suffix on similar items, each minus 1s, never above fair value). Bad or unknown suffixes, average suffixes on Uncommon items, vendor-price items and flooded items are left out, and "Show the ones left out" says why for each. **Search ideas**: up to 5 searches worth adding to Snipe, from your own flips and the steals now. Everything in Explore reads your saved scan and sends nothing, except **Check now** (1 search), **Buy** (1 purchase) and **Scan now** (1 scan). Snipe, Price check, Sell and the tooltip still show fair value.

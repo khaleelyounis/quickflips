@@ -1747,15 +1747,22 @@ end)
 
 T("lone_cheap_copy_tooltip: no price: Fair value counts the lone cheap copy; the Resale's fair value leaves it out and says so", function()
   fresh()
-  local tt, link = G.GameTooltip, lk(9013, nameOf(9013, 106), 106) -- the Owl: one copy at 10,000, the rest at 40,000+
-  rawset(tt, "GetItem", function() return nameOf(9013, 106), link end)
-  local from, t = #calls, {}
-  for _, h in ipairs(W.tooltipHooks) do within("hover", nil, h.fn, tt, { id = 9013 }) end
-  for i = from + 1, #calls do if calls[i].name == "GameTooltip:AddDoubleLine" then t[calls[i].args[1]] = plain(calls[i].args[2]) end end
-  rawset(tt, "GetItem", nil)
+  local function tip(id, bonus) -- the tooltip's QuickFlips label -> value lines over id's link, no Snipe row
+    local tt, link = G.GameTooltip, lk(id, nameOf(id, bonus), bonus)
+    rawset(tt, "GetItem", function() return nameOf(id, bonus), link end)
+    local from, t = #calls, {}
+    for _, h in ipairs(W.tooltipHooks) do within("hover", nil, h.fn, tt, { id = id }) end
+    for i = from + 1, #calls do if calls[i].name == "GameTooltip:AddDoubleLine" then t[calls[i].args[1]] = plain(calls[i].args[2]) end end
+    rawset(tt, "GetItem", nil)
+    return t
+  end
+  local t = tip(9013, 106) -- the Owl: one copy at 10,000, the rest at 40,000+
   eq(t["Fair value"], m(30800) .. " · Solid evidence", "QF.fair with no price: the 10,000 copy counted, as the Ledger's Fair now")
   eq(t["Resale"], m(29200) .. " · fair value " .. m(29200, "price") .. " without the cheapest copy",
     "R's fair leaves the copy being judged out, and the words say so")
+  t = tip(9026, 100) -- the Monkey: fair is the same with or without its 20,000 copy
+  eq(t["Fair value"], m(34900) .. " · Solid evidence")
+  eq(t["Resale"], m(34900) .. " · fair value " .. m(34900, "price"), "the same fair value: nothing to say")
 end)
 
 T("explore_d1_flood: flooded on the scanned day before the last only, on the real Data path: the judge and the entry say flooded", function()

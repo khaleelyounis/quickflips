@@ -932,14 +932,14 @@ end
 
 -- The price-free judge's f (the tooltip, Price check with no price): QF.fair at the cheapest listed copy, so that copy is
 -- left out of its own next copy, as Explore and Snipe judge it; a Good buy up to and a steal then agree (7.3). Its fair
--- value leaves that copy out too, so it can differ from the Fair value line (QF.fair with no price): rIn.lowOut says so.
+-- value leaves that copy out too; when that differs from the Fair value line (QF.fair with no price), rIn.lowOut says so.
 function QF.fairAtLow(hk, id, c, fx)
   local f = QF.fair(hk, id, c, nil, fx)
   local lo = f.rIn and f.rIn.next
   if not lo then return f end
-  f = QF.fair(hk, id, c, lo, fx)
-  if f.rIn then f.rIn.lowOut = true end
-  return f
+  local g = QF.fair(hk, id, c, lo, fx)
+  if g.rIn and g.v ~= f.v then g.rIn.lowOut = true end
+  return g
 end
 
 -- Fair value, evidence, weight, the itemID's history string and the whole QF.fair table, for every caller outside

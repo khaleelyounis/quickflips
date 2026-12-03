@@ -2577,6 +2577,22 @@ T("the judge's facts on the real Data path: reading, pets in the memo, depth / l
   eq(bad, false); ok(not gates:find("yours", 1, true), "7 days and a minute: out of the window")
   bad, gates = yours("cancel", 3600)
   eq(bad, true, "a cancel counts too"); ok(gates:find("yours", 1, true), gates)
+  -- S-own on a key with no gear group: the same 7 days of your expired or cancelled posts, with a sale in 14 days
+  ip["2589"] = "0=" .. b36(10000 * 4) .. "," .. b36(50000 * 4)
+  QF.db.sales.F["2589"] = (today - 1) .. ":50001," .. (today - 3) .. ":50002"
+  QF.fairChanged()
+  local function yoursNG(out, ago)
+    local cx = QF.ctx()
+    cx.outs = { [2589] = { { out = out, t = cx.now - ago, key = "2589", ask = 50000 } } }
+    local fn = QF.fair("2589", 2589, cx, 10000)
+    eq(fn.gear, false); eq(fn.j.n14, 2)
+    return QF.verdict(10000, fn, rule, cx).gate
+  end
+  eq(yoursNG("expired", 7 * 86400 - 60), "yours", "non-gear: an expiry 7 days ago less a minute")
+  eq(yoursNG("cancel", 3600), "yours", "non-gear: a cancel")
+  eq(yoursNG("expired", 8 * 86400), nil, "non-gear: 8 days ago, out of the window")
+  ip["2589"], QF.db.sales.F["2589"] = nil, nil
+  QF.fairChanged()
   i["60001"] = was
   for k = 0, 3 do ITEMS[60000 + k], INV[60000 + k] = nil, nil end
 end)

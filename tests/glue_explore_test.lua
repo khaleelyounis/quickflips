@@ -1744,6 +1744,29 @@ T("explore_resale_terms: a cluster's next copy; similar items' sales; same-or-be
   eq(mineOf({ ["b100:19500"] = 1, ["b101:30000"] = 1 }), 19500, "b100's copy is the lower")
 end)
 
+T("explore_d1_flood: flooded on the scanned day before the last only, on the real Data path: the judge and the entry say flooded", function()
+  local was, d1 = QF.db.h.F["9004"], Core.day(SCAN_T) - 1
+  local function rerun(str) -- Data's market phases again on this history, then a whole pass
+    QF.db.h.F["9004"] = str
+    QF.sup.F, QF.sfc.F = nil, nil
+    QF.fairChanged()
+    fresh()
+  end
+  local pts = Core.decode(was)
+  for _, p in ipairs(pts) do if p.d == d1 then p.n = 12 end end -- 2 a day, 12 on d1 alone
+  rerun(Core.encode(pts))
+  local s0, s1 = QF.supplyOf("F", "9004")
+  eq(s0.ratio, nil, "d0 not flooded"); ok((s1.ratio or 0) >= Core.BAR.flood, "d1 flooded: " .. tostring(s1.ratio))
+  local fx, c = QF.factsFor(9004), QF.ctx()
+  fx.sfx = "of the Defender"
+  local v = QF.verdict(20000, QF.fair("9004", 9004, c, 20000, fx), { maxPct = X.F.maxPct, minProfit = X.F.minProfit, minEv = "Some" },
+    c, fx.vendor)
+  eq(v.gate, "flooded", "the judge reads d1's supply")
+  eq(entry(DEF).gate, "flooded", "Explore's entry too")
+  rerun(was)
+  eq(entry(DEF).gate, nil, "back to a steal")
+end)
+
 T("explore_live_gates: the live judge's own class, vendor, flood, profit at the live price, a missing or Thin resale; stacks at unit prices; a looser rule says so", function()
   -- profit at the live unit price, as a number
   arm(BEAR, { res(9002, 103, 25000, 1701), res(9002, 103, 66000, 1702) })

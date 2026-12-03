@@ -51,8 +51,9 @@ First steps
    "Next saved search" (or type Next saved search in the Options search box).
 4. Snipe: make a saved search with "+ New search", then press your key (or
    Next). Click a starred row to check it, then click Buy.
-5. Explore: open it after a scan. Pick a steal, Check now, then Buy. Search
-   ideas: Add to Snipe saves one.
+5. Explore: open it after a scan. Pick a steal, Check now, then Buy. A steal
+   costs at most 70% of its resale value (the At most box); the resale rests
+   on that item's own copies and sales. Search ideas: Add to Snipe saves one.
 6. Price check: type an item name, pick its suffix, type a price, press Enter.
 7. Sell: check the suggested price for the item in view, click Post.
 8. Ledger: open a mailbox now and then. Sales, expired and cancelled auctions

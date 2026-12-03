@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1 - 2026-12-03
+
+- Resale now rests on the item's own copies and sales: the lower of its sales (once it has 3 or more in 14 days) and its next copy minus 1s, never above fair value. A cheaper copy with another suffix, or the same suffix on a similar item, no longer pulls it down. Explore, Snipe stars, Price check and the tooltip all follow; Sell and the Ledger still use fair value.
+- At most now defaults to 70% of resale (Explore's box, the default rule for the tooltip and Price check, and new saved searches). If yours was still at 0.4.0's 60%, it moves to 70% once; any other value and your saved searches keep their own %.
+- Why: in the 19 hours after one scan, items sold for about 1.65x the old resale wherever another suffix or a similar item had set it (1.00x where the item's own evidence did), and buys at 70% of the new resale broke even or better on 83% of resold items.
+
 ## 0.4.0 - 2026-12-02
 
 - Explore is rebuilt around two sections. Steals: listings to buy now in your whole last scan, every armor type and weapon, judged against what they resell for and the newest real sale of that item + suffix (or that suffix on similar items), in 14 days; with no sale, a steal is left out as too little data. Bad suffixes, Uncommon items without a good suffix (no suffix included), suffixes with too little data and vendor-price items are left out, and so is a saturated market: too many listed, flooded, supply growing, prices sliding, or your own copy did not sell this week; flooded, supply growing and prices sliding are each checked on the last scan's day and the scanned day before. "Show the ones left out" says why for each; with no steal, the closest three show with every reason.

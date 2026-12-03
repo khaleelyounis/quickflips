@@ -74,6 +74,8 @@ Gear (`gearFair`, `Data.lua:617-659`), for the judged key `s` (the suffix name, 
 Non-gear (the `Core.fair` branch, `Data.lua:671-675`): keep the `Core.ownLayer` result in a local `own`; `fair = f.v`; `sale = f.vs`, `ns = f.ns` (`Core.fair`'s merged sales, `Core.lua:506-559`; nil when `ns == 0`), `salesFrom = "item"`; `next = own.list and own.list[1]` (the listed prices less your posts and one at `price`, already sorted); `better`, `sim` nil. Limit: no own-copy cap for non-gear.
 
 ### 4.4 `C.resale(t)` (**new**, pure) -> `r, term` or nil
+**Superseded in 0.4.1** (docs/V31_SPEC.md 4.5): the `better` and `sim` terms are gone and sales cap R only when solid.
+
 ```lua
 function C.resale(t)
   if not (t and t.fair) then return nil end

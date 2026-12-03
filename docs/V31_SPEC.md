@@ -56,7 +56,7 @@ A listing has evidence when **at least 1 real sale** happened in the last **14 d
 
 A sale is one distinct (day, price) pair per key: a sweep of identical sales on one day counts once. Seen sales exclude rule 157's snipes (under half the view), as `keysOf` does today. Pets and other non-gear use their own sales only: `db.sales[house][hk]` (seen) plus your sold outcomes.
 
-**Sale value** `V = floorSilver(min(R, newest))`, where R is the resale value (`C.resale`, unchanged) and `newest` is the lowest price on the newest day among all qualifying sales (own key and similar items together). No R, R's evidence under Some (`f.rEv`: Thin when fair value rests on very few prices), or no qualifying sale: no V, gate `evidence`, word "too little data" (its long words name the cause, 14.1). **Decision:** R's evidence must be Some or better, as v3 Explore already required; a Thin R is "too little data" everywhere, so there is no hollow star any more (7.1). 266 sets the sales bar; this keeps v3's floor on the resale itself and changes no count in 4.4.
+**Sale value** `V = floorSilver(min(R, newest))`, where R is the resale value (`C.resale`; rule R as changed in 0.4.1, 4.5) and `newest` is the lowest price on the newest day among all qualifying sales (own key and similar items together). No R, R's evidence under Some (`f.rEv`: Thin when fair value rests on very few prices), or no qualifying sale: no V, gate `evidence`, word "too little data" (its long words name the cause, 14.1). **Decision:** R's evidence must be Some or better, as v3 Explore already required; a Thin R is "too little data" everywhere, so there is no hollow star any more (7.1). 266 sets the sales bar; this keeps v3's floor on the resale itself and changes no count in 4.4.
 
 Price and profit are judged against V: price <= At most x V (At most 0 = at most V itself), profit at V (`Core.profit(price, V, o)`, the 5% / 15% cut and the lost deposit) >= Min profit.
 
@@ -71,6 +71,24 @@ In `gearFair` (Data.lua:659), after `f.rIn` / `f.r` / `f.rEv` (Data.lua:723-726)
 - The one steal: **Wanderer's Cloak of Holy Wrath** (cloth, Uncommon, level 48) at 2g 91s; R 4g 89s (term `sim`); no sale of its own key, 1 sale of "of Holy Wrath" on 1 similar item; V 4g 89s; 9 listed, 1 copy; supply too thin to judge (calm); growth 0.46 / 0.22; floor 1.05 / 1.09.
 - 12 eligible keys have 3+ distinct own-key sales; none is at <= 60% of its V. That is why the calibration's E-item rule (3 sales) gave 0 and 266 gives 1.
 - Similar-item sales for suffixed Rare and Epic keys: 8 such entries on the real file (7 Green Lens variants and Phasing Boots of Nature Resistance), with 0 same-suffix sales on similar items, so allowing that path changes nothing today.
+
+### 4.5 Rule R (changed in 0.4.1, ledger 272-275)
+`C.resale(t)` with `t = { fair, sale, ns, salesFrom, next }` (copper; fair in whole silver):
+
+```lua
+R = min(fair, sale if salesFrom == "item" and ns >= 3, next - 100)  -- floored to silver; nil under 1s
+```
+
+- **sales**: the median of this item + suffix's own sales, only when solid (3 or more in 14 days). Fewer, or sales only on similar items, set no cap; they still feed fair value and the words ("fair value 7g 17s (1 sale, similar items)").
+- **next**: the next copy of this item + suffix (the listing judged left out; your own lowest copy counts), minus 1s.
+- **fair**: the top. Fair value already draws on similar items when the item has little of its own, so no separate similar-items term is needed.
+- **Gone**: the cheapest same-or-better suffix of the item (`better`) and the same suffix on similar items (`sim`), with `C.sameOrBetter`, `C.SFX_RANK`, `keysOf`'s `k.lo` and their words ("Knight version lists at ...", "Holy Wrath on similar items lists at ..."). `f.rTerm` is now `"sales" | "next" | "fair"`; the reason line names the term that set R.
+- **Unchanged**: V (4.1, variant A of ledger 273: the newest of all qualifying sales, this suffix on similar items included), `f.rEv` (Solid only with a sale behind it), every gate and bar, Sell and the Ledger (fair value).
+- **At most**: the default rule is 70% (`opt.defaultMaxPct = 0.7`): Explore's box, the tooltip and Price check with no matching search, the editor's new search. On load, a saved `defaultMaxPct` of exactly 0.6 moves to 0.7 once (flag `max70` in the saved data); any other value and saved searches keep their own %. The 60% numbers elsewhere in this spec describe 0.4.0.
+
+**Evidence** (forward test of ledger 271 and calibration of 273: the 12-02 06:21 snapshot against 6,464 later sales in 19 h; one house): under 0.4.0, later sales were a median 1.46x R (plate lane 1.26x, your own sales 1.26x) and 1.69x V; where the better or similar term set R (82% of sold keys) 1.65x, where the item's own next copy, sales or fair set it 1.05x. Under rule A: sales 0.98x R and 1.08x V (p25 0.88); no loss on 83% of resold keys at 70% of R (90% at 60%, 76% at 80%); no bad-suffix steal. Variant B (V capped by this key's own sales only) failed the 80% no-loss bar (72%), so A stands. Limit: where fair sets R (62% of sold rows under A), sales came in at 0.85x R (p25 0.57); the newest-sale cap on V brings the median back to 1.09x, not the tail.
+
+**Real data with the built code** (both saved-file copies, 70% / 1g): steals 2 on the 06:21 copy (Wanderer's Cloak of Holy Wrath, Praetorian Cloak of Magic; 0.4.0 at 70%: 1) and 4 on the 22:08 copy (0.4.0: 0), each resting on 1 qualifying sale with R = fair; Snipe, Price check and the tooltip agree on every steal and near miss (5 of 5, 7 of 7). Your 28 buys after 06:21: 1 starred (as 0.4.0); 24 pass price and 1g profit at 70% (0.4.0: 12), 15 of them sold, all at a profit; the saturation gates (flooded, growing, yours, listed, sliding) hold the rest back.
 
 ---
 

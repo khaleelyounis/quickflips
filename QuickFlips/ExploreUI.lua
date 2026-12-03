@@ -1361,7 +1361,7 @@ function ui.buildExplore(p)
   end, { 150, 170 })
   P.sections:SetPoint("TOPLEFT", 12, -94)
   local ST = { "Listings in your last scan worth buying now to relist, best profit first.",
-    "Searches worth adding to Snipe, from your flips and the steals now." }
+    "Searches worth adding to Snipe, from the sales and listings in your last scans; your flips only rank them." }
   for i, b in ipairs(P.sections.parts) do
     b.count = ui.text(b, 12, "sec")
     b.count:SetPoint("LEFT", b:GetFontString(), "RIGHT", 6, 0)

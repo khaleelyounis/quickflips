@@ -1,6 +1,6 @@
 # QuickFlips checklist (0.4.1: resale from the item's own evidence, At most 70%)
 
-Resale now comes from this item + suffix's own copies and sales: the lower of its sales (3 or more in 14 days) and its next copy minus 1s, never above fair value. Cheaper copies with another suffix, or the same suffix on similar items, no longer pull it down. At most defaults to 70%. Sell and the Ledger still use fair value. Nothing here sends anything except the clicks named.
+Resale now comes from this item + suffix's own copies and sales: the lower of its sales (3 or more in 14 days) and its next copy minus 1s, never above fair value counted without the copy being judged. Cheaper copies with another suffix, or the same suffix on similar items, no longer pull it down. At most defaults to 70%. Sell and the Ledger still use fair value. Nothing here sends anything except the clicks named.
 
 ## Before you start
 1. Type `/console scriptErrors 1` once, so any Lua error shows on screen.
@@ -10,7 +10,7 @@ Resale now comes from this item + suffix's own copies and sales: the lower of it
 | # | Where | Do this | Looks right if |
 |---|---|---|---|
 | 1 | Explore | Click **Explore** (nothing sent) | **At most** reads 70 (unless you had set your own % other than 60). Each steal's second line reads "Resale: sells for ...", "next copy lists at ...", "fair value ..." or "newest sale ..."; never "... version lists at" or "... on similar items lists at" |
-| 2 | Tooltip | Hover 3 gear items with a suffix, at least one with no other copy of its own suffix listed | The Resale line names sales ("sells for ..."), the next copy, fair value or "newest sale ...", never "... version lists at" or "... on similar items lists at", and its amount is at or under the Fair value line |
+| 2 | Tooltip | Hover 3 gear items with a suffix, at least one with no other copy of its own suffix listed | The Resale line names sales ("sells for ..."), the next copy, fair value or "newest sale ...", never "... version lists at" or "... on similar items lists at". When it reads "fair value X" its amount is X; with a copy listed it reads "fair value X without the cheapest copy", and X (like the Resale amount) can differ from the Fair value line, which counts that copy |
 | 3 | Snipe | **Edit** a saved search, Cancel; then **+ New search**, Cancel (nothing sent) | the saved search keeps its own "Price at most" % (for example 50); the new one starts at 70 |
 | 4 | Price check | Type an item no saved search finds (nothing sent) | the rule line reads "Default rule: at most 70%, 1g profit, Some evidence" |
 | 5 | All | Take an Explore steal: Price check with its price; hover it; run a saved search that finds it (1 search) | the same verdict, profit and Resale in Explore, Price check, the tooltip (Good buy up to matches Price check with no price) and Snipe's star |

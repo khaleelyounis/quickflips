@@ -931,11 +931,15 @@ function QF.goodBuy(f, rule, c, vendor)
 end
 
 -- The price-free judge's f (the tooltip, Price check with no price): QF.fair at the cheapest listed copy, so that copy is
--- left out of its own next copy, as Explore and Snipe judge it; a Good buy up to and a steal then agree (7.3).
+-- left out of its own next copy, as Explore and Snipe judge it; a Good buy up to and a steal then agree (7.3). Its fair
+-- value leaves that copy out too, so it can differ from the Fair value line (QF.fair with no price): rIn.lowOut says so.
 function QF.fairAtLow(hk, id, c, fx)
   local f = QF.fair(hk, id, c, nil, fx)
   local lo = f.rIn and f.rIn.next
-  return lo and QF.fair(hk, id, c, lo, fx) or f
+  if not lo then return f end
+  f = QF.fair(hk, id, c, lo, fx)
+  if f.rIn then f.rIn.lowOut = true end
+  return f
 end
 
 -- Fair value, evidence, weight, the itemID's history string and the whole QF.fair table, for every caller outside
@@ -976,7 +980,7 @@ function QF.termWords(term, t)
   if not t then return "no resale value with enough data" end
   if term == "sales" then return "sells for " .. mm(math.floor(t.sale)) .. salesNote(t) end
   if term == "next" then return "next copy lists at " .. mm(t.next) end
-  return "fair value " .. mm(t.fair) .. (t.sale and salesNote(t) or "")
+  return "fair value " .. mm(t.fair) .. (t.lowOut and " without the cheapest copy" or "") .. (t.sale and salesNote(t) or "")
 end
 -- Where the judge's base comes from: the newest sale when it is under the resale (V < R), else the resale's term.
 function QF.resaleWords(x, term, t)

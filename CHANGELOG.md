@@ -2,7 +2,7 @@
 
 ## 0.4.1 - 2026-12-02
 
-- Resale now rests on the item's own copies and sales: the lower of its sales (once it has 3 or more in 14 days) and its next copy minus 1s, never above fair value. A cheaper copy with another suffix, or the same suffix on a similar item, no longer pulls it down. Explore, Snipe stars, Price check and the tooltip all follow; Sell and the Ledger still use fair value.
+- Resale now rests on the item's own copies and sales: the lower of its sales (once it has 3 or more in 14 days) and its next copy minus 1s, never above fair value counted without the copy being judged (with no price, the tooltip says "fair value ... without the cheapest copy" when that sets it, so it can differ from the Fair value line). A cheaper copy with another suffix, or the same suffix on a similar item, no longer pulls it down. Explore, Snipe stars, Price check and the tooltip all follow; Sell and the Ledger still use fair value.
 - At most now defaults to 70% of resale (Explore's box, the default rule for the tooltip and Price check, and new saved searches). If yours was still at 0.4.0's 60%, it moves to 70% once; any other value and your saved searches keep their own %.
 - Why: in the 19 hours after one scan, items sold for about 1.65x the old resale wherever another suffix or a similar item had set it (1.05x where the item's own copies or sales did), and buys at 70% of the new resale broke even or better on 83% of resold items.
 

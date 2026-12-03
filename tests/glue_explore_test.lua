@@ -1745,6 +1745,19 @@ T("explore_resale_terms: a cluster's next copy; similar items' sales, other suff
   eq(mineOf({ ["b100:19500"] = 1, ["b101:30000"] = 1 }), 19500, "b100's copy is the lower")
 end)
 
+T("lone_cheap_copy_tooltip: no price: Fair value counts the lone cheap copy; the Resale's fair value leaves it out and says so", function()
+  fresh()
+  local tt, link = G.GameTooltip, lk(9013, nameOf(9013, 106), 106) -- the Owl: one copy at 10,000, the rest at 40,000+
+  rawset(tt, "GetItem", function() return nameOf(9013, 106), link end)
+  local from, t = #calls, {}
+  for _, h in ipairs(W.tooltipHooks) do within("hover", nil, h.fn, tt, { id = 9013 }) end
+  for i = from + 1, #calls do if calls[i].name == "GameTooltip:AddDoubleLine" then t[calls[i].args[1]] = plain(calls[i].args[2]) end end
+  rawset(tt, "GetItem", nil)
+  eq(t["Fair value"], m(30800) .. " · Solid evidence", "QF.fair with no price: the 10,000 copy counted, as the Ledger's Fair now")
+  eq(t["Resale"], m(29200) .. " · fair value " .. m(29200, "price") .. " without the cheapest copy",
+    "R's fair leaves the copy being judged out, and the words say so")
+end)
+
 T("explore_d1_flood: flooded on the scanned day before the last only, on the real Data path: the judge and the entry say flooded", function()
   local was, d1 = QF.db.h.F["9004"], Core.day(SCAN_T) - 1
   local function rerun(str) -- Data's market phases again on this history, then a whole pass

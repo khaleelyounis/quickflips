@@ -51,7 +51,7 @@ One helper, `itemRow.click(b, left, of, right)` in UI.lua (exported as `QF.ui.it
 - Shift + left-click with an item: the base name (`db.names[id]`, else the client's name for the id) and the row's
   suffix (`x.onlySfx`, else `x.sfx`, else `QF.sfxOfKey(x.key)`; Price check's Similar rows: the suffix checked, its
   gear Listed rows: their own), as "Base of the Monkey" (ledger 289: the user's in-game test showed Forever's server
-  then lists that suffix only); no suffix ("0"), any ("?"), or none learned: the base name; no item id: the row's name;
+  then lists that suffix only); no suffix ("0"), any ("?"), or none learned: the base name; no item id, or no base name known: the row's name;
   into `AuctionHouseFrame:SetSearchText(name)` only inside `if AuctionHouseFrame and AuctionHouseFrame:IsShown()`. The
   row's tooltip then says "Press Search in Blizzard's Buy tab", or "Open Blizzard's Buy tab first" when SetSearchText
   returns false (another Blizzard tab) or the AH is not shown. Sends nothing; the row's left action does not run.

@@ -2027,6 +2027,11 @@ T("price check: Listed rows, similar items, a row click", function()
   click(LS.sfxRows[listed["of the Beast"]])
   eq(ah.__search, QF.db.names[LOFTY] .. " of the Beast", "Shift on a Listed row: the item checked with that row's suffix")
   eq(PS().item.sfx, "of the Champion", "Shift: the suffix checked is unchanged")
+  local beast = LS.sfxRows[listed["of the Beast"]].item
+  beast.name = "?b99999" -- a suffix part not learned yet reads "?...": Shift puts the base name
+  click(LS.sfxRows[listed["of the Beast"]])
+  eq(ah.__search, QF.db.names[LOFTY], "Shift on an unnamed Listed row: the base name")
+  beast.name = "of the Beast"
   -- a "+N more" row has no item: no Shift, no hint (Listed and Similar)
   local nearby, a0 = Core.sellNearby, nil
   Core.sellNearby = function(...)
@@ -2123,6 +2128,11 @@ T("price check: a goods row's hover; a commodity is refused; the history line wi
   r.__scripts.OnEnter(r)
   eq(lastCall("GameTooltip:SetText").args[1], "this item: 2 listed from " .. QF.money(500, "table") .. " at your last scan ("
     .. os.date("%H:%M", QF.db.snap.F.t) .. ")", "the snapshot's time, no error")
+  local ah, shown0, tab0, shift0 = G.AuctionHouseFrame, G.AuctionHouseFrame.__shown, W.buyTab, W.shift
+  ah.__shown, W.buyTab, W.shift = true, true, true -- 289: Shift on a goods row puts the base name, never "... this item"
+  click(r)
+  eq(ah.__search, "Minor Healing Potion", "Shift on a goods Listed row: the base name")
+  ah.__shown, W.buyTab, W.shift = shown0, tab0, shift0
   W.keyInfo[GOODS] = { itemName = "Minor Healing Potion", isCommodity = true, quality = 1 }
   local n = sent()
   click(pc().check)

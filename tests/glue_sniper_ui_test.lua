@@ -1353,7 +1353,7 @@ T("rows: name, star slot, badges, meta, Price, Fair value with pips, the verdict
     eq(table.concat(row.__clicks or {}, ","), "LeftButtonUp,RightButtonUp", "the left and right buttons (280)")
     eq(row.__scripts.OnMouseUp, nil, "no OnMouseUp handler")
   end
-  -- right-click: the row's entry in Price check (280); Shift + left-click: its base name in Blizzard's search box
+  -- right-click: the row's entry in Price check (280); Shift + left-click: its name with its suffix in Blizzard's search box
   -- (281); neither sends anything or opens the row
   local real, r0, opened, ah = QF.showPrice, requests(), QF.snipe.opened, G.AuctionHouseFrame
   QF.showPrice = rec("QF.showPrice")
@@ -1381,6 +1381,9 @@ T("rows: name, star slot, badges, meta, Price, Fair value with pips, the verdict
   S.items[105], db.names[105] = { name = "Thin Belt" }, nil -- no stored name: the client's base name (GetItemInfo)
   click(r[3])
   eq(lastCall("AuctionHouseFrame:SetSearchText").args[1], "Thin Belt of the Bear", "Shift: GetItemInfo's base name and the suffix")
+  S.items[105] = nil -- no base name known at all: the row's own name, no error
+  eq(pcall(click, r[3]), true, "Shift, no base name: no error")
+  eq(lastCall("AuctionHouseFrame:SetSearchText").args[1], "Thin Belt of the Owl", "Shift, no base name: the row's name")
   S.items[105], db.names[105], d3.sfx, d3.onlySfx = nil, "Thin Belt", sfx0, only0
   S.buyTab = false -- Blizzard's Sell or Auctions tab: SetSearchText says no
   click(r[3])

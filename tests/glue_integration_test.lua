@@ -69,6 +69,7 @@ function M.GetChecked(f) return f.__checked end
 function M.RegisterEvent(f, e) f.__events[e] = true end
 function M.UnregisterEvent(f, e) f.__events[e] = nil end
 function M.RegisterForClicks(f, ...) f.__clicks = { ... } end
+function M.SetSearchText(f, t) f.__search = t; return W.buyTab end -- AuctionHouseFrameMixin's: true only in a Buy mode
 function M.SetPoint(f, ...) f.__points[#f.__points + 1] = { ... } end
 function M.ClearAllPoints(f) f.__points = {} end
 function M.SetHeight(f, h) f.__h = h end
@@ -353,6 +354,7 @@ local GLOBAL_FN = {
   wipe = function(t) for k in pairs(t) do t[k] = nil end return t end,
   print = function(...) W.printed[#W.printed + 1] = table.concat({ ... }, " ") end,
   IsControlKeyDown = function() return W.ctrl end,
+  IsShiftKeyDown = function() return W.shift end,
 }
 for k, fn in pairs(GLOBAL_FN) do G[k] = rec(k, fn) end
 
@@ -1998,6 +2000,29 @@ T("price check: Listed rows, similar items, a row click", function()
   click(LS.simRows[1])
   eq(PS().item.id, first, "a similar row opens that item"); eq(PS().item.sfx, "of the Champion", "with your suffix")
   eq(sent(), s0)
+  -- 280: a right-click on Price check's own rows picks in place, as a left click; 281: Shift on a row puts its item's
+  -- base name in Blizzard's search box and leaves Price check as it is
+  local function right(r) within("click", r, r.__scripts.OnClick, r, "RightButton", false) end
+  penter("Lofty Legguards of the Defender")
+  right(LS.sfxRows[3])
+  eq(PS().item.sfx, "of the Champion", "right-click on a Listed row: that suffix")
+  local sim = LS.simRows[1].item.id
+  right(LS.simRows[1])
+  eq(PS().item.id, sim, "right-click on a Similar row: that item")
+  penter("Lofty Legguards of the Champion")
+  local ah = G.AuctionHouseFrame
+  ah.__shown, W.buyTab, W.shift = true, true, true
+  QF.db.names[sim] = QF.db.names[sim] or "Similar legs"
+  click(LS.simRows[1])
+  eq(ah.__search, QF.db.names[sim], "Shift: the similar item's base name"); eq(lastCall("GameTooltip:SetText").args[1], "Press Search in Blizzard's Buy tab")
+  eq(PS().item.id, LOFTY, "Shift: Price check stays on its item"); eq(PS().item.sfx, "of the Champion")
+  click(LS.sfxRows[2])
+  eq(ah.__search, QF.db.names[LOFTY], "Shift on a Listed row: the item checked, no suffix")
+  W.buyTab, W.shift = nil, false
+  -- QF.showPrice keeps a suffix given apart from the key (Explore and Sell rows' right-click)
+  QF.showPrice({ key = tostring(LOFTY), sfx = "of the Bear", name = "Lofty Legguards of the Bear" })
+  eq(PS().item.id, LOFTY); eq(PS().item.sfx, "of the Bear", "x.sfx kept"); eq(pc().lookup.box.__text, "Lofty Legguards of the Bear")
+  eq(sent(), s0, "right and Shift send nothing")
 end)
 
 T("price check: the answer's data judges the armed listing again; a stale arm, a dropped search and an AH closed while it waits", function() everySuffix(function()
@@ -2814,16 +2839,25 @@ T("audit: restricted calls, queries, Blizzard frames, globals", function()
   eq(#violations, 0, "rule 1/2 violations: " .. table.concat(violations, "; "))
   eq(count("C_AuctionHouse.PlaceBid"), 1, "PlaceBid only from the one Buy click")
   eq(count("C_AuctionHouse.PostItem") + count("C_AuctionHouse.ConfirmPostItem") + count("C_AuctionHouse.CancelAuction"), 0)
-  for _, c in ipairs(calls) do
-    ok(not c.name:find("^AuctionHouseFrame:"), "called " .. c.name)
+  for _, c in ipairs(calls) do -- DECISION 281: IsShown and SetSearchText, nothing else
+    ok(not c.name:find("^AuctionHouseFrame:") or c.name == "AuctionHouseFrame:IsShown" or c.name == "AuctionHouseFrame:SetSearchText",
+      "called " .. c.name)
   end
   for _, f in ipairs({ "Data.lua", "Mail.lua", "Scan.lua", "Sniper.lua", "UI.lua", "LedgerUI.lua", "PriceUI.lua", "SellUI.lua", "ExploreUI.lua" }) do
     local src = readFile(ADDON .. f)
-    for _, bad in ipairs({ "hooksecurefunc", "securecall", "xpcall", "StaticPopup", "AuctionHouseFrame:", "AuctionHouseFrame%.",
-      "Auctionator", "MailFrame", "InboxFrame" }) do
+    for _, bad in ipairs({ "hooksecurefunc", "securecall", "xpcall", "StaticPopup", "AuctionHouseFrame%.",
+      "Auctionator", "MailFrame", "InboxFrame",
+      -- 281: nothing runs Blizzard's search or moves its frame; the player presses Search
+      "StartSearch", ":SendBrowseQuery", "SelectBrowseResult", "SetDisplayMode", "SearchBar", "SearchBox" }) do
       ok(not src:find(bad), f .. " contains " .. bad)
     end
+    local m = {} -- the methods called on AuctionHouseFrame: only UI.lua's guard and its one SetSearchText
+    for k in src:gmatch("AuctionHouseFrame:(%w+)") do m[#m + 1] = k end
+    eq(table.concat(m, ","), f == "UI.lua" and "IsShown,SetSearchText" or "", f .. ": AuctionHouseFrame methods")
   end
+  local u = readFile(ADDON .. "UI.lua")
+  ok(u:find("if name and AuctionHouseFrame and AuctionHouseFrame:IsShown() then put = AuctionHouseFrame:SetSearchText(name) == true end",
+    1, true), "SetSearchText only while AuctionHouseFrame is shown")
   local allowed = { QuickFlipsDB = true, SLASH_QUICKFLIPS1 = true, QuickFlips_Next = true,
     BINDING_HEADER_QUICKFLIPS = true, BINDING_NAME_QUICKFLIPS_NEXT = true }
   for _, k in ipairs(writes) do ok(allowed[k], "wrote global " .. k) end

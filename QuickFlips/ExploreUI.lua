@@ -26,6 +26,7 @@ local function m(c, mode) return QF.money(c, mode or "table") end
 local function plural(n, word) return n .. " " .. word .. (n == 1 and "" or "s") end
 local function cap1(s) return (s:gsub("^%l", string.upper)) end
 local function ideaName(e) return (X.names[e.id] or ("Item " .. e.id)) .. (e.sfx and (" " .. e.sfx) or "") end
+local function itemOf(e) return { key = tostring(e.id), sfx = e.sfx or "0", name = ideaName(e) } end -- for Price check (280)
 local function factsOf(id) return QF.factsFor(id, nil, nil, true) end
 local function short(name) return ((name or ""):gsub("^of the ", ""):gsub("^of ", "")) end
 
@@ -954,7 +955,7 @@ local function showCard(title, body, scan, top, bottom, near, extra)
       r:SetPoint("TOPLEFT", c.body, "BOTTOMLEFT", 0, -4 - 34 * (i - 1))
       fitText(r.l1, x[1], 688, x[3])
       fitText(r.l2, x[2], 676)
-      r.tipText = x[2]
+      r.tipText, r.item = x[2], x[4] -- a steal's near miss: its item (280, 281); an idea's: none
     end
   end
   c.scan:SetShown(scan == true)
@@ -1154,7 +1155,8 @@ refresh = function(fresh)
     if L.under > 0 then
       local near = {}
       for i, x in ipairs(L.near or NONE) do
-        near[i] = { ideaName(x), failWords(x), " · " .. m(x.p, "price") .. " · " .. QF.money(x.profit, "signed") .. " at resale" }
+        near[i] = { ideaName(x), failWords(x), " · " .. m(x.p, "price") .. " · " .. QF.money(x.profit, "signed") .. " at resale",
+          itemOf(x) }
       end
       showCard("No steals in your last scan right now", "All " .. L.under .. " underpriced listings were left out: " .. gateCounts()
         .. ". Show the ones left out to see why.", false, 128, 382, near, rl)
@@ -1191,8 +1193,9 @@ local function cardOf(p)
   c.body:SetWordWrap(true)
   c.near = {}
   for i = 1, 3 do -- the near misses (showCard)
-    local r = CreateFrame("Frame", nil, c)
+    local r = CreateFrame("Button", nil, c)
     r:SetSize(688, 32)
+    ui.itemClick(r, nil, function(self) return self.item end)
     r.l1 = ui.line(r, FONTS[12][2])
     r.l1:SetPoint("TOPLEFT", 0, 0)
     r.l1:SetTextColor(ui.rgb(C.body))
@@ -1448,7 +1451,7 @@ function ui.buildExplore(p)
       setSel(r, V.sel[V.showLeft and "left" or "steals"] == e.key)
     end,
     click = function(e) V.note = nil; V.sel[V.showLeft and "left" or "steals"] = e.key; refresh() end,
-    tip = function(e) return rowTip(e) end })
+    tip = function(e) return rowTip(e) end, price = itemOf })
   P.steals:SetPoint("TOPLEFT", 12, -128)
   P.steals:SetWidth(736)
   P.steals.heads[1]:SetPoint("LEFT", P.steals, "TOPLEFT", 43, -14)

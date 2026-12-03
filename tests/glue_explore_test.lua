@@ -2125,6 +2125,28 @@ T("explore_v31_steal: a similar item's sale makes a steal and caps V, not R; a s
   eq(entry("9024|of the Monkey").gate, nil); eq(entry("9019|0").gate, nil, "back by its own sale")
 end)
 
+T("explore_right_and_shift_click: right-click opens the steal in Price check, Shift fills Blizzard's box; both send nothing and keep the selection (280, 281)", function()
+  fresh()
+  steals()
+  sel(DEF)
+  local r, s0 = rowOf(BEAR), sent()
+  eq(table.concat(r.__clicks, ","), "LeftButtonUp,RightButtonUp")
+  onClick(r, "RightButton")
+  local P = QF.ui.pages.price.P
+  eq(QF.ui.pages.price.__shown, true, "the Price check tab"); eq(P.item.id, 9002); eq(P.item.sfx, "of the Bear", "the steal's suffix")
+  eq(sent(), s0, "right-click sends nothing"); eq(X.V.sel.steals, DEF, "nor selects the row")
+  click(tab("Explore")); pump()
+  r = rowOf(BEAR)
+  W.shift = true
+  onClick(r)
+  W.shift = false
+  eq(lastCall("GameTooltip:SetText").args[1], "Open Blizzard's Buy tab first", "Blizzard's AH UI not loaded")
+  eq(sent(), s0, "Shift sends nothing"); eq(X.V.sel.steals, DEF, "nor runs the left click")
+  eq(QF.ui.pages.explore.__shown, true)
+  onClick(r)
+  eq(X.V.sel.steals, BEAR, "a plain click selects it")
+end)
+
 T("explore_v31_gateof: an entry passing the box-free gates is judged again with the boxes, no error; e.v stays fair value", function()
   fresh()
   local e = entry(DEF)
@@ -2165,6 +2187,12 @@ T("explore_v31_near: fewest gates, then profit, then key; 3 at most; a no-V entr
     setBox(page().atMost, "61")
     eq(page().card.near[1].__shown, true)
     local r = page().card.near[1]
+    local real, got, s0 = QF.showPrice, nil, sent() -- 280: a near miss's right-click opens its item in Price check
+    QF.showPrice = function(x) got = x end
+    onClick(r, "RightButton")
+    QF.showPrice = real
+    eq(got and (got.key .. "|" .. got.sfx .. "|" .. got.name), "9001|of the Bear|" .. plain(r.l1.__text):match("^(.-) · "), "its item")
+    eq(sent(), s0, "sends nothing"); eq(table.concat(r.__clicks, ","), "LeftButtonUp,RightButtonUp")
     local full = "over your At most, under your Min profit, too many listed, flooded, supply growing, prices sliding, yours did not sell"
     eq(r.tipText, full)
     ok(plain(r.l2.__text) ~= full and plain(r.l2.__text):find("%.%.%.$"), "cut: " .. plain(r.l2.__text))

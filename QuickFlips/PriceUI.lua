@@ -898,7 +898,7 @@ function QF.showPrice(x)
   elseif x and x.key and x.key:match("^p:") then
     P.item = { pet = true, key = x.key, base = x.name, sfx = "0" }
   elseif x and x.key then
-    local id, sfx = Core.itemIDFromKey(x.key), QF.sfxOfKey(x.key) or "0"
+    local id, sfx = Core.itemIDFromKey(x.key), x.sfx or QF.sfxOfKey(x.key) or "0" -- a suffix given apart from the key
     local base = QF.db.names[id] or (named(sfx) and x.name and x.name:sub(-#sfx - 1) == " " .. sfx and x.name:sub(1, #x.name - #sfx - 1))
       or x.name
     P.item = { id = id, base = base, sfx = sfx, key = x.key }
@@ -991,8 +991,10 @@ local function listRow(parent, w, nameW, rights, onClick)
     r.cells[i] = ui.line(r, FONTS[12][2], nil, "RIGHT")
     r.cells[i]:SetPoint("RIGHT", r, "LEFT", x, 0)
   end
-  r:RegisterForClicks("LeftButtonUp")
-  r:SetScript("OnClick", onClick)
+  ui.itemClick(r, onClick, function(self) -- Shift: the row's item (a Similar row's own, a Listed row's is the item checked)
+    local id = self.item and P.item and (self.item.id or P.item.id)
+    return id and { id = id }
+  end, onClick) -- right-click: as a left one, both already fill Price check
   return r
 end
 

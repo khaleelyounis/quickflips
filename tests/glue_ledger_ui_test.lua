@@ -169,6 +169,7 @@ local GLOBAL_FN = {
   end,
   GetTime = function() return S.time end,
   GetMoney = function() return S.money end,
+  IsShiftKeyDown = function() return S.shift end,
   GetMoneyString = function(c) assert(c >= 0, "GetMoneyString got a negative"); return c .. "c" end,
   GetBindingKey = function() end,
   print = function() end,
@@ -199,7 +200,7 @@ local L = ns.Ledger
 -- worker A's Data.lua contract; QF.ledger itself is the real one from Mail.lua
 local NOW = 1000000000
 local H, D = 3600, 86400
-local db = { log = {}, searches = {}, opt = { cut = { F = 0.05, G = 0.15 }, dailyCap = 0, itemCap = 0, tiedCap = 0,
+local db = { log = {}, searches = {}, names = {}, opt = { cut = { F = 0.05, G = 0.15 }, dailyCap = 0, itemCap = 0, tiedCap = 0,
   size = 1, dock = true, sim = 3, sellDur = 2 } }
 local QF = { db = db, ahOpen = false }
 ns.QF = QF
@@ -781,13 +782,22 @@ T("Unsold line 4: below cost, below fair value, listed at a share of fair, in yo
   view("Sold flips")
 end)
 
-T("Price check > and Sell > call their functions and send nothing; rows answer the left button only", function()
+T("Price check > and Sell > call their functions and send nothing; rows answer the left and right buttons", function()
   local r = shownRows()
   click(r[2])
   local n = count("QF.showPrice")
   click(r[2].market)
   eq(count("QF.showPrice"), n + 1); eq(lastCall("QF.showPrice").args[1].name, "B", "the row's item")
   click(r[2])
+  local open = r[2].__parent.open
+  r[2].__scripts.OnClick(r[2], "RightButton", false) -- 280: as Price check >, the accordion untouched
+  eq(count("QF.showPrice"), n + 2); eq(lastCall("QF.showPrice").args[1].name, "B", "right-click: the row's item")
+  eq(r[2].__parent.open, open, "right-click: no row opened or closed")
+  S.shift = true -- 281: Shift + left-click fills Blizzard's box (here SetSearchText says no), no row opened
+  click(r[2])
+  eq(r[2].__parent.open, open, "Shift: no row opened or closed"); eq(count("QF.showPrice"), n + 2)
+  eq(lastCall("GameTooltip:SetText").args[1], "Open Blizzard's Buy tab first")
+  S.shift = false
   view("Unsold")
   r = shownRows()
   click(r[1])
@@ -796,7 +806,7 @@ T("Price check > and Sell > call their functions and send nothing; rows answer t
   click(r[1])
   for _, t in ipairs({ "sold", "unsold", "totals" }) do
     for _, row in ipairs(find(function(f) return rawget(f, "rows") and f.__parent == page() and f.__shown end).rows) do
-      eq(table.concat(row.__clicks or {}, ","), "LeftButtonUp", "left button only")
+      eq(table.concat(row.__clicks or {}, ","), "LeftButtonUp,RightButtonUp", "left and right buttons (280)")
     end
   end
   view("Sold flips")
@@ -908,7 +918,8 @@ T("no global writes beyond the allowed list; no AH or restricted call; no Blizza
   for _, k in ipairs(writes) do assert(allowed[k], "wrote global " .. k) end
   for _, c in ipairs(calls) do
     assert(not c.name:find("^C_AuctionHouse%."), "called " .. c.name)
-    assert(not c.name:find("^AuctionHouseFrame:"), "called " .. c.name)
+    assert(not c.name:find("^AuctionHouseFrame:") or c.name == "AuctionHouseFrame:IsShown" or c.name == "AuctionHouseFrame:SetSearchText",
+      "called " .. c.name) -- DECISION 281
   end
 end)
 

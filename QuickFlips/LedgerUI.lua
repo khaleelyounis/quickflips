@@ -407,7 +407,7 @@ function ui.buildLedger(p)
     local t = ui.makeTable(p, { cols = COLS[k], rows = 8, h = 32, icon = 24, lines = v[3], count = COUNT[k], head = 26, gap = 0, pad = 12,
       headFont = FONTS[12][1], nameFont = FONTS[14][2], cellFont = FONTS[14][2], lineFont = { FONTS[12][2], "body" }, lineH = 16,
       hl = "hover", make = makeRow(k), fill = FILL[k], detail = DETAIL[k], id = ID[k], tip = tip, empty = EMPTY[k],
-      items = function() return rows[k] end })
+      items = function() return rows[k] end, price = function(x) return ui.ledgerItem(nameOf(x)) end })
     t:SetPoint("TOPLEFT", 12, -252)
     t:SetWidth(736)
     if k == "unsold" then -- its Where header left-aligned over the cells: rows end 3 px in, the strip's middle 14.5 down

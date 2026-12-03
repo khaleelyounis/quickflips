@@ -52,6 +52,7 @@ function M.GetChecked(f) return f.__checked end
 function M.RegisterEvent(f, e) f.__events[e] = true end
 function M.UnregisterEvent(f, e) f.__events[e] = nil end
 function M.RegisterForClicks(f, ...) f.__clicks = { ... } end
+function M.SetSearchText(f, t) f.__search = t; return S.buyTab end -- AuctionHouseFrameMixin's: true only in a Buy mode
 function M.SetFocus(f) S.focus = f end
 function M.ClearFocus(f) -- as in game: losing focus fires OnEditFocusLost
   if S.focus == f then S.focus = nil; if f.__scripts.OnEditFocusLost then f.__scripts.OnEditFocusLost(f) end end
@@ -210,7 +211,7 @@ local Core = ns.Core
 -- or { v, ev, wm, wo, ns, vary }; nothing: no price. Verdicts are the real Core.verdict, with a 100c deposit.
 local MARKET = {}
 local ahCallbacks = {}
-local db = { v = 1, lastScan = 0, house = "auto",
+local db = { v = 1, lastScan = 0, house = "auto", names = {},
   opt = { cut = { F = 0.05, G = 0.15 }, k = { 0.05, 0.20, 0.60 }, goblinDepositMult = 5, keepDays = 30,
     defaultMaxPct = 0.6, defaultMinProfit = 10000, sound = true, dailyCap = 0, itemCap = 0, tiedCap = 0, dealChat = 1,
     alert = 1, loginSummary = 1, size = 1, dock = true, sim = 3, sellDur = 2 },
@@ -1348,9 +1349,39 @@ T("rows: name, star slot, badges, meta, Price, Fair value with pips, the verdict
   eq(r[4].cells[5].__text, "|cff5fe08f+49s|r", "rank 3: its profit")
   eq(r[6].cells[5].__text, "|cffff8a7a" .. Core.moneyText(d6.v.profit, "signed") .. "|r", "a loss in the minus colour")
   for _, row in ipairs(r) do
-    eq(table.concat(row.__clicks or {}, ","), "LeftButtonUp", "the left button only")
-    eq(row.__scripts.OnMouseUp, nil, "no right-click handler")
+    eq(table.concat(row.__clicks or {}, ","), "LeftButtonUp,RightButtonUp", "the left and right buttons (280)")
+    eq(row.__scripts.OnMouseUp, nil, "no OnMouseUp handler")
   end
+  -- right-click: the row's entry in Price check (280); Shift + left-click: its base name in Blizzard's search box
+  -- (281); neither sends anything or opens the row
+  local real, r0, opened, ah = QF.showPrice, requests(), QF.snipe.opened, G.AuctionHouseFrame
+  QF.showPrice = rec("QF.showPrice")
+  r[3].__scripts.OnClick(r[3], "RightButton", false)
+  eq(count("QF.showPrice"), 1); eq(lastCall("QF.showPrice").args[1], d3, "right-click: the row's entry")
+  db.names[105] = "Thin Belt"
+  S.shift, S.buyTab = true, true
+  click(r[3])
+  eq(lastCall("AuctionHouseFrame:SetSearchText").args[1], "Thin Belt", "Shift: the base name")
+  eq(lastCall("GameTooltip:SetText").args[1], "Press Search in Blizzard's Buy tab")
+  S.buyTab = false -- Blizzard's Sell or Auctions tab: SetSearchText says no
+  click(r[3])
+  eq(lastCall("GameTooltip:SetText").args[1], "Open Blizzard's Buy tab first")
+  local n = count("AuctionHouseFrame:SetSearchText")
+  ah.__shown = false
+  click(r[3])
+  eq(count("AuctionHouseFrame:SetSearchText"), n, "the AH hidden: not called"); eq(lastCall("GameTooltip:SetText").args[1], "Open Blizzard's Buy tab first")
+  ah.__shown, S.shift, db.names[105] = true, false, nil
+  eq(requests(), r0, "right and Shift send nothing"); eq(QF.snipe.opened, opened, "nor open the row")
+  eq(count("QF.showPrice"), 1, "Shift is not a right-click")
+  for _, c in ipairs(calls) do
+    if c.name:find("^AuctionHouseFrame:") then assert(c.name == "AuctionHouseFrame:IsShown" or c.name == "AuctionHouseFrame:SetSearchText", c.name) end
+  end
+  local c0 = #calls
+  r[3].__scripts.OnEnter(r[3])
+  local hint
+  for i = c0 + 1, #calls do if calls[i].name == "GameTooltip:AddLine" then hint = calls[i].args[1] end end
+  eq(hint, "Right-click: open in Price check. Shift-click: find in Blizzard's search box.", "the tooltip's last line")
+  QF.showPrice = real
   -- the long name moves the badges to line 2; the meta text follows them
   d4.isNew, d4.name = true, "A name long enough to push the badges off the first line"
   QF.onDeals[1]()
@@ -3097,9 +3128,14 @@ T("restricted buttons: Buy's line once in UI.lua; no PreClick, HookScript or OnM
     local s = src(f)
     for _, bad in ipairs({ "PreClick", "HookScript", "OnMouseDown" }) do assert(not s:find(bad, 1, true), f .. " has " .. bad) end
   end
-  for _, f in ipairs({ "UI.lua", "LedgerUI.lua" }) do -- the row right-clicks are retired (13)
-    for _, bad in ipairs({ "RightButton", "OnMouseUp" }) do assert(not src(f):find(bad, 1, true), f .. " has a right-click handler: " .. bad) end
+  -- right-clicks only in UI.lua's one item-row helper (280): rows register it there; no other file names the button
+  for _, f in ipairs({ "UI.lua", "LedgerUI.lua", "ExploreUI.lua", "SellUI.lua", "PriceUI.lua" }) do
+    assert(not src(f):find("OnMouseUp", 1, true), f .. " has an OnMouseUp handler")
+    eq(select(2, src(f):gsub("RightButton", "")), f == "UI.lua" and 2 or 0, f .. ": RightButton")
   end
+  local u = src("UI.lua")
+  local a, b = u:find("function itemRow.click", 1, true), u:find("function itemRow.hint", 1, true)
+  eq(select(2, u:sub(a, b):gsub("RightButton", "")), 2, "RightButton only inside itemRow.click")
   local buy = find(function(f) return f.__scripts.PostClick end)
   eq(buy.__name, nil, "no global name"); eq(buy.__template, "UIPanelButtonTemplate")
   eq(#buy.__clicks, 1); eq(buy.__clicks[1], "LeftButtonUp")
@@ -3292,7 +3328,9 @@ end)
 
 T("nothing touches AuctionHouseFrame; no pcall around PlaceBid; only allowed globals written", function()
   for _, c in ipairs(calls) do
-    assert(not c.name:find("^AuctionHouseFrame:"), "called " .. c.name)
+    -- DECISION 281: IsShown and the one SetSearchText, nothing else
+    assert(not c.name:find("^AuctionHouseFrame:") or c.name == "AuctionHouseFrame:IsShown" or c.name == "AuctionHouseFrame:SetSearchText",
+      "called " .. c.name)
   end
   for i, c in ipairs(calls) do
     if c.name == "C_AuctionHouse.PlaceBid" then

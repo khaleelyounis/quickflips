@@ -96,6 +96,44 @@ local function edge(f, hex, px, a)
   return e
 end
 
+-- An item row's clicks (ledger 280, 281). of(self): the row's item as QF.showPrice takes it ({ id } or { key, sfx,
+-- name }), or nil. Right-click: QF.showPrice(of(self)), or right(self) when given (Price check's own rows). Shift +
+-- left-click: the item's base name into Blizzard's search box, the one call on a Blizzard frame (DECISION 281: the
+-- player presses Blizzard's Search; nothing runs Blizzard's search for them). Any other click: left. Right and
+-- Shift send nothing and skip left. Never on a restricted button (P13: Buy, Post, Confirm post and Cancel keep their
+-- one call and LeftButtonUp only).
+local itemRow = {} -- click and hint (a local table: this file is at Lua's 200 locals)
+do
+  local HINT = "Right-click: open in Price check. Shift-click: find in Blizzard's search box."
+  local function findInBlizzard(self, x)
+    local id = x.id or (x.key and Core.itemIDFromKey(x.key))
+    local name = id and (QF.db.names[id] or C_Item.GetItemInfo(id)) or x.name
+    local put = false
+    if name and AuctionHouseFrame and AuctionHouseFrame:IsShown() then put = AuctionHouseFrame:SetSearchText(name) == true end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText(put and "Press Search in Blizzard's Buy tab" or "Open Blizzard's Buy tab first", 1, 1, 1, 1, true)
+    GameTooltip:Show()
+  end
+  function itemRow.click(b, left, of, right)
+    b.itemOf = of
+    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    b:SetScript("OnClick", function(self, button, ...)
+      if button == "RightButton" then
+        if right then return right(self) end
+        local x = of(self)
+        if x then QF.showPrice(x) end
+      elseif IsShiftKeyDown() and of(self) then
+        findInBlizzard(self, of(self))
+      elseif left then
+        left(self, button, ...)
+      end
+    end)
+  end
+  function itemRow.hint(self) -- the item rows' last tooltip line: their clicks are never hidden
+    if self.itemOf and self.itemOf(self) then GameTooltip:AddLine(HINT, 0.76, 0.74, 0.7, true) end
+  end
+end
+
 -- GameTooltip on hover from fn(frame): a text (white, wrapped), or a gold title and a list of lines; nil: none.
 -- A disabled button still explains itself.
 local function tip(f, fn)
@@ -107,6 +145,7 @@ local function tip(f, fn)
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     if lines then GameTooltip:SetText(title, 1, 0.82, 0, 1, true) else GameTooltip:SetText(title, 1, 1, 1, 1, true) end
     for _, l in ipairs(lines or {}) do GameTooltip:AddLine(l, 1, 1, 1, true) end
+    itemRow.hint(self)
     GameTooltip:Show()
   end)
   f:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -522,7 +561,8 @@ end
 -- t.id(item) plus "#n" for the nth equal id, so a refresh keeps it open and equal records stay apart); it grows
 -- by t.count(item) (default t.lines) lines r.lines[k], t.lineH apart, filled by t.detail(r.lines, item, r); the
 -- rows below shift down and those that no longer fit are hidden. r.open: the row is open.
--- t.tip(item, rowFrame): the row's tooltip. Rows answer the left button only.
+-- t.tip(item, rowFrame): the row's tooltip. Rows answer the left button only; with t.price also the right one and
+-- Shift (itemRow.click).
 -- Look (defaults: today's): t.head (header height), t.headFont, t.nameFont, t.metaFont, t.cellFont, t.lineFont
 -- (font specs, see styled), t.hl ("hover": a colour highlight), t.make(r) (called once per row after it is built).
 local function makeTable(parent, t)
@@ -641,12 +681,16 @@ local function makeTable(parent, t)
         box.refresh()
       end
     end
-    r:RegisterForClicks("LeftButtonUp")
-    if onLeft then r:SetScript("OnClick", onLeft) end
+    if t.price then -- t.price(item, row): its item for the right and Shift clicks (itemRow.click)
+      itemRow.click(r, onLeft, function(self) return self.item and t.price(self.item, self) end)
+    else
+      r:RegisterForClicks("LeftButtonUp")
+      if onLeft then r:SetScript("OnClick", onLeft) end
+    end
     if t.tip then
       r:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        if t.tip(self.item, self) then GameTooltip:Show() else GameTooltip:Hide() end
+        if t.tip(self.item, self) then itemRow.hint(self); GameTooltip:Show() else GameTooltip:Hide() end
       end)
       r:SetScript("OnLeave", function() GameTooltip:Hide() end)
     end
@@ -1705,7 +1749,8 @@ local function createSnipe(p)
       { "Profit", 88, HT[5] } }, gap = 0, pad = 16, rows = 6, h = 38, icon = 30, head = 26, headFont = FONTS[12][1],
     nameFont = FONTS[14][2], cellFont = FONTS[14][2], hl = "hover", make = makeRow, note = function() return fillCard() end,
     fill = fillRow, tip = dealTip, items = rowsShown,
-    click = function(d) QF.openDeal(d) end }) -- listed or left out: one item search
+    click = function(d) QF.openDeal(d) end, -- listed or left out: one item search
+    price = function(d) return d end })
   dealList:SetPoint("TOPLEFT", 12, -188)
   dealList:SetWidth(736)
   dealList.heads[1]:SetPoint("LEFT", dealList, "TOPLEFT", 43, -14) -- Item over the names, % resale centred
@@ -2958,7 +3003,7 @@ QF.ui = { label = label, line = line, button = button, pick = pick, inset = inse
   exact = function(c) return QF.money(c, "exact") end,
   signed = function(c) return "|cff" .. (c < 0 and C.minus or C.plus) .. QF.money(c, "signed") .. "|r" end,
   C = C, rgb = rgb, FONTS = FONTS, BANDS = BANDS, ALERT = ALERT, CHECK = CHECK, text = text, fill = fill, edge = edge,
-  tip = tip, btn = btn, setKind = setKind, relabel = relabel, seg = seg, square = square, pips = pips, chip = chip,
+  tip = tip, itemClick = itemRow.click, btn = btn, setKind = setKind, relabel = relabel, seg = seg, square = square, pips = pips, chip = chip,
   badge = badgeOf, vchip = vchip, keycap = keycap, styled = styled, ruler = ruler, funnel = funnel, ARROW = ARROW,
   ARROW_UP = ARROW_UP, ARROW_DOWN = ARROW_DOWN, NOUNS = NOUNS, ago = ago,
   num = num, blank = blank,

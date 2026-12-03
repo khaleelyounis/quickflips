@@ -2954,6 +2954,42 @@ T("Cancel (P13, the label fix): its cost on a button that fits; one call; the ro
   click(top.view.parts[1])
 end)
 
+T("280/281: tiles, nearby lines and Your auctions open their item in Price check on a right-click; Shift fills Blizzard's box; nothing sent, the focus and selection kept", function()
+  local real, got = QF.showPrice, nil
+  QF.showPrice = function(x) got = x end
+  click(top.view.parts[2]) -- Your auctions
+  local r, s0, sel = page.aucList.rows[1], sent(), S.aSel
+  eq(table.concat(r.__clicks, ","), "LeftButtonUp,RightButtonUp"); eq(table.concat(r.cancel.__clicks, ","), "LeftButtonUp", "Cancel: left only (P13)")
+  onClick(r, "RightButton")
+  local a = r.item
+  eq(got.name, plain(r.name.__text), "an auction: its item"); eq(got.key, a.itemLink and QF.keyFromLink(a.itemLink) or tostring(a.itemKey.itemID))
+  W.shift = true
+  onClick(r)
+  W.shift = false
+  eq(S.aSel, sel, "the selection kept"); eq(sent(), s0, "no request, no cancel")
+  click(top.view.parts[1]) -- In your bags
+  local focus, t = S.focus, nil
+  for k = 1, 5 do if Q.tiles[k].__shown and Q.tiles[k].tipText and not Q.tiles[k].tipText:find(focusName(), 1, true) then t = t or Q.tiles[k] end end
+  s0 = sent()
+  got = nil
+  onClick(t, "RightButton")
+  ok(got and t.tipText:find(got.name .. " · ", 1, true) == 1 and got.sfx == "of the Champion", "a tile: its item, " .. tostring(got and got.name))
+  eq(S.focus, focus, "right-click: the focus kept")
+  W.shift = true
+  onClick(t)
+  W.shift = false
+  eq(S.focus, focus, "Shift: the focus kept"); eq(lastCall("GameTooltip:SetText").args[1], "Open Blizzard's Buy tab first")
+  local l = lineOf("listing")
+  ok(l, "a listing line in view")
+  onClick(l, "RightButton"); eq(got.name, (focusName():gsub(" ×%d+$", "")), "a listing line: the item in focus")
+  l = lineOf("similar")
+  ok(l, "a similar line in view")
+  onClick(l, "RightButton")
+  eq(got.key, tostring(l.it.id), "a similar line: that item")
+  eq(sent(), s0, "right and Shift send nothing")
+  QF.showPrice = real
+end)
+
 T("Cancel's guards (12.6): an auction Blizzard won't cancel, or the AH closed: no armed Cancel, and a click sends nothing", function()
   click(top.view.parts[2])
   local r, before = page.aucList.rows, count("C_AuctionHouse.CancelAuction")

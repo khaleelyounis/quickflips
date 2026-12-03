@@ -903,6 +903,13 @@ end
 -- Your auctions (P3 12, unchanged) --------------------------------------------------------------------------------
 local function unitPrice(amount, qty) return math.floor(amount / math.max(qty or 1, 1)) end
 local function aucName(a) return a.itemLink and QF.itemName(a.itemLink) or ("Item " .. a.itemKey.itemID) end
+-- Items for Price check and Blizzard's search box (ledger 280, 281): a bag row with its suffix, an auction.
+local function rowItem(row)
+  return row and { name = row.name, link = row.link, key = row.key, sfx = row.m and row.m.part ~= "0" and row.m.sfx or nil }
+end
+local function aucItem(a)
+  return { name = aucName(a), link = a.itemLink, key = a.itemLink and QF.keyFromLink(a.itemLink) or tostring(a.itemKey.itemID) }
+end
 
 -- sold / lowest / undercut against the lowest other listing an item search showed in the last 15 min, else
 -- unchecked; cancelled for one cancelled this visit
@@ -2135,12 +2142,11 @@ local function buildQueue(bv)
     t.alert:SetSize(12, 12)
     t.alert:SetPoint("TOPLEFT", t.border, "TOPLEFT", -3, 2) -- on the icon's corner: tile (1, -1)
     t.text = ui.line(t, FONTS[12][2], 62)
-    t:RegisterForClicks("LeftButtonUp")
-    t:SetScript("OnClick", function(self)
+    ui.itemClick(t, function(self)
       local s = self.slot
       if s.page then S.page = s.page elseif rows[s.i] then setFocus(rows[s.i].guid) end
       paint()
-    end)
+    end, function(self) return self.slot and self.slot.i and rowItem(rows[self.slot.i]) end)
     ui.tip(t, function(self) return self.tipText end)
     Q.tiles[k] = t
   end
@@ -2252,8 +2258,11 @@ local function buildBody(bv)
     hl:SetAllPoints()
     hl:SetColorTexture(1, 1, 1, 0.06)
     l:SetHighlightTexture(hl)
-    l:RegisterForClicks("LeftButtonUp")
-    l:SetScript("OnClick", function(self) if self.act then self.act() end end)
+    ui.itemClick(l, function(self) if self.act then self.act() end end, function(self)
+      local it = self.it
+      if it and it.kind == "listing" then return rowItem(V.row) end
+      if it and it.kind == "similar" then return { key = tostring(it.id), sfx = V.sfx or "0", name = nameOf(it.id) } end
+    end)
     ui.tip(l, function(self) return self.tipText end)
     B.lines[i] = l
   end
@@ -2442,7 +2451,7 @@ local function buildAuctions(pg)
   A.list = ui.makeTable(av, { cols = { { "Item", nil, AT[1] }, { "Your price", 92, AT[2] }, { "Lowest now", 92, AT[3] },
       { "Status", 98, AT[4] }, { "Cancel (cost)", 106, AT[5] } }, gap = 0, pad = 10, rows = 11, h = 38, icon = 30, head = 26,
     headFont = FONTS[12][1], nameFont = FONTS[14][2], cellFont = FONTS[14][2], hl = "hover", fill = fillAuc,
-    items = function() return S.owned or NONE end, click = function(a) S.aSel = a.auctionID; paint() end, empty = "",
+    items = function() return S.owned or NONE end, click = function(a) S.aSel = a.auctionID; paint() end, empty = "", price = aucItem,
     tip = function(a) if a.itemLink then GameTooltip:SetHyperlink(a.itemLink) else GameTooltip:SetText(aucName(a)) end return true end,
     make = makeAuc })
   for _, r in ipairs(A.list.rows) do

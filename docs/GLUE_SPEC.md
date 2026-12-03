@@ -17,7 +17,7 @@ These are hard rules; the reviewers check every one.
    - No restricted call may run from a slash command, event handler, timer, `OnUpdate`, key binding or macro.
    - One click is at most one restricted call.
    - (P8 was blocked by work done before the call; P13 passed with this exact pattern.)
-2. **Queries.** Every server query (`SendBrowseQuery`, `RequestMoreBrowseResults`, `SendSearchQuery`, `ReplicateItems`, `QueryOwnedAuctions`) runs from a key press, click or typed slash command, at most one query per press.
+2. **Queries.** Every server query (`SendBrowseQuery`, `RequestMoreBrowseResults`, `SendSearchQuery`, `SendSellSearchQuery`, `ReplicateItems`, `QueryOwnedAuctions`) runs from a key press, click or typed slash command, at most one query per press.
    - **One exception (ledger 208, user-requested; docs/V2_SELL_FOCUS_SPEC.md 21.1):** when an item comes into view in Sell's In your bags, SellUI.lua sends at most one search for that item by itself (Check nearby now's browse for gear, else Check this item now's search), at once, or once on `AUCTION_HOUSE_THROTTLED_SYSTEM_READY` if that item is still the one in view and the page is shown. Never with the AH closed or the page hidden, never twice for one arrival, never for a stack or a posted or posting item, not within 60 s of the same kind of check of that item, and never a queue. Restricted calls are never automatic.
    - Never queue a query for later, never repeat on a timer, never query while the AH is closed.
    - Before a browse/search query, check `C_AuctionHouse.IsThrottledMessageSystemReady()`. If it isn't ready, show "busy" and do nothing (`Core.nextAction` encodes this for the Next press).
@@ -28,6 +28,7 @@ These are hard rules; the reviewers check every one.
    - Never call Blizzard AH Lua wrappers (`AuctionHouseFrame:SendBrowseQuery`, `SelectBrowseResult`, `SetPostItem`, `StaticPopup_Show` of AH dialogs, ...).
    - Never `hooksecurefunc(C_AuctionHouse, ...)`.
    - Allowed: anchoring our own frames to `AuctionHouseFrame` (`SetPoint(..., AuctionHouseFrame, ...)`) and reading `AuctionHouseFrame:IsShown()`.
+   - **One exception (ledger 281, user-approved DECISION 2026-12-03):** a Shift + left-click on a QuickFlips item row calls `AuctionHouseFrame:SetSearchText(<base item name>)`, only inside `if AuctionHouseFrame and AuctionHouseFrame:IsShown()`, from UI.lua's one item-row helper. It fills Blizzard's search box and sends nothing; the player presses Blizzard's Search. Blizzard's mixin returns false outside its Buy modes: the row then says "Open Blizzard's Buy tab first". No other method on `AuctionHouseFrame` or its children (`StartSearch`, `SendBrowseQuery`, `SelectBrowseResult`, `SetDisplayMode`, `SearchBar`), so Blizzard's own Buy keeps its secure path. glue_integration_test's audit holds this.
 6. **Purity.** No Auctionator code or APIs, no libraries, no in-game ads, no automatic whispers, no outside-the-game data.
 7. **Globals.** The only globals allowed are:
    - `QuickFlipsDB` (SavedVariables);

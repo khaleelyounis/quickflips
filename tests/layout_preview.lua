@@ -2084,7 +2084,7 @@ do
     local o = { cut = 0.05, deposit = e.dep, str = 0.5, vendor = e.vendor,
       m = { ready = true, fresh = true, s0 = { known = true, ratio = e.ratio }, s1 = {} } }
     e.gain = Core.profit(0, e.v, o)
-    e.vd = Core.verdict(e.p, { v = e.v, ev = e.ev, r = e.r, rEv = e.rEv, j = j }, { maxPct = 0.6, minProfit = 10000, minEv = "Some",
+    e.vd = Core.verdict(e.p, { v = e.v, ev = e.ev, r = e.r, rEv = e.rEv, j = j }, { maxPct = 0.7, minProfit = 10000, minEv = "Some",
       src = "explore" }, o)
     local x = e.vd.x
     e.x, e.V, e.base, e.profit = x, x.V, x.base, e.vd.profit
@@ -2101,9 +2101,9 @@ do
     rIn = { fair = 81300, sale = 80000, ns = 8, salesFrom = "item", next = 50000 } })
   add(9306, nil, { p = 30000, p2 = 90000, v = 95000, bucket = "R.4.50" })
   add(9309, "of the Quickblade", { p = 12000, p2 = 50500, v = 52000, n = 4, ratio = 1.1, bucket = "R.2.50",
-    rIn = { fair = 52000, next = 50500, better = 50500, betterName = "of the Tiger" } })
+    rIn = { fair = 52000, next = 50500 } })
   add(9302, "of the Bear", { p = 21000, p2 = 66000, v = 67600, n = 3, cls = "mid", rIn = { fair = 67600, sale = 68000, ns = 7, salesFrom = "item", next = 50000, mine = 50000 } })
-  add(9308, "of the Tiger", { p = 25500, p2 = 62000, v = 61000, bucket = "U.4.2.30", rIn = { fair = 61000, next = 62000, sim = 60000 } })
+  add(9308, "of the Tiger", { p = 25500, p2 = 62000, v = 61000, bucket = "U.4.2.30", rIn = { fair = 61000, next = 62000 } })
   add(9310, "of the Sorcerer", { p = 5000, p2 = 25000, v = 20000, n = 3, bucket = "U.4.1.40", rIn = { fair = 20000, sale = 19900, ns = 3, salesFrom = "item", next = 25000 } })
   -- left out: one per gate, and the longest words
   add(9305, nil, { p = 10000, p2 = 50000, v = 51000, n = 3 })
@@ -2113,7 +2113,7 @@ do
   add(9313, nil, { p = 100, p2 = 150, v = 40400, n = 5 })
   add(9315, "of the Defender", { p = 15000, p2 = 60000, v = 61000, n = 3, copies = 3 })
   add(9316, "of Frost Protection", { p = 9000, p2 = 40000, v = 41000, n = 2, newest = false })
-  add(9314, "of the Elder", { p = 700000, p2 = 1200000, v = 2000000, rIn = { fair = 2000000, next = 1200000, better = 999999, betterName = "of Nature's Wrath" } })
+  add(9314, "of the Elder", { p = 700000, p2 = 1200000, v = 2000000, rIn = { fair = 2000000, sale = 2100000, ns = 12, salesFrom = "similar" } })
   -- your flips by bucket (14 days): plate 50-60 flooded and covered, plate 40-49, cloth, leather, Rare armor
   local FLIPS = {}
   local function flips(key, n, profit, daysAgo)
@@ -2149,7 +2149,7 @@ do
     X.fl[9312] = { 2.1, true, 0.89 }
     local V = X.V
     V.section, V.showLeft, V.sel, V.saved, V.d, V.de, V.buying, V.failed, V.bought, V.note = "steals", nil, {}, {}, nil, nil, nil, nil, nil, nil
-    X.F.maxPct, X.F.minProfit = 0.6, 10000
+    X.F.maxPct, X.F.minProfit = 0.7, 10000
     st.opened, st.target, st.status = nil, nil, nil
     sfc()
   end

@@ -883,8 +883,7 @@ T("explore_resale_fields: r, rTerm, rEv; the listing left out; a partial answer'
   eq(e.rIn.mine, 50000, "your copy up at 50,000"); eq(e.rIn.next, 50000, "the next copy: yours"); eq(e.r, 49900)
   eq(e.rTerm, "next"); eq(e.rEv, "Some", "one other listing and one sale")
   e = entry("9001|of Agility")
-  eq(e.rTerm, "sales", "3 seen sales of the item"); eq(e.rIn.sale, 55000); eq(e.rIn.ns, 3); eq(e.r, 55000); eq(e.rEv, "Solid")
-  eq(e.rIn.better, nil, "0.4.1: no better term (the Monkey lists at 19,500)"); eq(e.rIn.sim, nil, "no similar-items term")
+  eq(e.rTerm, "sales", "3 seen sales of the item"); eq(e.rIn.sale, 55000); eq(e.rIn.ns, 3); eq(e.r, 55000, "0.4.1: the Monkey at 19,500 sets no cap"); eq(e.rEv, "Solid")
   e = entry("9025|of the Bear")
   eq(e.rTerm, "next", "no sale: the Monkey at 25,000 no longer caps it; its own next copy does"); eq(e.r, 29900)
   eq(e.ev, "Solid"); eq(e.rEv, "Some", "Solid only with a sale behind it")
@@ -1707,10 +1706,12 @@ T("explore_resale_terms: a cluster's next copy; similar items' sales, other suff
   ok(f.rIn and f.rIn.sale, "a sale from the similar chest")
   eq(f.rIn.salesFrom, "similar"); ok(f.rIn.ns >= 3); eq(f.rIn.sale, 68000)
   eq(f.rTerm, "fair", "3+ sales only on similar items: no cap"); eq(f.r, f.v); eq(f.r, 46000)
+  eq(plain(QF.termWords(f.rTerm, f.rIn)), "fair value " .. m(46000, "price") .. " (" .. f.rIn.ns .. " sales, similar items)",
+    "the words name the similar items' sales behind fair")
   -- a cheaper other suffix of the item, listed live: no cap (0.4.1); the item's own next copy still caps
   QF.recordLive(9024, "of the Bear", { 3000 }, 1)
   f = fairOf(9024, "of Agility", 8000)
-  eq(f.rIn.better, nil); eq(f.rTerm, "next", "the Bear at 3,000 does not cap Agility"); eq(f.r, 29900)
+  eq(f.rTerm, "next", "the Bear at 3,000 does not cap Agility"); eq(f.r, 29900)
   QF.db.live.F = {}; QF.fairChanged()
   -- non-gear: its next listed copy and its sales
   f = QF.fair("9019", 9019, QF.ctx(), 10000, { class = 7, sub = 0, q = 3 })
@@ -1721,7 +1722,7 @@ T("explore_resale_terms: a cluster's next copy; similar items' sales, other suff
   QF.setItem(9030, { class = 4, sub = 2, inv = 5, q = 2, req = 36, ilvl = 41, vendor = 10000 })
   QF.recordLive(9002, "of the Monkey", { 15000 }, 1); QF.recordLive(9030, "of the Monkey", { 12000 }, 1)
   f = fairOf(9001, "of the Monkey", 19500)
-  eq(f.rIn.sim, nil, "0.4.1: a cheaper Monkey on a similar chest (12,000) sets no cap"); eq(f.rTerm, "next"); eq(f.r, 29900)
+  eq(f.rTerm, "next", "0.4.1: a cheaper Monkey on a similar chest (12,000) sets no cap"); eq(f.r, 29900)
   QF.db.live.F = {}; QF.fairChanged()
   local post = { e = "post", t = NOW - 3 * 3600 + 120, key = "9002:b103", link = lk(9002, nameOf(9002, 103), 103), name = nameOf(9002, 103),
     amt = 66000, qty = 1, dur = 3, house = "F", id = 70003 }

@@ -517,9 +517,12 @@ end)
 
 T("create a saved search in the editor", function()
   local newChip = find(function(f) return rawget(f, "label") and f.label.__text == "+ New search" and f.__parent == QF.ui.pages.snipe.body end)
+  QF.db.opt.defaultMaxPct = 0.65
   click(newChip) -- on the Snipe tab
   local editor = find(function(f) return rawget(f, "inputs") end)
   eq(editor.__shown, true, "editor open")
+  eq(editor.inputs.maxPct.__text, "65", "a new search starts at /qf opt defaultMaxPct")
+  QF.db.opt.defaultMaxPct, editor.inputs.maxPct.__text = 0.7, "70"
   editor.inputs.name.__text = "Green legs"
   editor.inputs.gold.__text, editor.inputs.silver.__text = "1", "00"
   for i = 1, 6 do click(editor.tchips[i]) end -- all six armor types: the plain Armor class

@@ -49,6 +49,7 @@ The four 0.3 views, the filter bar and Like go (section 11). In this build Snipe
 ---
 
 ## 4. Resale value (rule R)
+**Superseded in 0.4.1** (docs/V31_SPEC.md 4.5): the better and sim terms, their words (4.5) and k.lo are gone; sales cap R only when solid (3+ of this item + suffix).
 
 ### 4.1 What it is
 What a copy bought now can be relisted and sold for: sales first; without sales, the cheapest substitute a buyer has. It never exceeds fair value. Evidence for it: at keys with sales the cheapest ask divided by the sale price is 1.00 (sales happen at the floor), and 470 of the 478 suffixed 0.3 ideas had another suffix of the same item listed within 10% of their price.
@@ -74,7 +75,6 @@ Gear (`gearFair`, `Data.lua:617-659`), for the judged key `s` (the suffix name, 
 Non-gear (the `Core.fair` branch, `Data.lua:671-675`): keep the `Core.ownLayer` result in a local `own`; `fair = f.v`; `sale = f.vs`, `ns = f.ns` (`Core.fair`'s merged sales, `Core.lua:506-559`; nil when `ns == 0`), `salesFrom = "item"`; `next = own.list and own.list[1]` (the listed prices less your posts and one at `price`, already sorted); `better`, `sim` nil. Limit: no own-copy cap for non-gear.
 
 ### 4.4 `C.resale(t)` (**new**, pure) -> `r, term` or nil
-**Superseded in 0.4.1** (docs/V31_SPEC.md 4.5): the `better` and `sim` terms are gone and sales cap R only when solid.
 
 ```lua
 function C.resale(t)
@@ -145,6 +145,7 @@ Called with `ns = #pool[name].r`, `sr = C.medianRaw(pool[name].r)`, `factor = Co
 - Classes on the real file (from the investigation): Plate good = Holy Wrath, Bear, Knight, Physician, Healing, Gorilla, Tiger, Defender, Champion; Plate horrible = Monkey, Stamina, Power, Boar, Whale, Intellect, Wolf, Agility, Spirit, Owl, Defense, Falcon, all resistances; staff, ranged and wand all unknown.
 
 ### 5.5 Same-or-better
+**Removed in 0.4.1** (docs/V31_SPEC.md 4.5): C.sameOrBetter and C.SFX_RANK are gone; no suffix is ranked against another for resale.
 **New** `C.SFX_RANK = { good = 2, mid = 1, horrible = 0 }` and:
 ```lua
 function C.sameOrBetter(myCls, theirCls)

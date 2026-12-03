@@ -441,8 +441,35 @@ function QF.snipeDrop(key)
   recount()
 end
 
--- Row click: one item search query. Its wait is st.itemKey, apart from st.waiting (browse pages), so a page
--- arriving or asked for meanwhile never drops it.
+-- The ItemKey of one item search by itemID (ledger 282). Forever lists an item (not a commodity) only under its exact
+-- key id:itemLevel:suffixId:0 (a recipe too, at its item level), and SendSearchQuery matches keys exactly: that key when
+-- the item level is known and the suffix's browse id is learned (db.sfxId reversed; only "0", or not a weapon or armor
+-- piece: suffix 0). Else the cleared key id:0:0:0: a weapon's or armor piece's with sell = true, for SendSellSearchQuery
+-- (Blizzard's Sell tab path), which answers every variant; anything else's for SendSearchQuery, as before.
+-- only: the suffix name the answer is read for ("0": none, nil: any).
+local function gear(id) local cls = select(6, C_Item.GetItemInfoInstant(id)); return cls == 2 or cls == 4 end
+function QF.searchKey(id, only, ilvl)
+  local g = gear(id)
+  local sx = (only == "0" or not g) and 0 or nil
+  for k, name in pairs(QF.db.sfxId) do if name == only then sx = k end end
+  if sx and ilvl and ilvl > 0 then return C_AuctionHouse.MakeItemKey(id, ilvl, sx) end
+  return C_AuctionHouse.MakeItemKey(id), g
+end
+-- Does k's answer hold every listing of its item? The cleared key's (the Sell tab's way), or a no-suffix key of an
+-- item that never has a suffix (not a weapon or armor piece). Sell keeps those as the item's live set (liveItem).
+function QF.everyListing(k)
+  return (k.itemSuffix or 0) == 0 and ((k.itemLevel or 0) == 0 or not gear(k.itemID))
+end
+
+-- Every item search QuickFlips sends: k, Buyout sort; sell (QF.searchKey's second result) asks the Sell tab's way.
+-- The answer's ITEM_SEARCH_RESULTS_UPDATED carries the key sent, so onItem and Sell pair it by its key string.
+local SORT = { { sortOrder = Enum.AuctionHouseSortOrder.Buyout, reverseSort = false } }
+function QF.itemSearch(k, sell)
+  if sell then C_AuctionHouse.SendSellSearchQuery(k, SORT, true) else C_AuctionHouse.SendSearchQuery(k, SORT, true) end
+end
+
+-- Row click: one item search query (a Snipe row: its browse key; Explore's and Price check's: QF.searchKey's, d.sell).
+-- Its wait is st.itemKey, apart from st.waiting (browse pages), so a page arriving or asked for meanwhile never drops it.
 function QF.openDeal(d)
   local st = QF.snipe
   if not QF.ahOpen or not C_AuctionHouse.IsThrottledMessageSystemReady() then
@@ -450,7 +477,7 @@ function QF.openDeal(d)
     fire(QF.onDeals)
     return
   end
-  C_AuctionHouse.SendSearchQuery(d.row.itemKey, { { sortOrder = Enum.AuctionHouseSortOrder.Buyout, reverseSort = false } }, true)
+  QF.itemSearch(d.row.itemKey, d.sell)
   st.itemKey, st.opened = d.row.itemKey, d
   st.target, st.status = nil, "opening"
   fire(QF.onTarget)

@@ -16,7 +16,6 @@ local C, FONTS = ui.C, ui.FONTS
 -- view in its one PostItem (ledger 209: its quantity); each copy is booked by its GUID as it leaves the bags.
 local FRESH, WAIT = 900, 10 -- a listing seen in a search or a Check counts for 15 min; a cancel waits 10 s
 local DURS = { "2 h", "8 h", "24 h" } -- PostItem's duration index on Forever
-local SORT = { { sortOrder = Enum.AuctionHouseSortOrder.Buyout, reverseSort = false } }
 local OWN_SORT = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } }
 local AH_ONLY, BUSY = "Open the Auction House", "Busy: press again"
 local NONE = {}
@@ -1731,9 +1730,10 @@ local function checkNow()
   paint()
 end
 
--- Check this item now (7.6): one item search for the generic key (every suffix).
+-- Check this item now (7.6): one item search for every listing of the item (QF.searchKey with any suffix: gear's cleared
+-- key the Sell tab's way, SendSellSearchQuery; anything else its exact key, else its cleared key, with SendSearchQuery).
 local function sendItem(row)
-  C_AuctionHouse.SendSearchQuery(C_AuctionHouse.MakeItemKey(row.id), SORT, true)
+  QF.itemSearch(QF.searchKey(row.id, nil, row.m and row.m.fx.ilvl))
   local k = "item:" .. row.id
   S.checked[k], S.noFresh[k] = GetTime(), nil
 end
@@ -1802,7 +1802,7 @@ local function leftWords(band)
 end
 
 -- Every item search, ours or Blizzard's: the lowest other listing and the count (Your auctions); a generic key's
--- results are every live listing of that item, all suffixes, yours marked (Check this item now).
+-- results (QF.everyListing) are every live listing of that item, all suffixes, yours marked (Check this item now).
 function ev.ITEM_SEARCH_RESULTS_UPDATED(itemKey)
   local low, n, list = nil, 0, {}
   for i = 1, C_AuctionHouse.GetNumItemSearchResults(itemKey) do
@@ -1818,7 +1818,7 @@ function ev.ITEM_SEARCH_RESULTS_UPDATED(itemKey)
   end
   local ks = Core.itemKeyString(itemKey)
   S.lows[ks] = { low = low, n = n, t = QF.now() }
-  if (itemKey.itemLevel or 0) == 0 and (itemKey.itemSuffix or 0) == 0 then
+  if QF.everyListing(itemKey) then
     S.liveItem[itemKey.itemID] = { at = QF.now(), list = list }
     local by = {} -- each suffix's others' prices: that key's newest look, for the fair value (23.3)
     for _, e in ipairs(list) do
@@ -2424,7 +2424,7 @@ local function buildAuctions(pg)
     if not QF.ahOpen then S.status, S.statusWarn = AH_ONLY, true
     elseif not ready() then S.status, S.statusWarn = BUSY, true
     else
-      C_AuctionHouse.SendSearchQuery(a.itemKey, SORT, true)
+      QF.itemSearch(a.itemKey) -- the auction's own key: SendSearchQuery
       S.waiting, S.status, S.statusWarn = Core.itemKeyString(a.itemKey), "Checking " .. aucName(a) .. "...", false
     end
     paint()

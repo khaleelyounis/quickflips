@@ -164,13 +164,22 @@ local function armPrice()
   return (P.item.price and P.v and P.v.star) and P.item.price or 0
 end
 
+-- Check listings now's ItemKey (ledger 282): a suffix picked (or none) whose id is learned: the exact key, that suffix's
+-- listings only; Any suffix, or an id not learned yet: the cleared key, every suffix in one answer (sell: Sell's way).
+local function askOf()
+  local sfx = P.item.sfx
+  return QF.searchKey(P.item.id, sfx ~= "?" and sfx or nil, P.fx.ilvl)
+end
+local every = QF.everyListing -- its answer holds every listing of the item (Sell keeps it)
+
 -- The entry Check listings now sends, shaped as a Snipe row entry (Snipe's detail strip shows it).
 local function dealOf()
   local it, fx, sfx = P.item, P.fx, P.item.sfx
-  local k = C_AuctionHouse.MakeItemKey(it.id)
+  local only = sfx ~= "?" and sfx or nil
+  local k, sell = askOf()
   local min = armPrice()
   return { id = it.id, key = tostring(it.id), name = fullName(), quality = fx.q, sfx = named(sfx) and sfx or nil,
-    onlySfx = sfx ~= "?" and sfx or nil, pc = true, typed = it.price, f = P.f, st = P.f.st, vendor = fx.vendor, req = fx.req,
+    onlySfx = only, pc = true, typed = it.price, f = P.f, st = P.f.st, vendor = fx.vendor, req = fx.req, sell = sell,
     ilvl = fx.ilvl, search = P.search, row = { itemKey = k, key = Core.itemKeyString(k), min = min },
     v = min > 0 and QF.verdict(min, P.f, P.rule, P.c, fx.vendor) or nil }
 end
@@ -689,11 +698,13 @@ local function statusWords()
   if not QF.ahOpen or P.refused == "closed" then return "Open the Auction House to check live listings." end
   if P.refused == "busy" then return "Busy: press again" end
   if P.refused == "commodity" then return "A commodity: buy it in Blizzard's Buy tab." end
-  local idle = "One search for every listing of this item (all suffixes); then Buy is ready in Snipe."
+  local idle = (P.item.pet or every(askOf())) and "One search for every listing of this item (all suffixes); then Buy is ready in Snipe."
+    or ("One search for its listings " .. of(P.item.sfx) .. "; then Buy is ready in Snipe.")
   if not (d and st.opened == d) then return idle end
   if st.status == "opening" then return "Checking..." end
   if st.status == "busy" then return "Busy: press again" end -- the search was dropped: nothing came back
-  local li, word = QF.sell and QF.sell.liveItem[d.id], of(d.onlySfx or "?")
+  -- Sell keeps only an every-suffix answer (liveItem): an exact key's answer is onItem's alone
+  local li, word = every(d.row.itemKey) and QF.sell and QF.sell.liveItem[d.id] or nil, of(d.onlySfx or "?")
   if armed() then
     local t, why = st.target, ""
     if t.buyout > (P.good or 0) then -- over the Good buy up to above: say what it was judged on
@@ -733,7 +744,8 @@ local function checkTip()
   if not it then return nil end
   if it.pet then return "Pets can't be checked from here: search them in Blizzard's Buy tab." end
   if not QF.ahOpen then return ui.AH_ONLY end
-  local head = "One item search for every listing of " .. (it.base or "this item") .. " (all suffixes). "
+  local head = every(askOf()) and ("One item search for every listing of " .. (it.base or "this item") .. " (all suffixes). ")
+    or ("One item search for the listings of " .. fullName() .. (it.sfx == "0" and " without a suffix" or "") .. ". ")
   local min = armPrice()
   if min == 0 then return head .. "No price passes your rule, so Buy will not be ready. Sends 1 search." end
   return head .. "Buy is then ready in Snipe for the cheapest " .. of(it.sfx) .. " at or under " .. m(min) .. ". Sends 1 search."

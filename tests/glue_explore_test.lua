@@ -37,7 +37,7 @@ local function lastCall(name)
 end
 
 -- world ------------------------------------------------------------------------------------------
-local W = { time = 1796058800, subNames = {}, rows = {}, money = 10 ^ 9, ready = true, map = 1456, items = {}, bags = {}, search = {}, owned = {},
+local W = { time = 1796058800, subNames = {}, rows = {}, money = 10 ^ 9, ready = true, map = 1456, items = {}, bags = {}, search = {}, owned = {}, sold = {},
   keyInfo = {}, cancelCost = {}, timers = {}, tickers = {}, printed = {}, tooltipHooks = {}, browse = {}, full = true,
   posts = {}, nextAuction = 70000 }
 
@@ -155,7 +155,8 @@ local function autoFits(name, arg) -- this search is the one the latest arrival 
   local it = observe()
   if not it or autoAt == arrivals or not arg then return false end
   local fits
-  if name == "SendSearchQuery" then fits = arg.itemID == it.id and (arg.itemSuffix or 0) == 0 and (arg.itemLevel or 0) == 0
+  if name == "SendSellSearchQuery" then fits = arg.itemID == it.id and (arg.itemSuffix or 0) == 0 and (arg.itemLevel or 0) == 0
+  elseif name == "SendSearchQuery" then fits = arg.itemID == it.id and (arg.itemSuffix or 0) == 0 -- goods: its exact key (282)
   elseif name == "SendBrowseQuery" then
     local req = it.id and W_items[it.id] and W_items[it.id].req
     fits = req ~= nil and arg.minLevel <= req and arg.maxLevel >= req
@@ -163,10 +164,35 @@ local function autoFits(name, arg) -- this search is the one the latest arrival 
   if fits then autoAt, autos = arrivals, autos + 1 end
   return fits
 end
+-- the key-aware server (ledger 282): a listing's ItemKey is its browse key, id:ilvl:suffixId:0 (a weapon's or armor
+-- piece's link bonus stands in for the suffix id; anything else: suffix 0). SendSearchQuery(k) answers only the listings
+-- keyed k; SendSellSearchQuery(k) takes only a cleared k and answers every listing of k.itemID (W.sold).
+local function keyStr(k) return k.itemID .. ":" .. (k.itemLevel or 0) .. ":" .. (k.itemSuffix or 0) .. ":" .. (k.battlePetSpeciesID or 0) end
+local function rowKey(r) -- a listing's key: its item level always (a recipe's too), its suffix id for gear only
+  local id = tonumber(r.itemLink:match("item:(%d+)"))
+  local it = W.items[id] or {}
+  local sx = (it.class == 2 or it.class == 4) and r.itemLink:match(":1:(%d+)|h") or 0
+  return id .. ":" .. (it.ilvl or 0) .. ":" .. sx .. ":0"
+end
+local function served(k)
+  local out, s = {}, keyStr(k)
+  for _, r in ipairs(W.search) do
+    local rk = rowKey(r)
+    if rk == s or (W.sold[s] and tonumber(rk:match("^%d+")) == k.itemID) then out[#out + 1] = r end
+  end
+  return out
+end
 local function query(name)
   return function(arg)
     pressQueries = pressQueries + 1
-    local auto = (name == "SendBrowseQuery" or name == "SendSearchQuery") and autoFits(name, arg)
+    if name == "SendSearchQuery" or name == "SendSellSearchQuery" then
+      W.sold[keyStr(arg)] = name == "SendSellSearchQuery" or nil
+      W.lastKey = arg
+      if name == "SendSellSearchQuery" and ((arg.itemLevel or 0) ~= 0 or (arg.itemSuffix or 0) ~= 0) then
+        violations[#violations + 1] = "SendSellSearchQuery on an uncleared key " .. keyStr(arg)
+      end
+    end
+    local auto = (name == "SendBrowseQuery" or name == "SendSearchQuery" or name == "SendSellSearchQuery") and autoFits(name, arg)
     local why = (not PRESS[ctx] and not auto and ("from " .. ctx)) or (not W.open and "while the AH is closed")
       or (PRESS[ctx] and pressQueries > 1 and "twice in one press") or (not W.ready and "while the throttle is busy") or nil
     if why then violations[#violations + 1] = name .. " " .. why end
@@ -293,6 +319,7 @@ local API = {
     IsThrottledMessageSystemReady = function() return W.ready end,
     SendBrowseQuery = query("SendBrowseQuery"),
     SendSearchQuery = query("SendSearchQuery"),
+    SendSellSearchQuery = query("SendSellSearchQuery"),
     QueryOwnedAuctions = query("QueryOwnedAuctions"),
     RequestMoreBrowseResults = query("RequestMoreBrowseResults"),
     ReplicateItems = query("ReplicateItems"),
@@ -305,8 +332,8 @@ local API = {
     GetReplicateItemTimeLeft = function(i) return W.rows[i + 1].left or 4 end,
     GetBrowseResults = function() return W.browse end,
     HasFullBrowseResults = function() return W.full end,
-    GetNumItemSearchResults = function() return #W.search end,
-    GetItemSearchResultInfo = function(_, i) return W.search[i] end,
+    GetNumItemSearchResults = function(k) return #served(k) end,
+    GetItemSearchResultInfo = function(k, i) return served(k)[i] end,
     GetItemKeyInfo = function(k) return W.keyInfo[k.itemID] or { quality = 2, isCommodity = false, isEquipment = true } end,
     GetOwnedAuctions = function() return W.owned end,
     GetTimeLeftBandInfo = function(band) return 0, ({ [0] = 1800, 7200, 43200, 172800 })[band] end, -- Short = 0 .. VeryLong = 3
@@ -579,7 +606,7 @@ local function fits(actual, full) -- full, or full cut with "..."
   local head = actual:match("^(.*)%.%.%.$")
   return head ~= nil and #head > 0 and full:sub(1, #head) == head
 end
-local QUERIES = { "SendBrowseQuery", "SendSearchQuery", "RequestMoreBrowseResults", "ReplicateItems", "QueryOwnedAuctions",
+local QUERIES = { "SendBrowseQuery", "SendSearchQuery", "SendSellSearchQuery", "RequestMoreBrowseResults", "ReplicateItems", "QueryOwnedAuctions",
   "PlaceBid", "PostItem", "ConfirmPostItem", "CancelAuction" }
 local function sent()
   local n = 0
@@ -620,9 +647,9 @@ local function fairCalls(fn) -- QF.fair calls made by fn
   return n
 end
 local function setBox(box, text) box.__text = text; within("click", box, box.__scripts.OnEditFocusLost, box) end
-local function answer(results) -- an item search answer for the key Snipe is waiting on
+local function answer(results) -- the item's listings on the server; it answers the key Snipe is waiting on as it was asked
   W.search = results
-  fire("ITEM_SEARCH_RESULTS_UPDATED", QF.snipe.itemKey or lastCall("C_AuctionHouse.SendSearchQuery").args[1])
+  fire("ITEM_SEARCH_RESULTS_UPDATED", QF.snipe.itemKey or W.lastKey)
   W.search = {}
   pump()
   QF.db.live.F = {} -- Sell records every answer into db.live: the next test starts from the scan alone
@@ -1048,18 +1075,19 @@ T("explore_rule_boxes: At most and Min profit change Steals and N; a tighter At 
   eq(status(), "Passes your new rule: Check now again.", "but the verdict is judged again")
 end)
 
-T("explore_check_now_one_request: 1 SendSearchQuery on the generic key, Buyout sort; no tab switch; closed, busy and a commodity send nothing", function()
+T("explore_check_now_one_request: 1 SendSearchQuery on the steal's exact key, Buyout sort; no tab switch; closed, busy and a commodity send nothing", function()
+  QF.db.sfxId[104] = "of the Defender" -- learned (a browse row or an exact item search taught it)
   X.V.sel = {}
   fresh()
   eq(X.V.sel.steals, DEF, "the first steal selected")
-  eq(status(), "Check now looks it up: 1 search."); eq(buyText(), "Check now first"); eq(page().buy.__enabled, false)
+  eq(status(), "Check now looks it up: 1 search.\nAt Ready to buy, Buy buys that listing."); eq(buyText(), "Check now first"); eq(page().buy.__enabled, false)
   local s0 = count("C_AuctionHouse.SendSearchQuery")
   W.time = W.time + 1
   check()
   eq(count("C_AuctionHouse.SendSearchQuery"), s0 + 1)
   local c = lastCall("C_AuctionHouse.SendSearchQuery")
   local k = c.args[1]
-  eq(k.itemID .. ":" .. k.itemLevel .. ":" .. k.itemSuffix .. ":" .. k.battlePetSpeciesID, "9004:0:0:0", "the generic ItemKey")
+  eq(keyStr(k), "9004:55:104:0", "the exact ItemKey: its item level and suffix id, as Snipe's row would carry it")
   eq(c.args[2][1].sortOrder, G.Enum.AuctionHouseSortOrder.Buyout); eq(c.args[2][1].reverseSort, false); eq(c.args[3], true)
   eq(page().__shown, true, "Explore stays"); eq(QF.ui.pages.snipe.__shown, false)
   local d = QF.snipe.opened
@@ -1084,6 +1112,7 @@ T("explore_check_now_one_request: 1 SendSearchQuery on the generic key, Buyout s
   W.ready = true
   sel("9024|of the Monkey") -- the next click clears it
   ok(plain(page().footnote.__text):find("^From your last scan"), "the footnote back")
+  ok(plain(page().footnote.__text):find("To buy: Check now (1 search) -> Ready to buy -> Buy buys that one listing.", 1, true), "the footnote states the buy flow (283)")
   W.keyInfo[9024] = { quality = 2, isCommodity = true }
   check()
   eq(sent(), q0, "a commodity: nothing sent")
@@ -1100,6 +1129,52 @@ T("explore_check_now_one_request: 1 SendSearchQuery on the generic key, Buyout s
   fire("AUCTION_HOUSE_SHOW")
   click(tab("Explore")); pump()
   eq(strip().check.__enabled, true)
+end)
+
+T("explore_check_now_exact_key (282): a Defender steal asks 9004:55:104:0 and reaches Ready to buy; the generic key finds nothing", function()
+  QF.db.sfxId[104] = "of the Defender"
+  local server = { res(9004, 104, 20000, 2101), res(9004, 104, 70000, 2102), res(9004, 100, 9000, 2103) } -- a cheaper Monkey too
+  arm(DEF, server)
+  local c = lastCall("C_AuctionHouse.SendSearchQuery")
+  eq(keyStr(c.args[1]), "9004:55:104:0")
+  eq(Core.itemKeyString(QF.snipe.opened.row.itemKey), "9004:55:104:0", "onItem waits on the key sent")
+  eq(QF.snipe.status, "target"); eq(status(), "Ready to buy")
+  eq(QF.snipe.target.auctionID, 2101, "Buy armed on the Defender's cheapest listing")
+  eq(QF.snipe.opened.seen.n, 2, "the answer holds only this key's listings"); eq(QF.snipe.opened.seen.other, 0)
+  eq(buyText(), "Buy · " .. m(20000, "exact")); eq(page().buy.__enabled, true)
+  -- 0.4.1 asked the generic key with SendSearchQuery: Forever lists gear only at its item level, so nothing came back
+  local d0 = QF.snipe.opened
+  local g = { itemID = 9004, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+  d0.row.itemKey, d0.row.key, d0.sell = g, keyStr(g), nil
+  within("click", nil, QF.openDeal, d0)
+  answer(server)
+  eq(QF.snipe.status, "nolisting", "the generic key: no listing")
+  eq(status(), "Sold out: someone bought it")
+  QF.snipe.target = nil
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("explore_check_now_unlearned_suffix (282): no suffix id yet: 1 SendSellSearchQuery on 9004:0:0:0, read for the Defender only; no suffix: id:ilvl:0:0", function()
+  QF.db.sfxId[104] = nil
+  local q0, s0 = count("C_AuctionHouse.SendSearchQuery"), count("C_AuctionHouse.SendSellSearchQuery")
+  arm(DEF, { res(9004, 100, 9000, 2201), res(9004, 104, 21000, 2202), res(9004, 104, 70000, 2203) })
+  eq(count("C_AuctionHouse.SendSearchQuery"), q0, "no SendSearchQuery"); eq(count("C_AuctionHouse.SendSellSearchQuery"), s0 + 1)
+  local c = lastCall("C_AuctionHouse.SendSellSearchQuery")
+  eq(keyStr(c.args[1]), "9004:0:0:0", "the cleared key"); eq(c.args[2][1].sortOrder, G.Enum.AuctionHouseSortOrder.Buyout); eq(c.args[3], true)
+  eq(QF.snipe.opened.sell, true)
+  eq(QF.snipe.status, "target"); eq(status(), "Ready to buy")
+  eq(QF.snipe.target.auctionID, 2202, "the Defender's cheapest, not the Monkey's 9,000")
+  eq(QF.snipe.opened.seen.other, 1, "the Monkey counted as another suffix")
+  QF.snipe.target = nil
+  -- the Rare with no suffix: its exact key carries suffix 0
+  local q1 = count("C_AuctionHouse.SendSearchQuery")
+  arm("9019|0", { res(9019, nil, 10000, 2204), res(9019, nil, 40000, 2205) })
+  eq(count("C_AuctionHouse.SendSearchQuery"), q1 + 1)
+  eq(keyStr(lastCall("C_AuctionHouse.SendSearchQuery").args[1]), "9019:60:0:0")
+  eq(QF.snipe.target and QF.snipe.target.auctionID, 2204)
+  QF.snipe.target = nil
+  QF.db.sfxId[104] = "of the Defender"
+  eq(#violations, 0, table.concat(violations, "; "))
 end)
 
 T("explore_buy_p13: armed after an answer; OnClick makes one call, PlaceBid; PostClick books it; pending greys both Buys; another's target never buys", function()
@@ -1211,7 +1286,7 @@ T("explore_buy_other_row: armed for one steal, another selected: Check now first
   sel("9024|of the Monkey")
   runTickers()
   eq(buyText(), "Check now first"); eq(page().buy.__enabled, false)
-  eq(status(), "Check now looks it up: 1 search.")
+  eq(status(), "Check now looks it up: 1 search.\nAt Ready to buy, Buy buys that listing.")
   local n0 = count("C_AuctionHouse.PlaceBid")
   onClick(page().buy)
   eq(count("C_AuctionHouse.PlaceBid"), n0, "a forced click buys nothing")
@@ -1633,8 +1708,8 @@ T("snipe_it_same_suffix_only: Buy arms the steal's own suffix name (any part); a
 end)
 
 T("snipe_rows_unchanged: an entry without judge arms on the first result, any suffix, as before", function()
-  local k = { itemID = 9001, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
-  local d = { row = { itemKey = k, key = Core.itemKeyString(k), min = 30000 }, key = "9001", name = "Nightscape Tunic", quality = 2,
+  local k = { itemID = 9001, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } -- asked the Sell tab's way: every suffix
+  local d = { row = { itemKey = k, key = Core.itemKeyString(k), min = 30000 }, sell = true, key = "9001", name = "Nightscape Tunic", quality = 2,
     search = { name = "Scan deals", vendor = false, minProfit = 0, maxPct = 0.6 } }
   within("click", nil, QF.openDeal, d)
   answer({ res(9001, 102, 15000, 1601), res(9001, 100, 25000, 1602) })
@@ -2170,6 +2245,42 @@ T("explore frames are made once: refreshes, sections, the link and the boxes cre
   setBox(page().atMost, "50"); setBox(page().atMost, "60")
   fresh()
   eq(made(), n0, "no CreateFrame, font string or texture after the build")
+end)
+
+T("searchkey_real_data (282): every real browse key built again from the stored item level and the learned suffix id; unbuildable: gear the Sell tab's way, anything else SendSearchQuery", function()
+  local keys = dofile(root .. "/tests/fixtures/real_keys.lua")
+  local keepItems, keepSfx = {}, {}
+  for id, n in pairs(QF.db.sfxId) do keepSfx[id] = n end
+  QF.db.sfxId = {} -- the real file's: one id per name (49 of each)
+  for _, r in ipairs(keys) do
+    keepItems[r[1]] = W.items[r[1]]
+    W.items[r[1]] = { class = r[2], sub = 0 }
+    if r[4] > 0 then QF.db.sfxId[r[4]] = r[5] end
+  end
+  local fine, err = pcall(function()
+    for _, r in ipairs(keys) do
+      local id, cls, ilvl, sx, name, want = unpack(r)
+      local gear = cls == 2 or cls == 4
+      local k, sell = QF.searchKey(id, name, ilvl)
+      eq(keyStr(k), want, "built again"); eq(sell, nil, want .. ": SendSearchQuery")
+      eq(QF.everyListing(k), not gear, want .. ": every listing of it only when it never has a suffix")
+      k, sell = QF.searchKey(id, name, nil) -- no item level
+      eq(keyStr(k), id .. ":0:0:0", want .. ": no item level, the cleared key"); eq(sell == true, gear, want .. ": the Sell tab's way for gear only")
+      eq(QF.everyListing(k), true)
+      if sx > 0 then
+        QF.db.sfxId[sx] = nil
+        k, sell = QF.searchKey(id, name, ilvl)
+        eq(keyStr(k), id .. ":0:0:0", want .. ": suffix id not learned"); eq(sell, true)
+        eq(keyStr((QF.searchKey(id, nil, ilvl))), id .. ":0:0:0", want .. ": any suffix")
+        QF.db.sfxId[sx] = name
+      else
+        eq(keyStr((QF.searchKey(id, nil, ilvl))), gear and (id .. ":0:0:0") or want, want .. ": any suffix (goods have none)")
+      end
+    end
+  end)
+  for _, r in ipairs(keys) do W.items[r[1]] = keepItems[r[1]] end
+  QF.db.sfxId = keepSfx
+  if not fine then error(err, 0) end
 end)
 
 T("audit: no rule 1/2 violation, AuctionHouseFrame untouched, only allowed globals, every C_ function original", function()

@@ -42,7 +42,7 @@ local function lastCall(name)
 end
 
 -- world ------------------------------------------------------------------------------------------
-local W = { time = NB.now, money = 10 ^ 9, ready = true, map = 1456, items = {}, bags = {}, search = {}, owned = {},
+local W = { time = NB.now, money = 10 ^ 9, ready = true, map = 1456, items = {}, bags = {}, search = {}, owned = {}, asked = {},
   keyInfo = {}, cancelCost = {}, timers = {}, tickers = {}, printed = {}, tooltipHooks = {}, browse = {}, full = true,
   posts = {}, nextAuction = 70000 }
 
@@ -158,7 +158,8 @@ local function autoFits(name, arg) -- this search is the one the latest arrival 
   local it = observe()
   if not it or autoAt == arrivals or not arg then return false end
   local fits
-  if name == "SendSearchQuery" then fits = arg.itemID == it.id and (arg.itemSuffix or 0) == 0 and (arg.itemLevel or 0) == 0
+  if name == "SendSellSearchQuery" then fits = arg.itemID == it.id and (arg.itemSuffix or 0) == 0 and (arg.itemLevel or 0) == 0
+  elseif name == "SendSearchQuery" then fits = arg.itemID == it.id and (arg.itemSuffix or 0) == 0 -- goods: its exact key (282)
   elseif name == "SendBrowseQuery" then
     local req = it.id and W_items[it.id] and W_items[it.id].req
     fits = req ~= nil and arg.minLevel <= req and arg.maxLevel >= req
@@ -166,10 +167,25 @@ local function autoFits(name, arg) -- this search is the one the latest arrival 
   if fits then autoAt, autos = arrivals, autos + 1 end
   return fits
 end
+-- The server, key-aware for what Forever does to an item search (ledger 282): SendSellSearchQuery takes only a cleared
+-- key; a weapon's or armor's cleared key asked with SendSearchQuery answers nothing (gear lists only at its item level).
+local function keyStr(k) return k.itemID .. ":" .. (k.itemLevel or 0) .. ":" .. (k.itemSuffix or 0) .. ":" .. (k.battlePetSpeciesID or 0) end
+local function gearID(id) local it = W_items and W_items[id]; return it ~= nil and (it.class == 2 or it.class == 4) end
+local function served(k)
+  local cleared = (k.itemLevel or 0) == 0 and (k.itemSuffix or 0) == 0
+  if cleared and W.asked[keyStr(k)] == "search" and gearID(k.itemID) then return {} end
+  return W.search
+end
 local function query(name)
   return function(arg)
     pressQueries = pressQueries + 1
-    local auto = (name == "SendBrowseQuery" or name == "SendSearchQuery") and autoFits(name, arg)
+    if name == "SendSearchQuery" or name == "SendSellSearchQuery" then
+      W.asked[keyStr(arg)], W.lastKey = name == "SendSellSearchQuery" and "sell" or "search", arg
+      if name == "SendSellSearchQuery" and ((arg.itemLevel or 0) ~= 0 or (arg.itemSuffix or 0) ~= 0) then
+        violations[#violations + 1] = "SendSellSearchQuery on an uncleared key " .. keyStr(arg)
+      end
+    end
+    local auto = (name == "SendBrowseQuery" or name == "SendSearchQuery" or name == "SendSellSearchQuery") and autoFits(name, arg)
     local why = (not PRESS[ctx] and not auto and ("from " .. ctx)) or (not W.open and "while the AH is closed")
       or (PRESS[ctx] and pressQueries > 1 and "twice in one press") or (not W.ready and "while the throttle is busy") or nil
     if why then violations[#violations + 1] = name .. " " .. why end
@@ -296,13 +312,14 @@ local API = {
     IsThrottledMessageSystemReady = function() return W.ready end,
     SendBrowseQuery = query("SendBrowseQuery"),
     SendSearchQuery = query("SendSearchQuery"),
+    SendSellSearchQuery = query("SendSellSearchQuery"),
     QueryOwnedAuctions = query("QueryOwnedAuctions"),
     RequestMoreBrowseResults = query("RequestMoreBrowseResults"),
     ReplicateItems = query("ReplicateItems"),
     GetBrowseResults = function() return W.browse end,
     HasFullBrowseResults = function() return W.full end,
-    GetNumItemSearchResults = function() return #W.search end,
-    GetItemSearchResultInfo = function(_, i) return W.search[i] end,
+    GetNumItemSearchResults = function(k) return #served(k) end,
+    GetItemSearchResultInfo = function(k, i) return served(k)[i] end,
     GetItemKeyInfo = function(k) return W.keyInfo[k.itemID] or { quality = 2, isCommodity = false, isEquipment = true } end,
     GetOwnedAuctions = function() return W.owned end,
     GetTimeLeftBandInfo = function(band) return 0, ({ [0] = 1800, 7200, 43200, 172800 })[band] end, -- Short = 0 .. VeryLong = 3
@@ -538,7 +555,7 @@ local function created()
   end
   return n
 end
-local QUERIES = { "SendBrowseQuery", "SendSearchQuery", "QueryOwnedAuctions", "ReplicateItems", "RequestMoreBrowseResults", "PlaceBid",
+local QUERIES = { "SendBrowseQuery", "SendSearchQuery", "SendSellSearchQuery", "QueryOwnedAuctions", "ReplicateItems", "RequestMoreBrowseResults", "PlaceBid",
   "PostItem", "ConfirmPostItem", "CancelAuction" }
 local function sent()
   local n = 0
@@ -1060,7 +1077,8 @@ T("acceptance 10: the restricted lines exact and set once; Post, Confirm and eve
 end)
 
 -- 208 (spec 21.1-21.3): the one search an item that comes into view sends by itself --------------------------------
-local function searches() return count("C_AuctionHouse.SendBrowseQuery") + count("C_AuctionHouse.SendSearchQuery") end
+local function searches() return count("C_AuctionHouse.SendBrowseQuery") + count("C_AuctionHouse.SendSearchQuery")
+  + count("C_AuctionHouse.SendSellSearchQuery") end
 local function sendsOnly(label, fn, want) -- the searches fn sends, and nothing else
   local n0, s0 = sent(), searches()
   fn()
@@ -1127,9 +1145,11 @@ T("208: none for a stack or a posted tile; Check this item now's search for good
   eq(post.__text, "Posted 8 h")
   reset({ [7] = JUNK })
   autoOn()
+  local g0 = count("C_AuctionHouse.SendSearchQuery")
   sendsOnly("goods", function() QF.showSell("Junk Armor") end, 1)
+  eq(count("C_AuctionHouse.SendSearchQuery"), g0 + 1, "goods: SendSearchQuery, as before (282)")
   local k = lastCall("C_AuctionHouse.SendSearchQuery").args[1]
-  eq(k.itemID, 5000); eq(k.itemSuffix, 0, "the generic key")
+  eq(keyStr(k), "5000:30:0:0", "its exact key: Forever keys an item at its item level")
   advance(1)
   eq(post.__text, "Checking..."); eq(status(), "Checking this item... Post unlocks with the answer, within seconds.", "not nearby: the item search")
   local before = plain(P.cards[1].price.__text)
@@ -1137,9 +1157,10 @@ T("208: none for a stack or a posted tile; Check this item now's search for good
   eq(post.__text, "Checking...", "another item's answer never ends this wait (21.2)")
   eq(status(), "Checking this item... Post unlocks with the answer, within seconds.")
   W.search = { { auctionID = 650, buyoutAmount = 900, quantity = 1, itemLink = JUNK.link } }
-  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 5000, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  fire("ITEM_SEARCH_RESULTS_UPDATED", k) -- the exact key of an item with no suffixes: every listing of it (QF.everyListing)
   W.search = {}
   ok(plain(P.cards[1].price.__text) ~= before, "the answer moved the price")
+  eq(#QF.sell.liveItem[5000].list, 1, "kept as the item's live set")
   eq(post.post, nil, "a moved price: Post waits 1 s (9.3)"); eq(post.__text, "Ready in 1 s")
   advance(1)
   ok(post.post, "then its answer unlocks Post"); eq(H.check.__text, "Checked just now")
@@ -1148,7 +1169,8 @@ T("208: none for a stack or a posted tile; Check this item now's search for good
   autoOn()
   local b0 = count("C_AuctionHouse.SendBrowseQuery")
   sendsOnly("gear with no required level", function() QF.showSell("Plain Gauntlets") end, 1)
-  eq(count("C_AuctionHouse.SendBrowseQuery"), b0, "no browse"); eq(lastCall("C_AuctionHouse.SendSearchQuery").args[1].itemID, 31340)
+  eq(count("C_AuctionHouse.SendBrowseQuery"), b0, "no browse")
+  eq(lastCall("C_AuctionHouse.SendSellSearchQuery").args[1].itemID, 31340, "gear: SendSellSearchQuery on its cleared key (282)")
   eq(post.__text, "Checking..."); eq(status(), "Checking this item... Post unlocks with the answer, within seconds.")
   eq(#violations, 0, table.concat(violations, "; "))
 end)
@@ -2349,18 +2371,19 @@ T("Check nearby now and the price (7.6, decision 1 A): priced from only at +-3 o
   S.live = {}
 end)
 
-T("Check this item now: one item search for the generic key; group 1 from it with its time left, owner rows Yours; S.lows without them", function()
+T("Check this item now: one item search for the generic key (gear: the Sell tab's SendSellSearchQuery, 282); group 1 from it with its time left, owner rows Yours; S.lows without them", function()
   reset()
   QF.showSell(GAUNT)
-  local n = count("C_AuctionHouse.SendSearchQuery")
+  local n, q = count("C_AuctionHouse.SendSellSearchQuery"), count("C_AuctionHouse.SendSearchQuery")
   W.ready = false
   click(H.check)
   W.ready = true
-  eq(count("C_AuctionHouse.SendSearchQuery"), n, "busy: nothing sent"); eq(plain(B.cap.__text), "Busy: press again")
+  eq(count("C_AuctionHouse.SendSellSearchQuery"), n, "busy: nothing sent"); eq(plain(B.cap.__text), "Busy: press again")
   local before = plain(P.why.__text)
   click(H.check)
-  eq(count("C_AuctionHouse.SendSearchQuery"), n + 1)
-  local k = lastCall("C_AuctionHouse.SendSearchQuery").args[1]
+  eq(count("C_AuctionHouse.SendSellSearchQuery"), n + 1, "gear: every variant the Sell tab's way")
+  eq(count("C_AuctionHouse.SendSearchQuery"), q, "never SendSearchQuery on gear's cleared key: Forever answers nothing")
+  local k = lastCall("C_AuctionHouse.SendSellSearchQuery").args[1]
   eq(k.itemID, 10380); eq(k.itemSuffix, 0); eq(k.itemLevel, 0)
   W.search = { { auctionID = 611, buyoutAmount = 39899, quantity = 1, timeLeft = 3, containsOwnerItem = true, itemLink = NB.link(10380, "of the Champion") },
     { auctionID = 612, buyoutAmount = 41000, quantity = 1, timeLeft = 2, itemLink = NB.link(10380, "of the Champion") },
@@ -2979,7 +3002,7 @@ T("Your auctions: a read clears the cancelled marks; Check next with every check
   QF.showSell(JADE)
   click(H.check)
   W.search = { { auctionID = 5, buyoutAmount = 65000, quantity = 1, itemLink = NB.link(14920) } }
-  fire("ITEM_SEARCH_RESULTS_UPDATED", lastCall("C_AuctionHouse.SendSearchQuery").args[1])
+  fire("ITEM_SEARCH_RESULTS_UPDATED", W.lastKey)
   W.search = {}
   click(top.view.parts[2])
   eq(r[1].chip.label.__text, "Undercut", "checked by Check this item now"); eq(r[1].by.__text, "by 50s")
@@ -3017,7 +3040,7 @@ T("every Sell control of the click table (13, as 21.1 amends it) clicked once: t
   for i = 1, 3 do sends("Post for", P.dur.parts[i]) end
   click(P.dur.parts[2])
   sends("Check nearby now", B.checkNow, "SendBrowseQuery=1")
-  sends("Check this item now", H.check, "SendSearchQuery=1")
+  sends("Check this item now", H.check, "SendSellSearchQuery=1") -- gear (282)
   click(top.view.parts[1])
   advance(5) -- the item in view's own search had no answer: Post unlocks (21.3)
   sends("Post", post, "PostItem=1")
@@ -3254,7 +3277,7 @@ T("the cards (8.1): a click prices Post at that card and drops a typed price; of
   for _, c in ipairs(P.cards) do eq(c.__enabled, false, "cards off while it posts") end
   click(H.check)
   W.search = { { auctionID = 721, buyoutAmount = 41000, quantity = 1, timeLeft = 2, itemLink = NB.link(10380, "of the Champion") } }
-  fire("ITEM_SEARCH_RESULTS_UPDATED", lastCall("C_AuctionHouse.SendSearchQuery").args[1])
+  fire("ITEM_SEARCH_RESULTS_UPDATED", W.lastKey)
   W.search = {}
   eq(plain(P.why.__text), "Posting for 8 h at 3g 99s: waiting for the server. Its tile keeps its place.", "the pending post's price, not 4g 09s")
   S.liveItem = {}
@@ -3377,7 +3400,7 @@ T("live sets (7.6): Check this item now's set wins over the browse for group 1 a
   eq(plain(lineOf("g1").fs[2].__text), "3 listed", "group 1 from the browse")
   click(H.check)
   W.search = { { auctionID = 711, buyoutAmount = 41000, quantity = 1, timeLeft = 2, itemLink = NB.link(10380, "of the Champion") } }
-  fire("ITEM_SEARCH_RESULTS_UPDATED", lastCall("C_AuctionHouse.SendSearchQuery").args[1]); W.search = {}
+  fire("ITEM_SEARCH_RESULTS_UPDATED", W.lastKey); W.search = {}
   eq(plain(lineOf("g1").fs[2].__text), "1 listed", "group 1 from the item search only")
   eq(plain(P.cards[1].price.__text), "4g 09s", "priced under the search's 4g 10s, the browse's 4g 00s left out")
   advance(16 * 60)
@@ -3501,7 +3524,7 @@ T("the reason: a no-suffix item's own listings are this exact item; no fair valu
   click(H.check)
   -- another suffix of the item: not counted (the price counts your suffix only, 23.5), so nothing similar is listed
   W.search = { { auctionID = 911, buyoutAmount = 120050, quantity = 1, timeLeft = 2, itemLink = NB.link(10390, "of the Champion") } }
-  fire("ITEM_SEARCH_RESULTS_UPDATED", lastCall("C_AuctionHouse.SendSearchQuery").args[1]); W.search = {}
+  fire("ITEM_SEARCH_RESULTS_UPDATED", W.lastKey); W.search = {}
   eq(plain(P.why.__text), "No fair value and nothing similar listed: it starts at break-even, 6g 61s 43c. Set the price yourself.")
   QF.db.snap.F.t = NB.scanAt
   QF.fairChanged()
@@ -3982,7 +4005,7 @@ T("214: an item search's rows of this item, no suffix, no cost: held at the vend
   click(H.check)
   W.search = { { auctionID = 912, buyoutAmount = 4000, quantity = 1, timeLeft = 2, itemLink = THOR.link },
     { auctionID = 913, buyoutAmount = 4500, quantity = 1, timeLeft = 3, itemLink = THOR.link } }
-  fire("ITEM_SEARCH_RESULTS_UPDATED", lastCall("C_AuctionHouse.SendSearchQuery").args[1]); W.search = {}
+  fire("ITEM_SEARCH_RESULTS_UPDATED", W.lastKey); W.search = {}
   eq(plain(P.why.__text), "2 of this exact item are listed from 40s 00c, under the vendor price + 1c, so it is held there.")
   eq(plain(P.cards[1].price.__text), "50s 01c")
   W.items[12414].vendor, FAIR[12414], S.liveItem = vendor, nil, {}
@@ -4156,7 +4179,7 @@ T("23: the Fair card keeps its long words when they fit; a no-suffix gear item's
   click(H.check)
   W.search = { { auctionID = 912, buyoutAmount = 4000, quantity = 1, timeLeft = 2, itemLink = THOR.link },
     { auctionID = 913, buyoutAmount = 4500, quantity = 1, timeLeft = 3, itemLink = THOR.link } }
-  fire("ITEM_SEARCH_RESULTS_UPDATED", lastCall("C_AuctionHouse.SendSearchQuery").args[1]); W.search = {}
+  fire("ITEM_SEARCH_RESULTS_UPDATED", W.lastKey); W.search = {}
   eq(QF.db.live.F["12414"] and QF.db.live.F["12414"]["0"], W.time .. ":2:4000,4500", "no suffix: \"0\"")
   QF.db.live.F, S.liveItem = {}, {}
   QF.fairChanged()

@@ -694,12 +694,13 @@ local function judgeLive(e, unit, units, at)
 end
 local function judgedOf(e) return V.de and V.de.key == e.key and V.de.judged or nil end
 
--- Check now (9.2): the request Snipe sends for a row, on the generic ItemKey, Buy armed for this suffix only.
+-- Check now (9.2): one item search on the steal's own key (QF.searchKey: id:ilvl:suffixId:0, the key Snipe's row
+-- would carry; a suffix not learned yet: every variant), Buy armed for this suffix only.
 local function checkNow(e)
   V.note = nil
   if not e or V.showLeft or not QF.ahOpen then return end
   if not C_AuctionHouse.IsThrottledMessageSystemReady() then return busy("Busy: press again") end
-  local k = C_AuctionHouse.MakeItemKey(e.id)
+  local k, sell = QF.searchKey(e.id, e.sfx or "0", e.ilvl)
   local info = C_AuctionHouse.GetItemKeyInfo(k)
   if info and info.isCommodity then return busy("A commodity: buy it in Blizzard's Buy tab.") end
   local c = QF.ctx()
@@ -709,7 +710,7 @@ local function checkNow(e)
   local s = { name = "Explore", maxPct = F.maxPct, minProfit = F.minProfit, minEv = "Some", vendor = false, sim = c.simX, suffixes = {},
     qualities = {}, classes = {}, text = "", ilvlMin = 0, ilvlMax = 0 }
   local slot = e.inv and e.inv > 0 and C_Item.GetItemInventorySlotInfo(e.inv)
-  local d = { row = { itemKey = k, key = Core.itemKeyString(k), min = e.p, qty = e.n }, id = e.id, key = tostring(e.id),
+  local d = { row = { itemKey = k, key = Core.itemKeyString(k), min = e.p, qty = e.n }, sell = sell, id = e.id, key = tostring(e.id),
     onlySfx = e.sfx or "0", sfx = e.sfx, from = "explore", at = GetTime(), name = ideaName(e), quality = e.q, search = s, f = f,
     v = QF.verdict(e.p, f, QF.ruleOf(s), c, fx.vendor), st = f.st, slot = slot ~= "" and slot or nil, req = e.req, ilvl = e.ilvl,
     vendor = fx.vendor, vAt = e.p, ekey = e.key, judge = function(unit, units) return judgeLive(e, unit, units) end }
@@ -969,18 +970,19 @@ progress = function()
   showCard("Reading your last scan", pct .. "%. It sends nothing; steals and ideas show when it ends.", false, 128, 566)
 end
 
--- The detail strip's status (9.5).
+-- The detail strip's status (9.5); before a Check now it says how to buy (ledger 283).
+local LOOKUP = "Check now looks it up: 1 search.\nAt Ready to buy, Buy buys that listing."
 local function statusOf(e)
   local st = QF.snipe
   if V.bought and V.bought.e == e then
     return "Bought for " .. m(V.bought.amt, "price") .. "." .. (V.bought.logged and " It is in your Ledger." or "")
   end
-  if not (V.d and V.d.ekey == e.key) then return "Check now looks it up: 1 search." end
+  if not (V.d and V.d.ekey == e.key) then return LOOKUP end
   if V.buying == V.d and ui.pending() then return "Buying..." end
   if V.failed == V.d then return "The purchase did not go through. Check now again." end
-  if st.opened ~= V.d then return "Check now looks it up: 1 search." end
+  if st.opened ~= V.d then return LOOKUP end
   if st.status == "target" then -- as fresh as paintBuy's Buy
-    if not st.target then return "Check now looks it up: 1 search." end
+    if not st.target then return LOOKUP end
     return GetTime() - st.target.t <= 120 and "Ready to buy" or "Check now again: the live price is over 2 minutes old."
   end
   local words = ui.STATUS[st.status] or ""
@@ -1058,7 +1060,7 @@ local function footnote()
     f:SetText("Left out of Steals, with the reason for each, from your last scan, " .. scanAgo() .. ". Sends nothing.")
   elseif V.section == "steals" then
     f:SetText("From your last scan, " .. scanAgo() .. ": some may have sold."
-      .. (#L.steals > 0 and " Check now looks one up (1 search); Buy buys it." or ""))
+      .. (#L.steals > 0 and " To buy: Check now (1 search) -> Ready to buy -> Buy buys that one listing." or ""))
   else
     f:SetText("Built from the sales and listings in your last scans; your flips only rank them. Add to Snipe saves a search; "
       .. "it sends nothing.")

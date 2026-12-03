@@ -41,7 +41,7 @@ local function lastCall(name)
 end
 
 -- world ------------------------------------------------------------------------------------------
-local W = { time = 1795549090, ms = 0, money = 10 ^ 9, ready = true, map = 1456, hasTransmog = true,
+local W = { time = 1795549090, ms = 0, asked = {}, money = 10 ^ 9, ready = true, map = 1456, hasTransmog = true,
   rows = {}, browse = {}, search = {}, owned = {}, keyInfo = {}, items = {}, loaded = {}, inbox = {},
   timers = {}, tickers = {}, printed = {}, tooltipHooks = {} }
 local CLASS = { [14928] = 4, [3842] = 4, [9774] = 4, [12998] = 2, [2589] = 4, [118] = 0, [2000] = 15, [3843] = 4, [5000] = 4 }
@@ -120,9 +120,16 @@ local function within(c, frame, fn, ...)
   ctx, ctxFrame = oc, of
   if not fine then error(err, 0) end
 end
+local function keyStr(k) return k.itemID .. ":" .. (k.itemLevel or 0) .. ":" .. (k.itemSuffix or 0) .. ":" .. (k.battlePetSpeciesID or 0) end
 local function query(name)
-  return function()
+  return function(arg)
     pressQueries = pressQueries + 1
+    if name == "SendSearchQuery" or name == "SendSellSearchQuery" then -- the key-aware server below answers it as asked
+      W.asked[keyStr(arg)], W.lastKey = name == "SendSellSearchQuery" and "sell" or "search", arg
+      if name == "SendSellSearchQuery" and ((arg.itemLevel or 0) ~= 0 or (arg.itemSuffix or 0) ~= 0) then
+        violations[#violations + 1] = "SendSellSearchQuery on an uncleared key " .. keyStr(arg)
+      end
+    end
     local why = (not PRESS[ctx] and ("from " .. ctx)) or (not W.open and "while the AH is closed")
       or (pressQueries > 1 and "twice in one press") or nil
     if name == "ReplicateItems" then
@@ -225,6 +232,27 @@ local function itemInfo(x)
   local it = W.items[id]
   if it then return it.name, nil, 2, it.ilvl or 30, it.req or 25, "", "", 1, "", 0, it.vendor end
 end
+-- The key-aware server (ledger 282): a listing's ItemKey is its browse key, id:ilvl:suffixId:0 (a row's own itemKey; else
+-- for a weapon or armor piece r.sx, else its link's bonus, stands in for the suffix id; anything else: suffix 0).
+-- A key QuickFlips asked with SendSearchQuery is answered with the listings keyed exactly so; with SendSellSearchQuery
+-- (a cleared key), every listing of the item. A key nobody here asked (Blizzard's own search) gets W.search whole.
+local function rowKey(r) -- a listing's key: its item level always (a recipe's too), its suffix id for gear only
+  if r.itemKey and r.sx == nil then return keyStr(r.itemKey) end
+  local id = tonumber(r.itemLink:match("item:(%d+)"))
+  local sx = (CLASS[id] == 2 or CLASS[id] == 4) and (r.sx or r.itemLink:match(":1:(%d+)|h")) or 0
+  return id .. ":" .. (W.items[id] and W.items[id].ilvl or 0) .. ":" .. sx .. ":0"
+end
+local function served(k)
+  local ks = keyStr(k)
+  local how = W.asked[ks]
+  if not how then return W.search end
+  local out = {}
+  for _, r in ipairs(W.search) do
+    local rk = rowKey(r)
+    if rk == ks or (how == "sell" and tonumber(rk:match("^%d+")) == k.itemID) then out[#out + 1] = r end
+  end
+  return out
+end
 local API = {
   C_AuctionHouse = {
     ReplicateItems = query("ReplicateItems"),
@@ -245,8 +273,9 @@ local API = {
     HasFullBrowseResults = function() return W.full ~= false end,
     GetBrowseResults = function() return W.browse end,
     SendSearchQuery = query("SendSearchQuery"),
-    GetNumItemSearchResults = function() return #W.search end,
-    GetItemSearchResultInfo = function(_, i) return W.search[i] end,
+    SendSellSearchQuery = query("SendSellSearchQuery"),
+    GetNumItemSearchResults = function(k) return #served(k) end,
+    GetItemSearchResultInfo = function(k, i) return served(k)[i] end,
     MakeItemKey = function(id, lvl, sfx, pet) return { itemID = id, itemLevel = lvl or 0, itemSuffix = sfx or 0, battlePetSpeciesID = pet or 0 } end,
     GetItemKeyInfo = function(k)
       W.ms = W.ms + (W.rowCost or 0) -- judging a row costs frame time when a test says so
@@ -704,7 +733,7 @@ local function pc() return QF.ui.pages.price end
 local function PS() return pc().P end
 local function plain(s) return (tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
 local function sent() return count("C_AuctionHouse.SendSearchQuery") + count("C_AuctionHouse.SendBrowseQuery")
-  + count("C_AuctionHouse.RequestMoreBrowseResults") + count("C_AuctionHouse.ReplicateItems") end
+  + count("C_AuctionHouse.RequestMoreBrowseResults") + count("C_AuctionHouse.ReplicateItems") + count("C_AuctionHouse.SendSellSearchQuery") end
 local function ptype(text, user) -- typed into the Item box (OnTextChanged with userInput)
   local b = pc().lookup.box
   b.__text = text
@@ -1355,14 +1384,19 @@ local aid = 9000
 local function res(id, sfx, price, mine, bonus) -- an other seller's listing of id with suffix name sfx (nil: none)
   aid = aid + 1
   local b = bonus or (sfx and SFX_ID[sfx])
-  return { auctionID = aid, buyoutAmount = price, quantity = 1, itemLink = resultLink(id, b, "x"), timeLeft = 2,
+  return { auctionID = aid, buyoutAmount = price, quantity = 1, itemLink = resultLink(id, b, "x"), timeLeft = 2, sx = sfx and SFX_ID[sfx] or 0,
     itemKey = { itemID = id, itemLevel = 55, itemSuffix = 0, battlePetSpeciesID = 0 }, containsOwnerItem = mine or false,
     containsAccountItem = false }
 end
-local function answer(list, id) -- the generic item search answers (Data, Sniper, then Sell's handler and S.onLive)
-  advance(1)
+local function answer(list, id) -- the server's listings of the item answer the item search Snipe waits on (Data, Sniper,
+  advance(1)                    -- then Sell's handler and S.onLive); none waiting: the generic key, as Blizzard's Sell tab asks
   W.search = list
-  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = id or LOFTY, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
+  local k = QF.snipe.itemKey
+  if not (k and k.itemID == (id or LOFTY)) then
+    k = { itemID = id or LOFTY, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+    W.asked[keyStr(k)] = W.asked[keyStr(k)] or "sell"
+  end
+  fire("ITEM_SEARCH_RESULTS_UPDATED", k)
 end
 local function clearLive()
   QF.pruneLive(function() return false end)
@@ -1621,14 +1655,23 @@ T("price check: the rule: the row's search, the first matching search, else the 
   QF.db.searches = searches
 end)
 
-T("price check: Check listings now is one item search, only with the AH open and the throttle ready", function()
+-- The Price check tests built on an every-suffix answer: the Defender's suffix id not learned, so Check listings now
+-- asks the cleared key the Sell tab's way (SendSellSearchQuery, ledger 282) and the answer holds every suffix.
+local function everySuffix(fn)
+  local id = SFX_ID["of the Defender"]
+  QF.db.sfxId[id] = nil
+  local fine, err = pcall(fn)
+  QF.db.sfxId[id] = "of the Defender"
+  if not fine then error(err, 0) end
+end
+T("price check: Check listings now is one item search on the suffix's exact key, only with the AH open and the throttle ready", function()
   clearLive()
   pprice("2", "69", "69")
   penter("Lofty Legguards of the Defender")
   local n = count("C_AuctionHouse.SendSearchQuery")
   eq(pc().check.__enabled, true)
   pc().check.__scripts.OnEnter(pc().check)
-  eq(lastCall("GameTooltip:SetText").args[1], "One item search for every listing of Lofty Legguards (all suffixes). Buy is then "
+  eq(lastCall("GameTooltip:SetText").args[1], "One item search for the listings of Lofty Legguards of the Defender. Buy is then "
     .. "ready in Snipe for the cheapest of the Defender at or under 2g 69s. Sends 1 search.")
   W.ready = false
   click(pc().check)
@@ -1638,19 +1681,35 @@ T("price check: Check listings now is one item search, only with the AH open and
   click(pc().check)
   eq(count("C_AuctionHouse.SendSearchQuery"), n + 1, "one item search")
   local call = lastCall("C_AuctionHouse.SendSearchQuery")
-  eq(Core.itemKeyString(call.args[1]), "14928:0:0:0", "the generic ItemKey: every suffix")
+  eq(Core.itemKeyString(call.args[1]), "14928:55:" .. SFX_ID["of the Defender"] .. ":0", "the exact ItemKey: item level and suffix id")
   eq(call.args[2][1].sortOrder, 4, "by buyout"); eq(PS().refused, nil)
   eq(pc().status.__text, "Checking...")
   eq(pc().check.__enabled, false, "a second click while it waits: disabled")
   eq(QF.ui.pages.price.__shown, true, "the tab stays")
-  answer({})
+  answer({ res(LOFTY, "of the Beast", 15000) }) -- the server holds a Beast only: the Defender's key answers nothing
   eq(pc().check.__enabled, true, "answered: enabled again")
   eq(pc().status.__text, "Checked: no listing of the Defender right now.")
-  eq(pc().listed.note.__text, "checked just now: none listed")
+  eq(pc().listed.title.__text, "Listed at your last scan", "an exact key's answer is not every suffix: Sell keeps none")
+  -- the Defender listed: Buy is ready on it (0.4.1 asked SendSearchQuery(14928:0:0:0): Forever answered nothing)
+  click(pc().check)
+  answer({ res(LOFTY, "of the Beast", 15000), res(LOFTY, "of the Defender", 26000) })
+  eq(QF.snipe.target and QF.snipe.target.buyout, 26000, "armed on the Defender")
+  eq(plain(pc().status.__text), "Checked: Buy is ready in Snipe at 2g 60s 00c.")
+  QF.snipe.target = nil
+  -- Any suffix: the cleared key the Sell tab's way, every suffix in one answer
+  local q0, s0 = count("C_AuctionHouse.SendSearchQuery"), count("C_AuctionHouse.SendSellSearchQuery")
+  penter("Lofty Legguards")
+  eq(pc().status.__text, "One search for every listing of this item (all suffixes); then Buy is ready in Snipe.")
+  click(pc().check)
+  eq(count("C_AuctionHouse.SendSearchQuery"), q0, "no SendSearchQuery"); eq(count("C_AuctionHouse.SendSellSearchQuery"), s0 + 1)
+  eq(Core.itemKeyString(lastCall("C_AuctionHouse.SendSellSearchQuery").args[1]), "14928:0:0:0")
+  answer({ res(LOFTY, "of the Beast", 15000), res(LOFTY, "of the Defender", 26000) })
+  eq(pc().listed.note.__text, "checked just now: 2 listings, 2 suffixes", "Sell kept the every-suffix answer")
+  clearLive()
   eq(#violations, 0, table.concat(violations, "; "))
 end)
 
-T("price check: the answer repaints live and arms Snipe's Buy on your suffix only", function()
+T("price check: the answer repaints live and arms Snipe's Buy on your suffix only", function() everySuffix(function()
   clearLive()
   pprice("2", "69", "69")
   penter("Lofty Legguards of the Defender")
@@ -1698,11 +1757,11 @@ T("price check: the answer repaints live and arms Snipe's Buy on your suffix onl
   QF.showPrice({ key = tostring(PLAIN), name = "Plain Boots" }) -- another item: the check was about Lofty
   eq(PS().item.id, PLAIN)
   eq(pshown(pc().buyLink), false, "no Buy it in Snipe > for another item")
-  eq(pc().status.__text, "One search for every listing of this item (all suffixes); then Buy is ready in Snipe.")
+  eq(pc().status.__text, "One search for its listings without a suffix; then Buy is ready in Snipe.", "no suffix: its exact key")
   -- checked here, then Snipe opens and arms its own row of another suffix: Price check neither shows Snipe's search as
   -- its own nor disarms that row
   local T0 = W.time
-  local IDLE = "One search for every listing of this item (all suffixes); then Buy is ready in Snipe."
+  local IDLE = "One search for its listings of Magic; then Buy is ready in Snipe."
   pprice("", "", "")
   penter("Lofty Legguards of Magic")
   click(pc().check)
@@ -1721,9 +1780,9 @@ T("price check: the answer repaints live and arms Snipe's Buy on your suffix onl
   pprice("2", "69", "69")
   penter("Lofty Legguards of the Defender")
   W.time = T0
-end)
+end) end)
 
-T("price check: a two-suffix answer is not a one-suffix answer; an answer that holds one suffix only", function()
+T("price check: a two-suffix answer is not a one-suffix answer; an answer that holds one suffix only", function() everySuffix(function()
   clearLive()
   answer({ res(LOFTY, "of the Beast", 15000), res(LOFTY, "of the Defender", 31000) })
   eq(pc().listed.note.__text, "checked just now: 2 listings, 2 suffixes", "no warning")
@@ -1739,7 +1798,7 @@ T("price check: a two-suffix answer is not a one-suffix answer; an answer that h
     "the others keep their last-scan prices")
   eq(QF.snipe.target, nil, "no Buy")
   eq(pc().status.__text, "Checked: only of the Beast came back. Search of the Defender in Blizzard's Buy tab.")
-end)
+end) end)
 
 T("price check: Any suffix arms nothing; no suffix comes back as No suffix", function()
   clearLive()
@@ -1775,7 +1834,7 @@ T("price check: Any suffix arms nothing; no suffix comes back as No suffix", fun
   clearLive()
 end)
 
-T("price check: a typed price over Good buy up to never arms above it", function()
+T("price check: a typed price over Good buy up to never arms above it", function() everySuffix(function()
   clearLive()
   penter("Lofty Legguards of the Defender")
   pprice("8", "00", "00", true)
@@ -1793,7 +1852,7 @@ T("price check: a typed price over Good buy up to never arms above it", function
   eq(QF.snipe.target and QF.snipe.target.buyout, 35000, "over the typed price, but it still passes the rule")
   QF.snipe.target = nil
   clearLive()
-end)
+end) end)
 
 T("price check: how much it moves, how fast it sells, crowding", function()
   clearLive()
@@ -1941,7 +2000,7 @@ T("price check: Listed rows, similar items, a row click", function()
   eq(sent(), s0)
 end)
 
-T("price check: the answer's data judges the armed listing again; a stale arm, a dropped search and an AH closed while it waits", function()
+T("price check: the answer's data judges the armed listing again; a stale arm, a dropped search and an AH closed while it waits", function() everySuffix(function()
   clearLive()
   pprice("2", "69", "69")
   penter("Lofty Legguards of the Defender")
@@ -1976,7 +2035,7 @@ T("price check: the answer's data judges the armed listing again; a stale arm, a
   click(tabOf("Price check"))
   eq(pc().status.__text, "One search for every listing of this item (all suffixes); then Buy is ready in Snipe.")
   eq(#violations, 0, table.concat(violations, "; "))
-end)
+end) end)
 
 T("price check: an entry's verdict only at its own price; a scan since QF.showPrice computes again", function()
   clearLive()
@@ -2018,7 +2077,10 @@ T("price check: a goods row's hover; a commodity is refused; the history line wi
   eq(pc().status.__text, "A commodity: buy it in Blizzard's Buy tab."); eq(pc().check.__enabled, false)
   W.keyInfo[GOODS] = nil
   penter()
+  local q0, s0 = count("C_AuctionHouse.SendSearchQuery"), count("C_AuctionHouse.SendSellSearchQuery")
   click(pc().check)
+  eq(count("C_AuctionHouse.SendSearchQuery"), q0 + 1, "goods: SendSearchQuery (282)"); eq(count("C_AuctionHouse.SendSellSearchQuery"), s0)
+  eq(Core.itemKeyString(lastCall("C_AuctionHouse.SendSearchQuery").args[1]), "118:5:0:0", "its exact key: Forever keys an item at its item level")
   answer({ res(GOODS, nil, 300, true), res(GOODS, nil, 700) }, GOODS)
   r = pc().listed.sfxRows[1]
   eq(r.item.n .. " " .. r.item.lo, "1 700", "after a check: yours never counts in this item's row")
@@ -2056,7 +2118,7 @@ T("price check: a goods row's hover; a commodity is refused; the history line wi
   penter("Lofty Legguards of the Defender")
 end)
 
-T("price check: one suffix in the answer warns while another is known from an earlier answer only", function()
+T("price check: one suffix in the answer warns while another is known from an earlier answer only", function() everySuffix(function()
   clearLive()
   QF.recordLive(LOFTY, "of the Owl", { 80000 }, 1) -- an earlier answer's suffix (not in the snapshot)
   local snap = QF.db.snap
@@ -2070,7 +2132,7 @@ T("price check: one suffix in the answer warns while another is known from an ea
   QF.db.snap = snap
   QF.snipe.target = nil
   clearLive()
-end)
+end) end)
 
 T("one_judge_price: Good buy up to = At most % of V; a gate: no good buy with its word, the line the word, its hover the long", function()
   clearLive()
@@ -2217,7 +2279,8 @@ end)
 
 -- Lofty's item info arrives: its name fills in, its values stay, and nothing is sent.
 local function filled(d, mode)
-  local function sent() return count("C_AuctionHouse.SendBrowseQuery") + count("C_AuctionHouse.RequestMoreBrowseResults") + count("C_AuctionHouse.SendSearchQuery") end
+  local function sent() return count("C_AuctionHouse.SendBrowseQuery") + count("C_AuctionHouse.RequestMoreBrowseResults") + count("C_AuctionHouse.SendSearchQuery")
+    + count("C_AuctionHouse.SendSellSearchQuery") end
   local before = sent()
   W.loadedInfo[14928] = true
   W.items[14928] = { name = "Lofty Legguards", vendor = 12670, ilvl = 55, req = 50 }

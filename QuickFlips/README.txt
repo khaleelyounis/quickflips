@@ -60,8 +60,9 @@ First steps
 8. Ledger: open a mailbox now and then. Sales, expired and cancelled auctions
    are booked from your mail; buys and posts are booked when they happen.
 9. Any item row: right-click opens it in Price check. Shift + left-click puts
-   its name in Blizzard's search box (Buy tab open); then press Blizzard's
-   Search. Neither sends anything.
+   its name with its suffix in Blizzard's search box (Buy tab open); then
+   press Blizzard's Search, which lists that suffix only. Neither sends
+   anything.
 Type /qf help in chat for the commands.
 
 What it never does

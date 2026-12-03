@@ -6,7 +6,7 @@
 - Explore says how to buy a steal right there: Check now (1 search), then at Ready to buy press Buy (1 purchase).
 - Search ideas: a card you saved with Add to Snipe (or a saved search with the card's own name) stays "In your searches", after a /reload too and after you edit or rename that search, sorts after the others (with 5 cards shown it can drop off past the 5th), and its Add to Snipe stays off, so it is never saved twice.
 - Right-click any item row (Snipe, Explore, Ledger, Sell, Price check) to open it in Price check with its suffix. Sends nothing.
-- Shift + left-click an item row to put its name in Blizzard's search box while Blizzard's Buy tab is open, then press Blizzard's Search. Sends nothing; Blizzard's own Buy works as before.
+- Shift + left-click an item row to put its name with its suffix in Blizzard's search box while Blizzard's Buy tab is open, then press Blizzard's Search: it lists that suffix only. Sends nothing; Blizzard's own Buy works as before.
 
 ## 0.4.1 - 2026-12-03
 

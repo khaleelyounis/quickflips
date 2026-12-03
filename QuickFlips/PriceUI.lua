@@ -994,8 +994,11 @@ local function listRow(parent, w, nameW, rights, onClick)
     r.cells[i]:SetPoint("RIGHT", r, "LEFT", x, 0)
   end
   ui.itemClick(r, onClick, function(self) -- Shift: the row's item (a Similar row's own, a Listed row's is the item checked)
-    local id = self.item and not self.more and P.item and (self.item.id or P.item.id) -- none on a "+N more" row
-    return id and { id = id }
+    local x = not self.more and P.item and self.item -- none on a "+N more" row
+    local id = x and (x.id or P.item.id)
+    -- and its suffix (289): a Similar row's is the one checked, a gear Listed row's its own; "?..." (unnamed): any
+    local sfx = x and (x.id and P.item.sfx or P.gear and x.name or "0")
+    return id and { id = id, sfx = sfx:sub(1, 1) == "?" and "?" or sfx }
   end, onClick) -- right-click: as a left one, both already fill Price check
   return r
 end

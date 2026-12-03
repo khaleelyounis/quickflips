@@ -20,7 +20,7 @@ Explore's Check now and Price check with a suffix picked ask for the item's own 
 | 9 | Sell | **Right-click** a queue tile, a nearby listing, a similar item line, and a row in Your auctions | Price check opens on that item; the focus, the selected auction and Cancel are untouched |
 | 10 | Price check | **Right-click** a Listed row and a Similar row | the same as a left click: that suffix, that item |
 | 11 | Any tab | Hover any of the rows above | the tooltip's last line: "Right-click: open in Price check. Shift-click: put its name in Blizzard's search box (Buy tab)." |
-| 12 | Blizzard | With Blizzard's **Buy** tab open, **Shift + left-click** a steal or a Snipe row | Blizzard's search box shows the item's name without its suffix; the row's tooltip says "Press Search in Blizzard's Buy tab"; nothing was searched yet |
+| 12 | Blizzard | With Blizzard's **Buy** tab open, **Shift + left-click** a steal or a Snipe row | Blizzard's search box shows the item's name with its suffix (none for an item without one); the row's tooltip says "Press Search in Blizzard's Buy tab"; nothing was searched yet. Press **Search**: only that suffix is listed |
 | 13 | Blizzard | Press Blizzard's **Search**, open a cheap result (under 1g) and **Buy Now** it in Blizzard's own window | the purchase completes with no "Interface action failed because of an AddOn" message |
 | 14 | Chat | `/dump issecurevariable(AuctionHouseFrame, "displayMode")` | prints `true` |
 | 15 | Blizzard | Switch to Blizzard's **Sell** or **Auctions** tab, Shift-click a row | the row's tooltip says "Open Blizzard's Buy tab first"; nothing changes in Blizzard's window |

@@ -248,6 +248,7 @@ local function plural(n, word) return n .. " " .. word .. (n == 1 and "" or "s")
 local STUBS = {
   onAH = function(fn) ahCallbacks[#ahCallbacks + 1] = fn end,
   keyFromLink = function(link) return Core.keyFromLink(link) end,
+  sfxOfKey = function(key) return S.sfxOf and key and S.sfxOf[key] end, -- Data.lua's: a link key's learned suffix
   house = function() return "F" end,
   cut = function() return 0.05 end,
   scanState = function() return S.scan or { running = false, nextIn = 0 } end,
@@ -1358,15 +1359,29 @@ T("rows: name, star slot, badges, meta, Price, Fair value with pips, the verdict
   QF.showPrice = rec("QF.showPrice")
   r[3].__scripts.OnClick(r[3], "RightButton", false)
   eq(count("QF.showPrice"), 1); eq(lastCall("QF.showPrice").args[1], d3, "right-click: the row's entry")
-  db.names[105], d3.name = "Thin Belt", "Thin Belt of the Bear" -- the base name, not the entry's
+  db.names[105], d3.name = "Thin Belt", "Thin Belt of the Owl" -- the base name and the suffix, not the entry's name
+  local sfx0, only0 = d3.sfx, d3.onlySfx
   S.shift, S.buyTab = true, true
+  d3.sfx, d3.onlySfx = "of the Bear", nil
   click(r[3])
-  eq(lastCall("AuctionHouseFrame:SetSearchText").args[1], "Thin Belt", "Shift: the base name")
+  eq(lastCall("AuctionHouseFrame:SetSearchText").args[1], "Thin Belt of the Bear", "Shift: the base name and its suffix (289)")
   eq(lastCall("GameTooltip:SetText").args[1], "Press Search in Blizzard's Buy tab")
+  d3.onlySfx = "of the Eagle" -- Explore's and Price check's entries: the suffix checked comes first, as in QF.showPrice
+  click(r[3])
+  eq(lastCall("AuctionHouseFrame:SetSearchText").args[1], "Thin Belt of the Eagle", "Shift: the entry's own suffix first")
+  for _, none in ipairs({ "0", "?" }) do -- no suffix, or any suffix: the base name
+    d3.onlySfx = none
+    click(r[3])
+    eq(lastCall("AuctionHouseFrame:SetSearchText").args[1], "Thin Belt", "Shift, suffix " .. none .. ": the base name")
+  end
+  d3.sfx, d3.onlySfx = nil, nil -- a suffix not learned: the base name
+  click(r[3])
+  eq(lastCall("AuctionHouseFrame:SetSearchText").args[1], "Thin Belt", "Shift, no suffix known: the base name")
+  d3.sfx = "of the Bear"
   S.items[105], db.names[105] = { name = "Thin Belt" }, nil -- no stored name: the client's base name (GetItemInfo)
   click(r[3])
-  eq(lastCall("AuctionHouseFrame:SetSearchText").args[1], "Thin Belt", "Shift: GetItemInfo's base name, not the entry's")
-  S.items[105], db.names[105] = nil, "Thin Belt"
+  eq(lastCall("AuctionHouseFrame:SetSearchText").args[1], "Thin Belt of the Bear", "Shift: GetItemInfo's base name and the suffix")
+  S.items[105], db.names[105], d3.sfx, d3.onlySfx = nil, "Thin Belt", sfx0, only0
   S.buyTab = false -- Blizzard's Sell or Auctions tab: SetSearchText says no
   click(r[3])
   eq(lastCall("GameTooltip:SetText").args[1], "Open Blizzard's Buy tab first")

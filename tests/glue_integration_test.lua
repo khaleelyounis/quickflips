@@ -2002,7 +2002,7 @@ T("price check: Listed rows, similar items, a row click", function()
   eq(PS().item.id, first, "a similar row opens that item"); eq(PS().item.sfx, "of the Champion", "with your suffix")
   eq(sent(), s0)
   -- 280: a right-click on Price check's own rows picks in place, as a left click; 281: Shift on a row puts its item's
-  -- base name in Blizzard's search box and leaves Price check as it is
+  -- name and suffix (289) in Blizzard's search box and leaves Price check as it is
   local function right(r) within("click", r, r.__scripts.OnClick, r, "RightButton", false) end
   penter("Lofty Legguards of the Defender")
   right(LS.sfxRows[3])
@@ -2015,10 +2015,18 @@ T("price check: Listed rows, similar items, a row click", function()
   ah.__shown, W.buyTab, W.shift = true, true, true
   QF.db.names[sim] = QF.db.names[sim] or "Similar legs"
   click(LS.simRows[1])
-  eq(ah.__search, QF.db.names[sim], "Shift: the similar item's base name"); eq(lastCall("GameTooltip:SetText").args[1], "Press Search in Blizzard's Buy tab")
+  eq(ah.__search, QF.db.names[sim] .. " of the Champion", "Shift: the similar item with the suffix checked (289)")
+  eq(lastCall("GameTooltip:SetText").args[1], "Press Search in Blizzard's Buy tab")
   eq(PS().item.id, LOFTY, "Shift: Price check stays on its item"); eq(PS().item.sfx, "of the Champion")
-  click(LS.sfxRows[2])
-  eq(ah.__search, QF.db.names[LOFTY], "Shift on a Listed row: the item checked, no suffix")
+  local listed = {}
+  for i = 1, 3 do
+    local x = LS.sfxRows[i].item
+    listed[x.name] = i
+  end
+  ok(listed["of the Champion"] and listed["of the Beast"], "Listed rows of two suffixes")
+  click(LS.sfxRows[listed["of the Beast"]])
+  eq(ah.__search, QF.db.names[LOFTY] .. " of the Beast", "Shift on a Listed row: the item checked with that row's suffix")
+  eq(PS().item.sfx, "of the Champion", "Shift: the suffix checked is unchanged")
   -- a "+N more" row has no item: no Shift, no hint (Listed and Similar)
   local nearby, a0 = Core.sellNearby, nil
   Core.sellNearby = function(...)

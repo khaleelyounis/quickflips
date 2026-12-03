@@ -98,16 +98,18 @@ end
 
 -- An item row's clicks (ledger 280, 281). of(self): the row's item as QF.showPrice takes it ({ id } or { key, sfx,
 -- name }), or nil. Right-click: QF.showPrice(of(self)), or right(self) when given (Price check's own rows). Shift +
--- left-click: the item's base name into Blizzard's search box, the one call on a Blizzard frame (DECISION 281: the
--- player presses Blizzard's Search; nothing runs Blizzard's search for them). Any other click: left. Right and
--- Shift send nothing and skip left. Never on a restricted button (P13: Buy, Post, Confirm post and Cancel keep their
+-- left-click: the item's name with its suffix ("Bandit Cinch of the Monkey": Forever's server lists that suffix only,
+-- ledger 289; no suffix, "any" or one not learned: the base name) into Blizzard's search box, the one call on a
+-- Blizzard frame (DECISION 281: the player presses Blizzard's Search; nothing runs Blizzard's search for them). Any
+-- other click: left. Right and Shift send nothing and skip left. Never on a restricted button (P13: Buy, Post, Confirm post and Cancel keep their
 -- one call and LeftButtonUp only).
 local itemRow = {} -- click and hint (a local table: this file is at Lua's 200 locals)
 do
   local HINT = "Right-click: open in Price check. Shift-click: put its name in Blizzard's search box (Buy tab)."
   local function findInBlizzard(self, x)
     local id = x.id or (x.key and Core.itemIDFromKey(x.key))
-    local name = id and (QF.db.names[id] or C_Item.GetItemInfo(id)) or x.name
+    local base, sfx = id and (QF.db.names[id] or C_Item.GetItemInfo(id)), x.onlySfx or x.sfx or QF.sfxOfKey(x.key)
+    local name = base and sfx and sfx ~= "0" and sfx ~= "?" and (base .. " " .. sfx) or base or x.name
     local put = false
     if name and AuctionHouseFrame and AuctionHouseFrame:IsShown() then put = AuctionHouseFrame:SetSearchText(name) == true end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")

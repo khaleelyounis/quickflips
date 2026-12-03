@@ -67,7 +67,7 @@ Type any item seen in your scans (2+ characters; up to 8 suggestions), pick its 
 Every item row in QuickFlips (Snipe results, Explore steals, left-out rows and near misses, the Ledger tables, Sell's tiles, nearby listings and Your auctions, Price check's Listed and Similar rows) takes two extra clicks; each row's tooltip ends with them. Neither sends anything.
 
 - **Right-click**: opens that item in Price check, with its suffix. On Price check's own rows it picks that row, as a left click does.
-- **Shift + left-click**: puts the item's name (without the suffix) in Blizzard's own search box, while Blizzard's Buy tab is open. Then press Blizzard's **Search** yourself. The row's tooltip says `Press Search in Blizzard's Buy tab`, or `Open Blizzard's Buy tab first` when the Auction House shows another tab or is closed. A `+N more` row has no item, so neither click does anything there.
+- **Shift + left-click**: puts the item's name with its suffix (for example `Bandit Cinch of the Monkey`) in Blizzard's own search box, while Blizzard's Buy tab is open. Then press Blizzard's **Search** yourself: it lists that suffix only. With no suffix, Any suffix or a suffix QuickFlips has not learned yet, the name goes in without one and Search lists every suffix. The row's tooltip says `Press Search in Blizzard's Buy tab`, or `Open Blizzard's Buy tab first` when the Auction House shows another tab or is closed. A `+N more` row has no item, so neither click does anything there.
 - Buy, Post, Confirm post and Cancel answer the left button only, as before.
 
 ### Sell: one item at a time

@@ -215,6 +215,7 @@ QF.house = function() return "F" end
 QF.cut = function() return 0.05 end
 QF.scanState = function() return { running = false, nextIn = 0 } end
 QF.keyFromLink = function(link) return ns.Core.keyFromLink(link) end
+QF.sfxOfKey = function(key) return S.sfxOf and key and S.sfxOf[key] end -- Data.lua's: a link key's learned suffix
 QF.fixNames = function() end
 QF.spentToday = function() return 0 end
 QF.money = function(c, mode) return ns.Core.moneyText(c, mode) end -- Data.lua's, in colour-blind letters
@@ -798,7 +799,15 @@ T("Price check > and Sell > call their functions and send nothing; rows answer t
   click(r[2])
   eq(r[2].__parent.open, open, "Shift: no row opened or closed"); eq(count("QF.showPrice"), n + 2)
   eq(lastCall("GameTooltip:SetText").args[1], "Open Blizzard's Buy tab first")
-  S.shift = false
+  local it = lastCall("QF.showPrice").args[1] -- B's item as the right-click gave it: its link key
+  local id = ns.Core.itemIDFromKey(it.key)
+  S.buyTab, S.names[id], S.sfxOf = true, "Bee Belt", { [it.key] = "of the Bear" } -- 289: the key's suffix
+  click(r[2])
+  eq(lastCall("AuctionHouseFrame:SetSearchText").args[1], "Bee Belt of the Bear", "Shift: the base name and the key's suffix")
+  S.sfxOf = nil -- the key's suffix not learned: the base name
+  click(r[2])
+  eq(lastCall("AuctionHouseFrame:SetSearchText").args[1], "Bee Belt", "Shift, suffix not learned: the base name")
+  S.shift, S.buyTab, S.names[id] = false, nil, nil
   view("Unsold")
   r = shownRows()
   S.shift, S.buyTab = true, true -- D has no link, so no item id: the row's own name goes in Blizzard's box

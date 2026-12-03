@@ -1393,7 +1393,7 @@ end
 local function answer(list, id) -- the server's listings of the item answer the item search Snipe waits on (Data, Sniper,
   advance(1)                    -- then Sell's handler and S.onLive); none waiting: the generic key, as Blizzard's Sell tab asks
   W.search = list
-  local k = QF.snipe.itemKey
+  local k = QF.snipe.itemKey and W.lastKey -- the key sent: the answer echoes it and onItem pairs it by its key string
   if not (k and k.itemID == (id or LOFTY)) then
     k = { itemID = id or LOFTY, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
     W.asked[keyStr(k)] = W.asked[keyStr(k)] or "sell"
@@ -1943,6 +1943,7 @@ T("price check: Listed rows, similar items, a row click", function()
   for _, s in ipairs({ "of the Bear", "of the Owl" }) do QF.recordLive(LOFTY, s, { 80000 }, 1) end
   penter()
   eq(plain(LS.sfxRows[4].name.__text), "+3 more")
+  ok(not LS.sfxRows[4].itemOf(LS.sfxRows[4]), "+N more: no item to Shift-click")
   LS.sfxRows[4].__scripts.OnEnter(LS.sfxRows[4])
   eq(count("GameTooltip:AddLine") > 0, true)
   clearLive()
@@ -2018,6 +2019,25 @@ T("price check: Listed rows, similar items, a row click", function()
   eq(PS().item.id, LOFTY, "Shift: Price check stays on its item"); eq(PS().item.sfx, "of the Champion")
   click(LS.sfxRows[2])
   eq(ah.__search, QF.db.names[LOFTY], "Shift on a Listed row: the item checked, no suffix")
+  -- a "+N more" row has no item: no Shift, no hint (Listed and Similar)
+  local nearby, a0 = Core.sellNearby, nil
+  Core.sellNearby = function(...)
+    local nb = nearby(...)
+    nb.g3.lines = {}
+    for i = 1, 5 do nb.g3.lines[i] = { kind = "similar", id = 99000 + i, n = 1, lo = 10000, med = 12000 } end
+    return nb
+  end
+  penter("Lofty Legguards of the Champion")
+  Core.sellNearby = nearby
+  local more = LS.simRows[4]
+  eq(plain(more.name.__text), "+2 more"); ok(not more.itemOf(more), "a +N more row has no item")
+  ok(LS.simRows[3].itemOf(LS.simRows[3]), "a similar row has its item")
+  ah.__search = nil
+  click(more)
+  eq(ah.__search, nil, "Shift on +N more fills nothing")
+  a0 = count("GameTooltip:AddLine")
+  more.__scripts.OnEnter(more)
+  eq(count("GameTooltip:AddLine"), a0, "no right-click/Shift hint on +N more")
   W.buyTab, W.shift = nil, false
   -- QF.showPrice keeps a suffix given apart from the key (Explore and Sell rows' right-click)
   QF.showPrice({ key = tostring(LOFTY), sfx = "of the Bear", name = "Lofty Legguards of the Bear" })
@@ -2283,6 +2303,61 @@ T("one_judge_tooltip: no price, the cheapest copy is left out of its own next co
   pprice("", "", "")
   clearLive()
   if not fine then error(err, 0) end
+end)
+
+T("price check (282): an exact key's answer never reads an older every-suffix answer; the tip says without a suffix", function()
+  clearLive()
+  pprice("2", "69", "69")
+  everySuffix(function()
+    penter("Lofty Legguards of the Defender")
+    click(pc().check)
+    answer({ res(LOFTY, "of the Beast", 15000) })
+  end)
+  QF.snipe.target = nil
+  ok(QF.sell.liveItem[LOFTY], "Sell kept the every-suffix answer")
+  penter("Lofty Legguards of the Defender")
+  click(pc().check)
+  eq(Core.itemKeyString(lastCall("C_AuctionHouse.SendSearchQuery").args[1]), "14928:55:" .. SFX_ID["of the Defender"] .. ":0")
+  ok(PS().deal.row.min > 0, "a price that passes")
+  answer({ res(LOFTY, "of the Beast", 15000) }) -- the Defender's key: nothing
+  eq(pc().status.__text, "Checked: no listing of the Defender right now.", "not the older answer's suffixes")
+  penter("Lofty Legguards of the Defender")
+  click(pc().check)
+  answer({ res(LOFTY, "of the Defender", 15000) }) -- armed on the exact key's answer
+  local w = pc().status.__text
+  ok(w:find("^Checked: Buy is ready in Snipe at ") and not w:find("listing") and not w:find("suffix"), "the exact answer's words alone: " .. w)
+  QF.snipe.target = nil
+  QF.showPrice({ key = tostring(LOFTY), sfx = "0", name = "Lofty Legguards" })
+  pc().check.__scripts.OnEnter(pc().check)
+  ok(lastCall("GameTooltip:SetText").args[1]:find("One item search for the listings of Lofty Legguards without a suffix. ", 1, true),
+    lastCall("GameTooltip:SetText").args[1])
+  clearLive()
+  penter("Lofty Legguards of the Defender")
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("price check (282): goods whose item level the client has not loaded send nothing (Item info loading); loaded: its own key finds its listing", function()
+  local GOODS = 99200 -- a recipe: never a suffix, keyed at its item level
+  CLASS[GOODS] = 9
+  QF.db.names[GOODS] = "Plain Recipe"
+  pprice("", "", "")
+  QF.showPrice({ key = tostring(GOODS), name = "Plain Recipe" })
+  eq(PS().fx.ilvl, nil, "no item level known")
+  local s0 = sent()
+  click(pc().check)
+  eq(sent(), s0, "nothing sent: its id:0:0:0 would answer no listing")
+  eq(pc().status.__text, "Item info loading: press again")
+  W.items[GOODS] = { name = "Plain Recipe", ilvl = 55, vendor = 100 } -- the client has it now
+  click(pc().check)
+  eq(sent(), s0 + 1)
+  eq(Core.itemKeyString(lastCall("C_AuctionHouse.SendSearchQuery").args[1]), GOODS .. ":55:0:0", "its own key, at the client's item level")
+  answer({ res(GOODS, nil, 20000) }, GOODS)
+  eq(QF.snipe.opened.seen.n, 1, "its listing found"); ok(QF.snipe.status ~= "nolisting", QF.snipe.status)
+  QF.snipe.target, QF.snipe.opened = nil, nil
+  CLASS[GOODS], W.items[GOODS], QF.db.names[GOODS] = nil, nil, nil
+  PS().item, PS().deal = nil, nil
+  clearLive()
+  eq(#violations, 0, table.concat(violations, "; "))
 end)
 
 T("price check: refreshes create no frames; the Plate world restored", function()

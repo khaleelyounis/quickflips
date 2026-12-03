@@ -2281,7 +2281,13 @@ do
   end))
   state("explore_idea_saved", explore(function(p)
     ideas(p)
-    click(p.cards[2].add)
+    click(p.cards[1].add)
+  end))
+  state("explore_idea_covered", explore(function(p) -- after a /reload: the card's search (s.idea) reads In your searches
+    ideas(p)
+    click(p.cards[1].add)
+    X.V.saved = {}
+    box(p.atMost, "70") -- a rule box change sorts again: Saved (off) and In Snipe as "..."
   end))
   state("explore_steals_none_left", explore(function(p) -- the longest body: every gate and the Rare and Epic line
     box(p.atMost, "1")

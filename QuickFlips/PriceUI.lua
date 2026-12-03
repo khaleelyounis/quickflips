@@ -170,7 +170,8 @@ local function askOf()
   local sfx = P.item.sfx
   return QF.searchKey(P.item.id, sfx ~= "?" and sfx or nil, P.fx.ilvl)
 end
-local every = QF.everyListing -- its answer holds every listing of the item (Sell keeps it)
+-- k's answer holds every listing of the item (Sell keeps it); no key (goods, item level not known yet): goods' words
+local function every(k) return not k or QF.everyListing(k) end
 
 -- The entry Check listings now sends, shaped as a Snipe row entry (Snipe's detail strip shows it).
 local function dealOf()
@@ -627,12 +628,12 @@ local function listedBlock()
   P.lsRows = rows
   for i, r in ipairs(LS.sfxRows) do
     local x = rows[i]
-    r.item = x
+    r.item, r.more = x, i == 4 and #rows > 4
     r.chip:Hide()
     if not cols or not x then
       r:SetShown(cols and i == 1 and #rows == 0 and true or false)
       if r:IsShown() then setRow(r, "None of it at your last scan.", 270, {}) end
-    elseif i == 4 and #rows > 4 then
+    elseif r.more then
       setRow(r, "+" .. (#rows - 3) .. " more", 170, {})
     elseif x.none then
       setRow(r, x.label, 170, { "", "none listed" })
@@ -654,10 +655,10 @@ local function listedBlock()
   LS.simNone:SetText(none)
   for i, r in ipairs(LS.simRows) do
     local x = sims[i]
-    r.item = x
+    r.item, r.more = x, i == 4 and #sims > 4
     if not (cols and x) then
       r:Hide()
-    elseif i == 4 and #sims > 4 then
+    elseif r.more then
       setRow(r, "+" .. (#sims - 3) .. " more", 190, {})
     else
       local nm = QF.db.names[x.id]
@@ -698,6 +699,7 @@ local function statusWords()
   if not QF.ahOpen or P.refused == "closed" then return "Open the Auction House to check live listings." end
   if P.refused == "busy" then return "Busy: press again" end
   if P.refused == "commodity" then return "A commodity: buy it in Blizzard's Buy tab." end
+  if P.refused == "loading" then return "Item info loading: press again" end
   local idle = (P.item.pet or every(askOf())) and "One search for every listing of this item (all suffixes); then Buy is ready in Snipe."
     or ("One search for its listings " .. of(P.item.sfx) .. "; then Buy is ready in Snipe.")
   if not (d and st.opened == d) then return idle end
@@ -992,7 +994,7 @@ local function listRow(parent, w, nameW, rights, onClick)
     r.cells[i]:SetPoint("RIGHT", r, "LEFT", x, 0)
   end
   ui.itemClick(r, onClick, function(self) -- Shift: the row's item (a Similar row's own, a Listed row's is the item checked)
-    local id = self.item and P.item and (self.item.id or P.item.id)
+    local id = self.item and not self.more and P.item and (self.item.id or P.item.id) -- none on a "+N more" row
     return id and { id = id }
   end, onClick) -- right-click: as a left one, both already fill Price check
   return r
@@ -1282,6 +1284,7 @@ function ui.buildPrice(p)
     -- a commodity answers with COMMODITY_SEARCH_RESULTS_UPDATED, never ITEM_SEARCH: it would wait on "Checking..." for good
     local info = C_AuctionHouse.GetItemKeyInfo(C_AuctionHouse.MakeItemKey(P.item.id))
     if info and info.isCommodity then P.refused = "commodity"; return live() end
+    if not askOf() then P.refused = "loading"; return live() end -- no key to ask yet: sends nothing
     local d = dealOf()
     P.deal, P.refused = d, nil
     QF.openDeal(d) -- Sniper.lua: refuses while the AH is closed or the throttle is not ready; else 1 SendSearchQuery

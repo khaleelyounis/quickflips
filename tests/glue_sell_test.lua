@@ -167,14 +167,30 @@ local function autoFits(name, arg) -- this search is the one the latest arrival 
   if fits then autoAt, autos = arrivals, autos + 1 end
   return fits
 end
--- The server, key-aware for what Forever does to an item search (ledger 282): SendSellSearchQuery takes only a cleared
--- key; a weapon's or armor's cleared key asked with SendSearchQuery answers nothing (gear lists only at its item level).
+-- The key-aware server (ledger 282), as glue_explore_test's: a listing's ItemKey is id:ilvl:suffixId:0 (the client's
+-- item level; for a weapon or armor piece its link's bonus stands in for the suffix id; anything else: suffix 0; a row's
+-- own itemKey when it has one). A key
+-- QuickFlips asked with SendSearchQuery is answered with the listings keyed exactly so; with SendSellSearchQuery (a
+-- cleared key only), every listing of the item. A key nobody here asked (Blizzard's own search) gets W.search whole.
 local function keyStr(k) return k.itemID .. ":" .. (k.itemLevel or 0) .. ":" .. (k.itemSuffix or 0) .. ":" .. (k.battlePetSpeciesID or 0) end
 local function gearID(id) local it = W_items and W_items[id]; return it ~= nil and (it.class == 2 or it.class == 4) end
+local function rowKey(r)
+  if r.itemKey then return keyStr(r.itemKey) end
+  local id = tonumber((r.itemLink or ""):match("item:(%d+)"))
+  if not id then return "" end
+  local sx = gearID(id) and r.itemLink:match(":1:(%d+)|h") or 0
+  return id .. ":" .. (W_items[id] and W_items[id].ilvl or 30) .. ":" .. sx .. ":0"
+end
 local function served(k)
-  local cleared = (k.itemLevel or 0) == 0 and (k.itemSuffix or 0) == 0
-  if cleared and W.asked[keyStr(k)] == "search" and gearID(k.itemID) then return {} end
-  return W.search
+  local ks = keyStr(k)
+  local how = W.asked[ks]
+  if not how then return W.search end
+  local out = {}
+  for _, r in ipairs(W.search) do
+    local rk = rowKey(r)
+    if rk == ks or (how == "sell" and tonumber(rk:match("^%d+")) == k.itemID) then out[#out + 1] = r end
+  end
+  return out
 end
 local function query(name)
   return function(arg)
@@ -2845,8 +2861,9 @@ T("Your auctions (184): every status and chip, the relist words with fees at the
   eq(count("C_AuctionHouse.SendSearchQuery"), n + 1)
   eq(lastCall("C_AuctionHouse.SendSearchQuery").args[1].itemID, 9405, "High Chief's Pauldrons, never checked")
   eq(A.status.__text, "Checking " .. F.owned[5][1] .. "...")
-  W.search = { { auctionID = 99, buyoutAmount = 52500, quantity = 1, itemLink = "x" } }
+  W.search = { { auctionID = 99, buyoutAmount = 52500, quantity = 1, itemLink = "x", itemKey = W.owned[5].itemKey } }
   fire("ITEM_SEARCH_RESULTS_UPDATED", W.owned[5].itemKey)
+  eq(S.lows[Core.itemKeyString(W.owned[5].itemKey)].low, 52500, "the auction's own key (asked) answers its listing")
   eq(r[5].chip.label.__text, "Lowest"); eq(r[6].when.__text, "|cffffd100next to check|r"); eq(A.checked.__text, "Checked 7 of 22")
   eq(A.status.__text, "Read just now: 23 auctions (1 sold).", "its answer ends Checking...")
   -- a dropped Check next says Busy instead of Checking... for ever
@@ -2855,7 +2872,7 @@ T("Your auctions (184): every status and chip, the relist words with fees at the
   fire("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
   eq(S.waiting, nil); eq(A.status.__text, "Busy: press again")
   -- the rows Blizzard's list loads as it scrolls count as well (ITEM_SEARCH_RESULTS_ADDED)
-  W.search = { { auctionID = 98, buyoutAmount = 60000, quantity = 1, itemLink = "x" } }
+  W.search = { { auctionID = 98, buyoutAmount = 60000, quantity = 1, itemLink = "x", itemKey = W.owned[6].itemKey } }
   fire("ITEM_SEARCH_RESULTS_ADDED", W.owned[6].itemKey)
   eq(r[6].chip.label.__text, "Lowest"); eq(A.checked.__text, "Checked 8 of 22")
   W.search = {}
@@ -2988,6 +3005,36 @@ T("280/281: tiles, nearby lines and Your auctions open their item in Price check
   eq(got.key, tostring(l.it.id), "a similar line: that item")
   eq(sent(), s0, "right and Shift send nothing")
   QF.showPrice = real
+end)
+
+T("sell_item_rows (280/281): Shift on a line with no item runs its left click; a suffixed auction keeps its suffix; a similar line keeps the focus suffix; tiles show the hint", function()
+  click(top.view.parts[1]) -- In your bags
+  local l = lineOf("g1")
+  ok(l, "a group line in view")
+  W.shift = true
+  local fine, err = pcall(onClick, l)
+  W.shift = false
+  ok(fine, "Shift on a line with no item: " .. tostring(err))
+  l = lineOf("similar")
+  ok(l, "a similar line")
+  local x = l.itemOf(l)
+  local want = (focusName():gsub(" ×%d+$", "")):match(" (of .+)$") or "0"
+  ok(want ~= "0", "a suffixed focus: " .. focusName()); eq(x.sfx, want, "a similar line: the focused item's suffix")
+  local t
+  for k = 1, 5 do if Q.tiles[k].__shown and Q.tiles[k].tipText then t = t or Q.tiles[k] end end
+  t.__scripts.OnEnter(t)
+  local c = lastCall("GameTooltip:AddLine")
+  eq(c and c.args[1], "Right-click: open in Price check. Shift-click: put its name in Blizzard's search box (Buy tab).", "a tile's hint")
+  click(top.view.parts[2]) -- Your auctions
+  local r = page.aucList.rows[1]
+  local a = r.item
+  local keep = a.itemLink
+  a.itemLink = NB.link(10380, "of the Champion")
+  x = r.itemOf(r)
+  a.itemLink = keep
+  eq(x.key, QF.keyFromLink(NB.link(10380, "of the Champion")), "a suffixed auction: its link key")
+  ok(x.key ~= tostring(a.itemKey.itemID), "not the bare id")
+  click(top.view.parts[1])
 end)
 
 T("Cancel's guards (12.6): an auction Blizzard won't cancel, or the AH closed: no armed Cancel, and a click sends nothing", function()
@@ -4239,6 +4286,18 @@ T("S.onLive: once per item search answer, UPDATED and ADDED alike, after db.live
   table.remove(S.onLive, n0 + 1)
   QF.db.live.F, S.liveItem = {}, {}
   QF.fairChanged()
+end)
+
+T("282: Check this item now with no key to ask (goods whose item level the game has not loaded): nothing sent, the caption says so", function()
+  reset({ [7] = JUNK })
+  QF.showSell("Junk Armor")
+  local searchKey = QF.searchKey
+  QF.searchKey = function() end
+  sendsOnly("no key", function() click(H.check) end, 0)
+  QF.searchKey = searchKey
+  eq(plain(B.cap.__text), "Item info loading: press again")
+  sendsOnly("a key again", function() click(H.check) end, 1)
+  eq(#violations, 0, table.concat(violations, "; "))
 end)
 
 T("audit: no rule 1/2 violation, AuctionHouseFrame untouched, only allowed globals, every C_ function original", function()

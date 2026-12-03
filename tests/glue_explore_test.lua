@@ -368,7 +368,7 @@ local API = {
     IsItemDataCachedByID = function(x) local it = W.items[idOf(x)]; return it ~= nil and it.name ~= nil end,
     GetItemInfo = function(x)
       local it = W.items[idOf(x)]
-      if it then return it.name, nil, 2, it.ilvl or 30, it.req or 0, "", "", it.stack or 1, "", 0, it.vendor end
+      if it and not it.cold then return it.name, nil, 2, it.ilvl or 30, it.req or 0, "", "", it.stack or 1, "", 0, it.vendor end -- cold: not cached
     end,
     GetItemQualityByID = function() return 2 end,
     GetItemInventoryTypeByID = function(x) local it = W.items[idOf(x)]; return it and it.inv end,
@@ -647,9 +647,9 @@ local function fairCalls(fn) -- QF.fair calls made by fn
   return n
 end
 local function setBox(box, text) box.__text = text; within("click", box, box.__scripts.OnEditFocusLost, box) end
-local function answer(results) -- the item's listings on the server; it answers the key Snipe is waiting on as it was asked
+local function answer(results) -- the item's listings on the server; the answer echoes the key sent (onItem pairs it)
   W.search = results
-  fire("ITEM_SEARCH_RESULTS_UPDATED", QF.snipe.itemKey or W.lastKey)
+  fire("ITEM_SEARCH_RESULTS_UPDATED", W.lastKey)
   W.search = {}
   pump()
   QF.db.live.F = {} -- Sell records every answer into db.live: the next test starts from the scan alone
@@ -1080,7 +1080,7 @@ T("explore_check_now_one_request: 1 SendSearchQuery on the steal's exact key, Bu
   X.V.sel = {}
   fresh()
   eq(X.V.sel.steals, DEF, "the first steal selected")
-  eq(status(), "Check now looks it up: 1 search.\nAt Ready to buy, Buy buys that listing."); eq(buyText(), "Check now first"); eq(page().buy.__enabled, false)
+  eq(status(), "Check now looks it up: 1 search.\nAt Ready to buy, press Buy (1 purchase)."); eq(buyText(), "Check now first"); eq(page().buy.__enabled, false)
   local s0 = count("C_AuctionHouse.SendSearchQuery")
   W.time = W.time + 1
   check()
@@ -1112,12 +1112,17 @@ T("explore_check_now_one_request: 1 SendSearchQuery on the steal's exact key, Bu
   W.ready = true
   sel("9024|of the Monkey") -- the next click clears it
   ok(plain(page().footnote.__text):find("^From your last scan"), "the footnote back")
-  ok(plain(page().footnote.__text):find("To buy: Check now (1 search) -> Ready to buy -> Buy buys that one listing.", 1, true), "the footnote states the buy flow (283)")
+  ok(plain(page().footnote.__text):find("To buy: Check now (1 search), then Buy (1 purchase) at Ready to buy.", 1, true), "the footnote states the buy flow (283)")
   W.keyInfo[9024] = { quality = 2, isCommodity = true }
   check()
   eq(sent(), q0, "a commodity: nothing sent")
   eq(plain(page().footnote.__text), "A commodity: buy it in Blizzard's Buy tab.")
   W.keyInfo[9024] = nil
+  local searchKey = QF.searchKey
+  QF.searchKey = function() end -- goods whose item level the game has not loaded: no key to ask (282)
+  check()
+  QF.searchKey = searchKey
+  eq(sent(), q0, "no key: nothing sent"); eq(plain(page().footnote.__text), "Item info loading: press again")
   fire("AUCTION_HOUSE_CLOSED")
   slash("ledger") -- floating
   click(tab("Explore")); pump()
@@ -1286,7 +1291,7 @@ T("explore_buy_other_row: armed for one steal, another selected: Check now first
   sel("9024|of the Monkey")
   runTickers()
   eq(buyText(), "Check now first"); eq(page().buy.__enabled, false)
-  eq(status(), "Check now looks it up: 1 search.\nAt Ready to buy, Buy buys that listing.")
+  eq(status(), "Check now looks it up: 1 search.\nAt Ready to buy, press Buy (1 purchase).")
   local n0 = count("C_AuctionHouse.PlaceBid")
   onClick(page().buy)
   eq(count("C_AuctionHouse.PlaceBid"), n0, "a forced click buys nothing")
@@ -1448,6 +1453,34 @@ T("explore_idea_cover: a saved idea stays covered after a reload by its key or i
   setBox(page().atMost, "60")
   eq(shownCards(), cloth .. " / " .. mail, "neither: uncovered again")
   eq(cardBy(cloth).add.__enabled, true)
+  QF.db.searches, X.V.saved = { plate() }, {}
+end)
+
+T("explore_idea_edited (284a): Add to Snipe's search edited and renamed in the editor keeps its idea; the card stays covered", function()
+  QF.db.searches, X.V.saved = {}, {}
+  fresh()
+  ideas()
+  injectIdeas({ ["U.4.1.20"] = group({ S = 50 }), ["U.4.3.40"] = group() })
+  local cloth = "Cloth 20-29 · good suffixes"
+  click(cardBy(cloth).add)
+  QF.ui.select(QF.db.searches[1])
+  click(tab("Snipe")); pump()
+  click(find(function(f) return f.__text == "Edit search" or plain(f.__text):find('^Edit "Cloth') ~= nil end))
+  local ed = editor()
+  eq(ed.__shown, true, "the editor on the saved search")
+  ed.inputs.name.__text = "My cloth"
+  click(find(function(f) return f.__text == "Save" and f.__parent == ed end))
+  local s = QF.db.searches[1]
+  eq(#QF.db.searches, 1); eq(s.name, "My cloth"); eq(s.idea, "U.4.1.20", "the edited search keeps its card's key")
+  click(tab("Explore")); pump()
+  ideas()
+  X.V.saved = {} -- as after a /reload
+  setBox(page().atMost, "50")
+  local c = cardBy(cloth)
+  eq(c.badges[1].on, true, "In your searches"); eq(c.add.__enabled, false)
+  eq(plain(c.note.__text), 'In Snipe as "My cloth".')
+  onClick(c.add)
+  eq(#QF.db.searches, 1, "no duplicate")
   QF.db.searches, X.V.saved = { plate() }, {}
 end)
 
@@ -2326,14 +2359,14 @@ T("explore frames are made once: refreshes, sections, the link and the boxes cre
   eq(made(), n0, "no CreateFrame, font string or texture after the build")
 end)
 
-T("searchkey_real_data (282): every real browse key built again from the stored item level and the learned suffix id; unbuildable: gear the Sell tab's way, anything else SendSearchQuery", function()
+T("searchkey_real_data (282): every real browse key built again from the stored (else the client's) item level and the learned suffix id; unbuildable: gear the Sell tab's way, goods nothing", function()
   local keys = dofile(root .. "/tests/fixtures/real_keys.lua")
   local keepItems, keepSfx = {}, {}
   for id, n in pairs(QF.db.sfxId) do keepSfx[id] = n end
   QF.db.sfxId = {} -- the real file's: one id per name (49 of each)
   for _, r in ipairs(keys) do
     keepItems[r[1]] = W.items[r[1]]
-    W.items[r[1]] = { class = r[2], sub = 0 }
+    W.items[r[1]] = { class = r[2], sub = 0, ilvl = r[3] }
     if r[4] > 0 then QF.db.sfxId[r[4]] = r[5] end
   end
   local fine, err = pcall(function()
@@ -2343,11 +2376,21 @@ T("searchkey_real_data (282): every real browse key built again from the stored 
       local k, sell = QF.searchKey(id, name, ilvl)
       eq(keyStr(k), want, "built again"); eq(sell, nil, want .. ": SendSearchQuery")
       eq(QF.everyListing(k), not gear, want .. ": every listing of it only when it never has a suffix")
-      k, sell = QF.searchKey(id, name, nil) -- no item level
-      eq(keyStr(k), id .. ":0:0:0", want .. ": no item level, the cleared key"); eq(sell == true, gear, want .. ": the Sell tab's way for gear only")
-      eq(QF.everyListing(k), true)
-      k, sell = QF.searchKey(id, name, 0) -- an item level of 0 is none
-      eq(keyStr(k), id .. ":0:0:0", want .. ": item level 0, the cleared key"); eq(sell == true, gear)
+      eq(keyStr((QF.searchKey(id, name, nil))), want, want .. ": none stored: the client's item level")
+      for _, client in ipairs({ "cold", "0" }) do -- the client has not loaded it yet, or gives an item level of 0
+        if client == "cold" then W.items[id].cold = true else W.items[id].ilvl = 0 end
+        for _, lv in ipairs({ -1, 0 }) do -- no item level (nil), an item level of 0: none known
+          k, sell = QF.searchKey(id, name, lv >= 0 and lv or nil)
+          if gear then
+            eq(keyStr(k), id .. ":0:0:0", want .. ": no item level, the cleared key"); eq(sell, true, want .. ": the Sell tab's way")
+            eq(QF.everyListing(k), true)
+          else
+            eq(k, nil, want .. ": goods with no item level known: nothing to ask (id:0:0:0 answers no listing)")
+          end
+        end
+        W.items[id].cold, W.items[id].ilvl = nil, ilvl
+      end
+      if gear then eq(QF.everyListing({ itemID = id, itemLevel = 0, itemSuffix = 14332, battlePetSpeciesID = 0 }), false, "a suffix: one variant") end
       if sx > 0 then
         QF.db.sfxId[sx] = nil
         k, sell = QF.searchKey(id, name, ilvl)
@@ -2362,6 +2405,40 @@ T("searchkey_real_data (282): every real browse key built again from the stored 
   for _, r in ipairs(keys) do W.items[r[1]] = keepItems[r[1]] end
   QF.db.sfxId = keepSfx
   if not fine then error(err, 0) end
+end)
+
+T("explore_onitem_pairs_exact_key (282): another key of the same item never answers Check now; its own key does", function()
+  QF.db.sfxId[104] = "of the Defender"
+  fresh(); sel(DEF); W.time = W.time + 1; check()
+  eq(keyStr(QF.snipe.itemKey), "9004:55:104:0")
+  W.search = { res(9004, 104, 20000, 3101) }
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 9004, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }) -- Sell's or Blizzard's search
+  W.search = {}
+  eq(QF.snipe.status, "opening", "still waiting on its own key"); ok(QF.snipe.itemKey ~= nil, "the wait kept")
+  answer({ res(9004, 104, 20000, 3102) })
+  eq(QF.snipe.status, "target"); eq(QF.snipe.target and QF.snipe.target.auctionID, 3102)
+  QF.snipe.target = nil
+  eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+T("explore_status_lookup (283): Snipe opened another row, or no target left: the buy-flow words again", function()
+  local LOOK = "Check now looks it up: 1 search.\nAt Ready to buy, press Buy (1 purchase)."
+  QF.db.sfxId[104] = "of the Defender"
+  arm(DEF, { res(9004, 104, 20000, 3201) })
+  eq(status(), "Ready to buy")
+  QF.snipe.target = nil -- status stays "target"
+  sel(DEF)
+  eq(status(), LOOK, "target status, no target")
+  arm(DEF, { res(9004, 104, 20000, 3202) })
+  local k = { itemID = 9001, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+  local d = { row = { itemKey = k, key = Core.itemKeyString(k), min = 30000 }, sell = true, key = "9001", name = "Nightscape Tunic", quality = 2,
+    search = { name = "Scan deals", vendor = false, minProfit = 0, maxPct = 0.6 } }
+  W.time = W.time + 1
+  within("click", nil, QF.openDeal, d)
+  sel(DEF)
+  eq(status(), LOOK, "Snipe opened another row")
+  answer({})
+  QF.snipe.target = nil
 end)
 
 T("audit: no rule 1/2 violation, AuctionHouseFrame untouched, only allowed globals, every C_ function original", function()

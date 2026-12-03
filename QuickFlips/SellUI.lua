@@ -1738,18 +1738,22 @@ local function checkNow()
 end
 
 -- Check this item now (7.6): one item search for every listing of the item (QF.searchKey with any suffix: gear's cleared
--- key the Sell tab's way, SendSellSearchQuery; anything else its exact key, else its cleared key, with SendSearchQuery).
+-- key the Sell tab's way, SendSellSearchQuery; anything else its exact key with SendSearchQuery). false: nothing sent (an
+-- item with no suffix whose item level the client has not loaded yet).
 local function sendItem(row)
-  QF.itemSearch(QF.searchKey(row.id, nil, row.m and row.m.fx.ilvl))
+  local key, sell = QF.searchKey(row.id, nil, row.m and row.m.fx.ilvl)
+  if not key then return false end
+  QF.itemSearch(key, sell)
   local k = "item:" .. row.id
   S.checked[k], S.noFresh[k] = GetTime(), nil
+  return true
 end
 local function checkItem()
   local row = focusRow()
   if not (row and row.m) then return end
   if not QF.ahOpen then return caption(AH_ONLY, AH_ONLY) end
   if not ready() then return caption(BUSY, "Busy: the Auction House needs a moment") end
-  sendItem(row)
+  if not sendItem(row) then return caption("Item info loading: press again", "Item info loading: press again") end
   paint()
 end
 

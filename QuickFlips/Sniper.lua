@@ -443,17 +443,19 @@ end
 
 -- The ItemKey of one item search by itemID (ledger 282). Forever lists an item (not a commodity) only under its exact
 -- key id:itemLevel:suffixId:0 (a recipe too, at its item level), and SendSearchQuery matches keys exactly: that key when
--- the item level is known and the suffix's browse id is learned (db.sfxId reversed; only "0", or not a weapon or armor
--- piece: suffix 0). Else the cleared key id:0:0:0: a weapon's or armor piece's with sell = true, for SendSellSearchQuery
--- (Blizzard's Sell tab path), which answers every variant; anything else's for SendSearchQuery, as before.
+-- the item level is known (ilvl, else the client's) and the suffix's browse id is learned (db.sfxId reversed; only "0",
+-- or not a weapon or armor piece: suffix 0). Else a weapon's or armor piece's cleared key id:0:0:0 with sell = true, for
+-- SendSellSearchQuery (Blizzard's Sell tab path), which answers every variant. Anything else with no item level known
+-- yet: nil, nothing to send (its id:0:0:0 answers no listing; the caller says "Item info loading: press again").
 -- only: the suffix name the answer is read for ("0": none, nil: any).
 local function gear(id) local cls = select(6, C_Item.GetItemInfoInstant(id)); return cls == 2 or cls == 4 end
 function QF.searchKey(id, only, ilvl)
   local g = gear(id)
   local sx = (only == "0" or not g) and 0 or nil
   for k, name in pairs(QF.db.sfxId) do if name == only then sx = k end end
+  if not (ilvl and ilvl > 0) then ilvl = select(4, C_Item.GetItemInfo(id)) end -- a pure read; asks the client to load it
   if sx and ilvl and ilvl > 0 then return C_AuctionHouse.MakeItemKey(id, ilvl, sx) end
-  return C_AuctionHouse.MakeItemKey(id), g
+  if g then return C_AuctionHouse.MakeItemKey(id), true end
 end
 -- Does k's answer hold every listing of its item? The cleared key's (the Sell tab's way), or a no-suffix key of an
 -- item that never has a suffix (not a weapon or armor piece). Sell keeps those as the item's live set (liveItem).

@@ -707,6 +707,7 @@ local function checkNow(e)
   if not e or V.showLeft or not QF.ahOpen then return end
   if not C_AuctionHouse.IsThrottledMessageSystemReady() then return busy("Busy: press again") end
   local k, sell = QF.searchKey(e.id, e.sfx or "0", e.ilvl)
+  if not k then return busy("Item info loading: press again") end
   local info = C_AuctionHouse.GetItemKeyInfo(k)
   if info and info.isCommodity then return busy("A commodity: buy it in Blizzard's Buy tab.") end
   local c = QF.ctx()
@@ -978,7 +979,7 @@ progress = function()
 end
 
 -- The detail strip's status (9.5); before a Check now it says how to buy (ledger 283).
-local LOOKUP = "Check now looks it up: 1 search.\nAt Ready to buy, Buy buys that listing."
+local LOOKUP = "Check now looks it up: 1 search.\nAt Ready to buy, press Buy (1 purchase)."
 local function statusOf(e)
   local st = QF.snipe
   if V.bought and V.bought.e == e then
@@ -1067,7 +1068,7 @@ local function footnote()
     f:SetText("Left out of Steals, with the reason for each, from your last scan, " .. scanAgo() .. ". Sends nothing.")
   elseif V.section == "steals" then
     f:SetText("From your last scan, " .. scanAgo() .. ": some may have sold."
-      .. (#L.steals > 0 and " To buy: Check now (1 search) -> Ready to buy -> Buy buys that one listing." or ""))
+      .. (#L.steals > 0 and " To buy: Check now (1 search), then Buy (1 purchase) at Ready to buy." or ""))
   else
     f:SetText("Built from the sales and listings in your last scans; your flips only rank them. Add to Snipe saves a search; "
       .. "it sends nothing.")

@@ -104,7 +104,7 @@ end
 -- one call and LeftButtonUp only).
 local itemRow = {} -- click and hint (a local table: this file is at Lua's 200 locals)
 do
-  local HINT = "Right-click: open in Price check. Shift-click: find in Blizzard's search box."
+  local HINT = "Right-click: open in Price check. Shift-click: put its name in Blizzard's search box (Buy tab)."
   local function findInBlizzard(self, x)
     local id = x.id or (x.key and Core.itemIDFromKey(x.key))
     local name = id and (QF.db.names[id] or C_Item.GetItemInfo(id)) or x.name
@@ -2193,7 +2193,7 @@ local function saveEditor()
     if not n[f[1]] or n[f[1]] < 0 then return setStatus("Not a valid number: " .. f[2], true) end
   end
   local s = draft()
-  s.name, s.noSlot = name, nil
+  s.name, s.noSlot, s.idea = name, nil, E.s and E.s.idea -- an idea's search stays its card's (ledger 284a)
   s.minLevel, s.maxLevel = math.floor(n.minLevel), math.floor(n.maxLevel)
   s.ilvlMin, s.ilvlMax = math.floor(n.ilvlMin), math.floor(n.ilvlMax)
   s.maxPct, s.minProfit = n.maxPct / 100, math.floor(n.gold * 10000 + n.silver * 100 + 0.5)

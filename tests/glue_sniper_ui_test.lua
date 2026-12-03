@@ -1363,6 +1363,10 @@ T("rows: name, star slot, badges, meta, Price, Fair value with pips, the verdict
   click(r[3])
   eq(lastCall("AuctionHouseFrame:SetSearchText").args[1], "Thin Belt", "Shift: the base name")
   eq(lastCall("GameTooltip:SetText").args[1], "Press Search in Blizzard's Buy tab")
+  S.items[105], db.names[105] = { name = "Thin Belt" }, nil -- no stored name: the client's base name (GetItemInfo)
+  click(r[3])
+  eq(lastCall("AuctionHouseFrame:SetSearchText").args[1], "Thin Belt", "Shift: GetItemInfo's base name, not the entry's")
+  S.items[105], db.names[105] = nil, "Thin Belt"
   S.buyTab = false -- Blizzard's Sell or Auctions tab: SetSearchText says no
   click(r[3])
   eq(lastCall("GameTooltip:SetText").args[1], "Open Blizzard's Buy tab first")
@@ -1380,7 +1384,7 @@ T("rows: name, star slot, badges, meta, Price, Fair value with pips, the verdict
   r[3].__scripts.OnEnter(r[3])
   local hint
   for i = c0 + 1, #calls do if calls[i].name == "GameTooltip:AddLine" then hint = calls[i].args[1] end end
-  eq(hint, "Right-click: open in Price check. Shift-click: find in Blizzard's search box.", "the tooltip's last line")
+  eq(hint, "Right-click: open in Price check. Shift-click: put its name in Blizzard's search box (Buy tab).", "the tooltip's last line")
   QF.showPrice = real
   -- the long name moves the badges to line 2; the meta text follows them
   d4.isNew, d4.name = true, "A name long enough to push the badges off the first line"

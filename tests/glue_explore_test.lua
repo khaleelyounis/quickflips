@@ -1344,7 +1344,7 @@ T("explore_v31_ideas: a group passing every bar shows with 0 flips; a flooded on
   steals()
 end)
 
-T("explore_add_to_snipe: sends nothing; one search with the card's fields; a taken name gets 2; the AH closed; Saved, disabled", function()
+T("explore_add_to_snipe: sends nothing; one search with the card's fields; the AH closed; Saved, disabled; covered after a reload, sorted last (284a)", function()
   QF.db.searches = { plate() }
   fresh()
   ideas()
@@ -1362,15 +1362,20 @@ T("explore_add_to_snipe: sends nothing; one search with the card's fields; a tak
   eq(table.concat(s.qualities, ","), "2"); eq(s.minLevel, 30); eq(s.maxLevel, 39)
   eq(table.concat(s.suffixes, ","), "of the Bear,of the Monkey")
   eq(s.maxPct, 0.4); eq(s.minProfit, 30000); eq(s.minEv, "Some"); eq(s.sim, QF.db.opt.sim)
+  eq(s.idea, "U.4.2.30", "the card's key kept on the search (284a)")
   c = cardBy("Leather 30-39 · good suffixes")
   eq(plain(c.note.__text), 'Saved "Leather 30-39 good suffixes" to Snipe. Sent nothing.')
   eq(c.badges[1].on, true, "In your searches"); eq(plain(c.add.__text), "Saved"); eq(c.add.__enabled, false)
   click(c.add)
   eq(#QF.db.searches, n0 + 1, "a second click saves nothing")
-  X.V.saved = {}
+  X.V.saved = {} -- as after a /reload: still covered, Add to Snipe off (284a)
   setBox(page().atMost, "60")
-  click(cardBy("Leather 30-39 · good suffixes").add)
-  eq(QF.db.searches[n0 + 2].name, "Leather 30-39 good suffixes 2", "a taken name")
+  c = cardBy("Leather 30-39 · good suffixes")
+  eq(c.badges[1].on, true, "In your searches"); eq(plain(c.add.__text), "Saved"); eq(c.add.__enabled, false)
+  eq(plain(c.note.__text), 'In Snipe as "Leather 30-39 good suffixes".')
+  ok(tipOf(c):find('Your "Leather 30-39 good suffixes" search is this idea, saved to Snipe, so Add to Snipe is off.', 1, true), "tip")
+  onClick(c.add)
+  eq(#QF.db.searches, n0 + 1, "no duplicate after a reload")
   fire("AUCTION_HOUSE_CLOSED")
   slash("ledger")
   click(tab("Explore")); pump()
@@ -1378,7 +1383,7 @@ T("explore_add_to_snipe: sends nothing; one search with the card's fields; a tak
   local p = cardBy("Plate 50-60 · good suffixes")
   eq(p.add.__enabled, true, "works with the AH closed")
   click(p.add)
-  s = QF.db.searches[n0 + 3]
+  s = QF.db.searches[n0 + 2]
   eq(s.name, "Plate 50-60 good suffixes"); eq(table.concat(s.suffixes, ","), "of the Defender"); eq(s.minLevel, 50); eq(s.maxLevel, 60)
   eq(sent(), s0, "sends nothing")
   fire("AUCTION_HOUSE_SHOW")
@@ -1411,6 +1416,41 @@ T("explore_add_to_snipe: sends nothing; one search with the card's fields; a tak
   steals()
 end)
 
+T("explore_idea_cover: a saved idea stays covered after a reload by its key or its name, sorts last, Add to Snipe off (284a)", function()
+  QF.db.searches, X.V.saved = {}, {}
+  fresh()
+  ideas()
+  -- no steal or flip of these groups: no share cover, as on the real file
+  injectIdeas({ ["U.4.1.20"] = group({ S = 50 }), ["U.4.3.40"] = group() })
+  local cloth, mail = "Cloth 20-29 · good suffixes", "Mail 40-49 · good suffixes"
+  eq(shownCards(), cloth .. " / " .. mail, "by score")
+  eq(cardBy(cloth).badges[1].on, false)
+  click(cardBy(cloth).add)
+  local s = QF.db.searches[1]
+  eq(#QF.db.searches, 1); eq(s.idea, "U.4.1.20")
+  local function covered(why, box)
+    X.V.saved = {} -- as after a /reload
+    setBox(page().atMost, box) -- a rule box change sorts again
+    eq(shownCards(), mail .. " / " .. cloth, "covered sorts last: " .. why)
+    local c = cardBy(cloth)
+    eq(c.badges[1].on, true, why); eq(plain(c.add.__text), "Saved"); eq(c.add.__enabled, false)
+    onClick(c.add)
+    eq(#QF.db.searches, 1, "no duplicate: " .. why)
+    eq(cardBy(mail).badges[1].on, false, "the other card stays uncovered")
+  end
+  covered("the key and the name", "50")
+  s.name = "My cloth"
+  covered("the key", "60")
+  s.name, s.idea = "Cloth 20-29 good suffixes", nil -- saved before 0.4.2
+  covered("the name", "50")
+  s.name = "My cloth"
+  X.V.saved = {}
+  setBox(page().atMost, "60")
+  eq(shownCards(), cloth .. " / " .. mail, "neither: uncovered again")
+  eq(cardBy(cloth).add.__enabled, true)
+  QF.db.searches, X.V.saved = { plate() }, {}
+end)
+
 T("explore_edit_first: sends nothing; the editor prefilled with the From Explore note; Cancel keeps nothing; disabled with the AH closed", function()
   QF.db.searches = { plate() }
   fresh()
@@ -1426,6 +1466,17 @@ T("explore_edit_first: sends nothing; the editor prefilled with the From Explore
   click(find(function(f) return f.__text == "Cancel" and f.__parent == ed end))
   eq(#QF.db.searches, n0, "Cancel keeps nothing")
   eq(sent(), s0, "sends nothing")
+  click(tab("Explore")); pump()
+  ideas()
+  local same = plate()
+  same.name = "Leather 30-39 good suffixes"
+  QF.db.searches[#QF.db.searches + 1] = same -- covers the card by name -- covers the card by name
+  setBox(page().atMost, "50")
+  eq(cardBy("Leather 30-39 · good suffixes").add.__enabled, false, "covered: Add to Snipe off")
+  click(cardBy("Leather 30-39 · good suffixes").edit)
+  eq(editor().inputs.name.__text, "Leather 30-39 good suffixes 2", "a taken name gets 2")
+  click(find(function(f) return f.__text == "Cancel" and f.__parent == editor() end))
+  table.remove(QF.db.searches)
   click(tab("Explore")); pump()
   ideas()
   fire("AUCTION_HOUSE_CLOSED")

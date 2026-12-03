@@ -58,6 +58,7 @@ end
 local job = CreateFrame("Frame")
 local J -- the running pass: { full, phase, ... }, nil when idle
 local refresh, progress -- the page (below)
+local searchOf -- Add to Snipe's search for a card (below)
 
 local function newCtx()
   local c = QF.ctx()
@@ -439,6 +440,10 @@ local function makeCards()
         if share > best then best, by = share, q.s end
       end
       cd.cover = best >= 0.75 and { s = by, share = best } or nil
+      local _, base = searchOf(cd) -- a search Add to Snipe saved from this idea, by key or by its name (ledger 284a)
+      for _, s in ipairs(QF.db.searches) do
+        if s.idea == k or s.name == base then cd.cover = { s = s, share = 1, idea = true }; break end
+      end
       list[#list + 1] = cd
     elseif xb.L >= 20 then
       near[#near + 1] = cd
@@ -742,7 +747,7 @@ local function freeName(base)
   while taken[base .. " " .. i] do i = i + 1 end
   return base .. " " .. i
 end
-local function searchOf(cd)
+searchOf = function(cd)
   local s = ui.blank()
   local kind, a, lo, hi = parseBucket(cd.key)
   local name
@@ -772,12 +777,13 @@ local function searchOf(cd)
   s.minLevel, s.maxLevel = lo or 0, hi or 0
   s.maxPct, s.minProfit, s.minEv, s.sim = F.maxPct, F.minProfit, "Some", QF.db.opt.sim
   s.name = freeName(name)
-  return s
+  return s, name
 end
 local function addToSnipe(cd)
   V.note = nil
-  if not cd or V.saved[cd.key] then return end
+  if not cd or V.saved[cd.key] or (cd.cover and cd.cover.idea) then return end
   local s = searchOf(cd)
+  s.idea = cd.key -- so the card stays covered after a reload (ledger 284a)
   table.insert(QF.db.searches, s)
   V.saved[cd.key] = s.name
   V.pin = true -- until the next pass or a rule box change
@@ -1081,13 +1087,14 @@ local function paintCards()
       placeBadges(c, c.badges, 12 + w + 6, -6)
       cut(c.sat, cardSat(cd), 468)
       local saved = V.saved[cd.key]
-      local wide = saved and 468 or 712 -- under the buttons the whole width, but beside the Saved note
+      local idea = not saved and cd.cover and cd.cover.idea and cd.cover.s.name -- saved before: Add to Snipe stays off
+      local wide = (saved or idea) and 468 or 712 -- under the buttons the whole width, but beside the Saved note
       cut(c.reason, cardReason(cd), wide)
       cut(c.sfx, cardSuffixes(cd), wide)
-      ui.relabel(c.add, saved and "Saved" or "Add to Snipe")
-      c.add:SetEnabled(not saved)
+      ui.relabel(c.add, (saved or idea) and "Saved" or "Add to Snipe")
+      c.add:SetEnabled(not (saved or idea))
       c.edit:SetEnabled(QF.ahOpen == true)
-      c.note:SetText(saved and ('Saved "' .. saved .. '" to Snipe. Sent nothing.') or "")
+      c.note:SetText(saved and ('Saved "' .. saved .. '" to Snipe. Sent nothing.') or idea and ('In Snipe as "' .. idea .. '".') or "")
     end
   end
 end
@@ -1314,7 +1321,9 @@ local function buildCards(p)
         for d = cd.d0 - 7, cd.d0 do if cd.sh[d] then t[#t + 1] = ("%.1f"):format(cd.sh[d] / u) end end
         lines[#lines + 1] = "Supply by day (1.0 = usual): " .. table.concat(t, " ")
       end
-      if cd.cover then
+      if cd.cover and cd.cover.idea then
+        lines[#lines + 1] = 'Your "' .. cd.cover.s.name .. '" search is this idea, saved to Snipe, so Add to Snipe is off.'
+      elseif cd.cover then
         lines[#lines + 1] = "Your " .. cd.cover.s.name .. " search already finds " .. math.floor(cd.cover.share * 100 + 0.5)
           .. "% of what this idea is built on. Add to Snipe saves this one as its own search."
       end

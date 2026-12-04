@@ -206,6 +206,7 @@ end
 -- c.today they were filled on; gen counts the wipes. listMemo: QF.similarListings' results, by "house:id:req:ilvl:x".
 local facts, groups, keysMemo, factorMemo, listedMemo, memoDay, gen = {}, {}, {}, {}, {}, nil, 0
 local listMemo = {}
+local daysMemo = {} -- QF.salesDays', by "house:today"; a scan wipes it
 -- Suffix classes per house (docs/V3_EXPLORE_SPEC.md 5.4), session only: { t = snap.t, cls = { [pool] = { [name] = class } },
 -- why = { [pool] = { [name] = { ns, sr, factor, nf } } } }, written by the login job's market phases, cleared by a scan.
 -- Supply per house (docs/V31_SPEC.md 5.3), session only: { t = snap.t, d0, d1 (the newest scanned day before d0), tot =
@@ -226,7 +227,8 @@ end
 -- New history (a scan) and new asks (a post, a sale, an expiry, a cancel) change the inputs. Registered here,
 -- before Sniper.lua's own listeners, so the memos are wiped before Snipe judges again.
 QF.onScanDone(QF.fairChanged)
-QF.onScanDone(function() wipe(QF.sfc); wipe(QF.sup) end) -- every house: a stale table reads "unknown" anyway
+-- every house: a stale table reads "unknown" anyway; a scan may add a sales day
+QF.onScanDone(function() wipe(QF.sfc); wipe(QF.sup); wipe(daysMemo) end)
 local ASKS = { post = true, sold = true, expired = true, cancel = true }
 QF.onLog(function(r) if ASKS[r.e] then QF.fairChanged() end end)
 
@@ -424,7 +426,8 @@ local function keyName(part) return part == "0" and "0" or QF.sfxName(part) or (
 -- view = Core.liveView of them, outs = your outcomes on that key (c.outs). Also all = the snapshot's others' listings
 -- of every suffix; mineLo[name] = the lowest of your own snapshot listings on that key, mineN[name] how many. lo1 / lo2:
 -- the two lowest unit prices of every snapshot listing of the item (yours too). k.sp = the snapshot's prices of a key a
--- db.live answer replaced. Memo per house and item, for one ledger (c.outs, c.mine).
+-- db.live answer replaced; k.left = the seen sales rule 157 left out of k.outs (docs/V043_SPEC.md 2, Sold slot 3).
+-- Memo per house and item, for one ledger (c.outs, c.mine).
 local function keysOf(c, id)
   local m = keysMemo[c.house]
   if not (m and m.outs == c.outs and m.mine == c.mine) then
@@ -469,14 +472,17 @@ local function keysOf(c, id)
     end
   end
   -- other sellers' sales your scans saw (db.sales, 14 days), dated at their day's noon, as "seen" outcomes of their key;
-  -- one under half the key's view is a snipe and stays out (rule 157)
+  -- one under half the key's view is a snipe and stays out (rule 157), kept apart in k.left
   for _, e in ipairs(Core.salesList(QF.db.sales[c.house][tostring(id)], c.today)) do
     local name = keyName(e.g)
-    local k = keys[name]
-    if not (k and k.view and e.p < k.view.m / 2) then
+    local k, o = keys[name], { ask = e.p, out = "seen", t = e.d * 86400 + 43200 }
+    if k and k.view and e.p < k.view.m / 2 then
+      k.left = k.left or {}
+      table.insert(k.left, o)
+    else
       k = k or {}
       keys[name], k.outs = k, k.outs or {}
-      table.insert(k.outs, { ask = e.p, out = "seen", t = e.d * 86400 + 43200 })
+      table.insert(k.outs, o)
     end
   end
   m.items[id] = { keys = keys, all = all, mineLo = mineLo, mineN = mineN, lo1 = lo1, lo2 = lo2 }
@@ -911,13 +917,26 @@ function QF.verdict(price, f, rule, c, vendor, r)
   return Core.verdict(price, f, rule, terms(c, vendor, f, r))
 end
 
--- Gear's keys of one item (keysOf's: suffix name -> { prices, n, t, scan, view, outs }, others' listings only, each
+-- Gear's keys of one item (keysOf's: suffix name -> { prices, n, t, scan, view, outs, left }, others' listings only, each
 -- suffix's newest look), for Price check's suffix menu and its Listed block. Memoized with keysOf.
 function QF.itemKeys(id, c)
   c = c or QF.ctx()
   QF.needFacts()
   memoFor(c.today)
   return keysOf(c, id).keys
+end
+
+-- The house's sales days (docs/V043_SPEC.md 2, Sold): how many days in the last 14 db.sales holds a sale of any item
+-- on, the window seen sales are paced over (a sale is seen only between two scans a few hours apart, so not db.h's).
+function QF.salesDays(house, today)
+  local k = house .. ":" .. today
+  if not daysMemo[k] then
+    local byDay, n = {}, 0
+    for _, str in pairs(QF.db.sales[house] or NONE) do Core.salesBytes(str, byDay) end
+    for d in pairs(byDay) do if d > today - 14 then n = n + 1 end end
+    daysMemo[k] = n
+  end
+  return daysMemo[k]
 end
 
 -- Good buy up to (7.3): g, or nil and the gate; and the judge's facts x (x.base, x.V, x.r). Nothing without a fair value.

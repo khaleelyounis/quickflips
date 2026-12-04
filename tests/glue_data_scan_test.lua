@@ -2671,5 +2671,29 @@ T("newestDay: f.j.newestDay is the newest counted sale's day (V043 1)", function
   done()
 end)
 
+T("keysOf's k.left and QF.salesDays: the seen sales rule 157 left out; the house's sales days (V043 2)", function()
+  local _, QF, judged, done = suffixWorld()
+  local today = QF.today()
+  QF.db.sales.F["60001"] = (today - 3) .. ":30500:b12722," .. (today - 1) .. ":30400:b12722," .. (today - 1) .. ":15000:b12722,"
+    .. today .. ":14999:b12722"
+  judged("of the Bear", 2, 25)
+  local k = QF.itemKeys(60001)["of the Bear"]
+  eq(k.view.m, 30000)
+  local kept = {}
+  for _, o in ipairs(k.outs) do kept[#kept + 1] = o.ask end
+  table.sort(kept)
+  eq(table.concat(kept, ","), "15000,30400,30500", "half the view exactly is kept")
+  eq(#k.left, 1); eq(k.left[1].ask, 14999); eq(k.left[1].out, "seen"); eq(k.left[1].t, today * 86400 + 43200, "dated as outs")
+  -- every item's sales days within 14, never db.h's span; memoized until a scan
+  QF.db.sales.F = { ["60001"] = (today - 1) .. ":30400:b12722," .. (today - 3) .. ":30500", ["60002"] = (today - 3) .. ":1,"
+    .. (today - 13) .. ":2," .. (today - 14) .. ":3" }
+  eq(QF.salesDays("F", today), 3, "days 1, 3 and 13 ago; 14 ago is out"); eq(QF.salesDays("G", today), 0)
+  QF.db.sales.F["60003"] = (today - 5) .. ":4"
+  eq(QF.salesDays("F", today), 3, "memoized")
+  QF.fire(QF.onScanDone)
+  eq(QF.salesDays("F", today), 4, "a scan wipes the memo")
+  done()
+end)
+
 print(("%d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

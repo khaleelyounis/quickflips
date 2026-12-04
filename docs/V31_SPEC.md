@@ -165,7 +165,7 @@ Today `ExploreUI.lua` builds the suffix classes (`UNIT.classes`, `UNIT.classify`
 | 12 | `sliding` | `slide0 < 0.90` or `slide1 < 0.90` | S-slide |
 | 13 | `yours` | `yoursBad` | S-own |
 
-**0.4.3 note (docs/V043_SPEC.md G):** `listed` counts only the judged key (`copies`): the `depth` fact and S-depth are void, so listings of other suffixes no longer fail it. The words are "too many copies" (word form) and "too many copies listed: 3 (at most 2)" (long form), and the long flooded, growing, sliding and known forms end " (all suffixes)" for a named suffix. The table rows 5.2, 14.1 and 14.3 above read as 0.4.2 where they differ. Boundaries: copies 19 pass and 20 fail at any cap, copies 2 pass and 3 fail at cap 2.
+**0.4.3 note (docs/V043_SPEC.md G):** `listed` counts only the judged key (`copies`): the `depth` fact and S-depth are void, so listings of other suffixes no longer fail it. The words are "too many copies" (word form) and "too many copies listed: 3 (at most 2)" (long form), and the long flooded, growing, sliding and known forms end " (all suffixes)" for a named suffix. Sections 5.2, 14.1 and 14.3 read as 0.4.2 where they differ. Boundaries: copies 19 pass and 20 fail at any cap, copies 2 pass and 3 fail at cap 2.
 
 A nil measure passes its bar (too few days to compute it; `known` is what refuses unjudgeable supply). Boundaries are exact: 1.25 fails, 1.2499 passes; 1.5 fails; 0.90 passes, 0.8999 fails; depth 20 fails, 19 passes; copies 2 pass, 3 fail (copyCap 2).
 

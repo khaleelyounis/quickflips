@@ -70,8 +70,8 @@ Inset F (PriceUI.lua:1139-1157, `fairBlock` 366-396). With `P.one`:
   - No price: `"Fair value " .. m(P.f.v) .. " (" .. P.f.ev .. " evidence) counts every copy; this estimate leaves out the
     cheapest, the one you'd buy."` With a price: `"Fair value " .. m(P.f.v) .. " (" .. P.f.ev .. " evidence)."`
   - `"Estimate: " .. QF.fairSources(P.gf, true)` (Data.lua:1102-1144). Shares are gf's (Tiger 80/17/3), not P.f's.
-- F's height: 44 with a resale, 86 with the borrowed line (5), 58 with no resale (`F.none`). Any suffix, No suffix,
-  goods and pets keep 110 and today's block.
+- F's height: 44 with a resale, 86 with the borrowed line (5; 72 in 2 lines under the price math alone, 16), 58 with
+  no resale (`F.none`). Any suffix, No suffix, goods and pets keep 110 and today's block.
 
 ## 2. The suffix on this item (297)
 New inset FX (`ui.inset(p)`, built once), shown only with `P.one`; MV and SP (PriceUI.lua:1161-1211) are hidden with
@@ -81,8 +81,8 @@ height): 228-392 (164 tall), 270-392 (122) borrowed, 242-392 (150) with no resal
   this item").
 - 7 row slots at y `-26 - (i - 1) * 15`: a label (12 gold, x 10, width 80) and a value (`ui.line` 12 body, x 96, width
   630, cut with "..." via `cut(text, 630)`, the whole text in the slot's hover). Rows fill in order; the label shows on a
-  row's first slot only; a slot whose bottom (`26 + i * 15`) passes the inset's height - 6 is hidden (never in the states
-  below: the borrowed state has at most 6 rows).
+  row's first slot only; a slot whose bottom (`26 + i * 15`) passes the inset's height - 6 is hidden (the borrowed
+  state shows 6 rows, 5 with the price math alone under it: 16 and 15's Limit).
 - **Listed** (1 slot). `k = QF.itemKeys(it.id, P.c)[it.sfx]` (Data.lua:917-922; db.live's newer look wins, keysOf 456-459).
   - Others listed: `k.n .. " by others: " .. prices .. when`; prices = `k.prices` ascending, `m()` each, ", " joined, as
     many as fit with `" +" .. (k.n - shown) .. " more"` (k.n may exceed the 10 prices db.live keeps).
@@ -168,7 +168,7 @@ Inset LS (PriceUI.lua:1211-1281, `listedBlock` 599-694), left column, with `P.on
 - Any suffix, No suffix, goods and pets keep today's chip, line and tip.
 
 ## 5. Borrowed line (300)
-New `F.borrow` (12 body, 10,-38, width 716, 3 lines), shown when
+New `F.borrow` (12 body, 10,-38, width 716, 3 lines; 2 lines, 2 x 700 px, under the price math alone, 16), shown when
 `P.one and not it.price and P.gf.v and P.gf.own == nil and P.f.own ~= nil and P.f.key.n == 1` (the copy you'd buy is the
 only one others list; with more listed than prices known it is not, and the headline says so, 1 case 5):
 `"Judged as if you buy the only one listed" .. (P.gf.j.copies > 1 and " by others" or "") .. " (" .. m(P.f.rIn.next) ..
@@ -210,8 +210,11 @@ SellUI.lua:1817-1846 (`ITEM_SEARCH_RESULTS_UPDATED`): move the `by` loop and its
   pruneLive). Listed none: a check that found none is not recorded (recordLive refuses empty lists), so the row reads
   `"none by others (checked ...)"` when `P.deal and not P.deal.sell` and `QF.sell.lows[P.deal.row.key]` has `n == 0`
   newer than the snapshot and than `k.t`, or when `answer()` (every listing) is newer and has none of `it.sfx`.
-  pick() (PriceUI.lua:1143), pickSfx() (1325) and showPrice() (1210, another entry) clear `P.deal`, so that none
-  reading lasts until you pick another suffix or item; then the older db.live answer or the scan shows again.
+  pick() (PriceUI.lua:1143), pickSfx() (1325) and showPrice() (1210, another entry) clear `P.deal`, so an exact
+  check's none lasts until you pick another suffix or item; then the older db.live answer or the scan shows again.
+  `answer()` is Sell's every-listing answer (`QF.sell.liveItem`, kept for the session) and does not read `P.deal`: a
+  check that asked every listing (Any suffix, or one suffix whose id is not learned yet, `QF.searchKey`) and found none
+  of `it.sfx` reads none on every pick until the next scan (`answer()` drops it), a reload or a newer answer.
 - Also changes: an exact answer from Explore's Check now or a Snipe row check writes db.live too (`QF.fairChanged`;
   Explore marks that group dirty and judges it again), as a cleared-key (every-listing) answer of gear already does; so
   does No suffix's "0" key after an exact check. Sends nothing new.
@@ -324,13 +327,18 @@ Run `tests/run.lua` and every `tests/glue_*_test.lua` from the clone root (588 p
   - new `price_math_alone` (16), on the Defender with V 5g 40s (a sale under the resale) and X = the passing page's Good
     buy up to: the line with X, the rule's min profit and the Blocked line's words for listed, flooded, growing, sliding,
     known, known with no recent scan, yours and 999 copies; `P.alone == X`; F 60 and FX "-244 148"; 999 copies in coin
-    icons (111 characters): F 70, FX "-254 138"; y -38, and -80 under the borrowed line (F 102, FX "-286 106", 4 rows);
-    `C.sec`, not `C.plus`; the hover; a typed price; the min profit is the rule's with the default rule's at 3 times it.
-    Hidden: a good buy (no hover either), Any suffix and No suffix each after a page that showed it, a bad suffix (`suffix`
-    with X > 0), `listed` with V too low (`P.alone` nil), `profit`, a typed price over the limit (Good buy up to stands).
+    icons (111 characters): F 70, FX "-254 138"; y -38, and -66 under the borrowed line in 2 lines (F 88, FX "-272 120",
+    5 rows with You; a whole text over 2 x 700 px cut, its hover the whole); `C.sec`, not `C.plus`; the hover; a typed
+    price; the min profit is the rule's with the default rule's at 3 times it. Shown: a typed price over the limit on a
+    `listed` page (`P.v.gate` price, `P.goodGate` listed). Hidden: a good buy (no hover either), Any suffix and No suffix
+    each after a page that showed it, a bad suffix (`suffix` with X > 0), too little suffix data (`unknown`) and thin
+    evidence (`evidence`), each with X > 0, `listed` with V too low (`P.alone` nil), `profit`, a typed price over the
+    limit (Good buy up to stands).
     `sent()` unchanged over every repaint; Check listings now on a flooded page: one search, `row.min` 0, a Defender at X
     - 10s comes back and Buy is not armed, "Checked. Nothing at a price that passes your rule.".
   - "the same value as the Ledger's Fair now" (goods, `listed`): `P.alone` 27900 and no line.
+  - After review: one_suffix_facts (a suffix whose id is not learned: Check listings now asks every listing, finds none
+    of it, and none stays after picking another suffix and back).
 
 ## 12. Mutation gate
 In a throwaway copy; each mutant must fail at least one test (named):
@@ -370,6 +378,14 @@ In a throwaway copy; each mutant must fail at least one test (named):
 34. `fairBlock` keeps F.math shown (no `F.math:Hide()`) (price_math_alone: Any suffix after a page that showed it).
 35. `F.mathHover` shown in every one-suffix state (price_math_alone: a good buy has no hover).
 36. `P.alone or 0` (no X needed) (price_math_alone: listed with V too low).
+37. `> GATE_AT.profit` -> `> GATE_AT.unknown` (price_math_alone: thin evidence).
+38. `> GATE_AT.profit` -> `> GATE_AT.suffix` (price_math_alone: too little suffix data).
+39. The line hidden when `P.v.gate == "price"` (price_math_alone: a typed price over the limit on a `listed` page).
+40. The borrowed line's 2100 px kept under the line (price_math_alone: a long text cut to 2 x 700 px).
+41. `F.borrow` kept at 3 lines under the line (price_math_alone: 2 lines).
+42. F 86 for the borrowed line under the line (price_math_alone: -66, F 88).
+43. The hover's "rule below" (price_math_alone hover).
+44. `answer()`'s none only with `P.deal` (one_suffix_facts: an every-listing none outlasts a pick).
 A mutant no test can see (for example dropping `not it.price` from the borrowed condition: with a price `P.gf` is `P.f`)
 is listed as equivalent, not counted. Equivalent for 16: `> GATE_AT.profit` -> `>=` (`profit` as P.goodGate means
 Core.goodBuy found no price, so `P.alone` is nil too); `GATE_AT.price` in place of `GATE_AT.profit` (judgeX has no price,
@@ -390,7 +406,8 @@ and 130% everything stays inside 760 x 620 and nothing overlaps.
 - Price math alone (16): price_gate (a typed price), price_noprice_gate (sliding) and price_one_long (999 copies) now
   show the line. New: price_one_math (999 copies and a resale of 142g: "Price math alone: up to about 99g 39s for 1g 00s
   profit (blocked: too many copies listed: 999 (at most 19))." on 2 lines, F 70), price_one_math_borrowed (the borrowed
-  page with 3 copies: the line at -80, F 102, FX 106 with 4 rows). Each at 100%, 115% and 130%.
+  page with 3 copies: the borrowed line in 2 lines, the line at -66, F 88, FX 120 with 5 of its 6 rows). Each at 100%,
+  115% and 130%.
 - Snipe and Explore: snipe_gate_long with `copies = 999` ("too many copies listed: 999 (at most 2)"); explore_left_v31
   and explore_steals_none_left with "too many copies" and "with too many copies listed".
 
@@ -413,15 +430,17 @@ and 130% everything stays inside 760 x 620 and nothing overlaps.
 - Limit: Competing's "usually about" (Core.crowding, listing counts) and the flooded gate (Core.supply, share of all
   listings) are two measures and can disagree (the Tiger: 227 against 120 is under crowding's 2x; the gate's 1.8x fails).
 - Limit: seen sales are paced over the house's sales days, not the item's own days on sale.
-- Limit: a check that found none is not saved: "none by others (checked ...)" lasts until you pick another suffix or
-  item (8); then, and after a reload, the older check's or the scan's prices show until the next scan. A check with
-  prices is kept in db.live until the next scan.
+- Limit: a check that found none is not saved. An exact check's "none by others (checked ...)" lasts until you pick
+  another suffix or item (8); then, and after a reload, the older check's or the scan's prices show until the next scan.
+  A check that asked every listing (Any suffix, or a suffix id not learned yet) and found none of it keeps none until
+  the next scan or a reload (8). A check with prices is kept in db.live until the next scan.
 - Limit: an answer is read as its rows load (ITEM_SEARCH_RESULTS_ADDED re-runs it): until the last batch it undercounts.
 - Limit: a suffix whose only sales were left out (rule 157) and that is not listed shows in the menu's "Other suffixes"
   list, or not at all.
 - Limit: `C.BAR.depth` keeps its name; it now bars 20 copies of one key.
-- Limit: the price math alone (16) with the borrowed line too makes F 102 or 112 tall and FX 106 or 96: FX's slot rule
-  keeps 4 rows (Listed, Sold, Competing's first two) and hides the rest until the block clears.
+- Limit: under the price math alone (16) the borrowed line keeps to 2 lines (its short form, else cut, the whole text in
+  its hover), F 88 or 98 and FX 120 or 110: 5 rows. A 6th row (Sold's sales or Left out) hides the You row until the
+  block clears: 19 of the 379 borrowed pages with the line on the Dec 03 copy (all 379 lost it before).
 - Limit: the price math alone has no vendor bar (Good buy up to's own last check, not a market gate): an X at or under
   1.25 x the vendor price still shows.
 
@@ -456,15 +475,17 @@ alone would pay. Amends 1 (F's heights; FX follows) and 4 (the Blocked words, no
 - **Place.** `F.math` = `wrap(fs(F, 12, "sec", 10, -38, 716), 2)` and its hover frame `F.mathHover`, built once in
   ui.buildPrice; the hover frame is shown and hidden with it (as F.borrowHover). `fairBlock` hides both on every
   refresh; `resaleBlock` shows them. `F.math` sits at `(10, 6 - hF)`, hF being F's height before it: -38 under the
-  headline, -80 under the borrowed line (5). F then grows by 16 (one line) or 26 (two: `fits(text, 716)` false):
-  44 -> 60 or 70, 86 -> 102 or 112. FX follows (`208 - hF` tall at `184 + hF`): 148 or 138, both still 7 rows (the 7th
-  ends at 131, room 142 or 132). No resale: never (the `evidence` gate fails first).
+  headline, -66 under the borrowed line (5), which then keeps to 2 lines (2 x 700 px, `SetMaxLines(2)`, F 72 before
+  it). F then grows by 16 (one line) or 26 (two: `fits(text, 716)` false): 44 -> 60 or 70, 72 -> 88 or 98. FX follows
+  (`208 - hF` tall at `184 + hF`): 148 or 138, both still 7 rows (the 7th ends at 131, room 142 or 132); under the
+  borrowed line 120 or 110, 5 rows (the 5th ends at 101, room 114 or 104). No resale: never (the `evidence` gate fails
+  first).
 - **Width.** 716 px, 2 lines at most (1432 px, 217 characters), never cut. Longest: X "99g 99s", min profit "99g 99s" and
   "too many copies listed: 999 (at most 19)": 113 characters with coin icons, 746 px, 2 lines. Fit is the layout lint's
   at 100%; 115% and 130% placement inside 760 x 620 (13).
 - **Colour.** `C.sec` (grey, as F.src and H.rule), set once at build; never the good buy green `C.plus`.
 - **Hover.** `"Good buy up to with the market checks left out: the most you can pay at resale " .. m(x.base) .. " and
-  still meet the rule below. Check listings now does not get Buy ready at it."`
+  still meet the rule above. Check listings now does not get Buy ready at it."` (H.rule is in the header, above F.)
 - **Buy.** It never arms Buy: `armPrice()` (PriceUI.lua:162) reads `P.good` only, so Check listings now on a blocked page
   sends `row.min = 0` and no verdict, and Sniper's onItem (Sniper.lua:527) arms only a copy whose own verdict is a star,
   which the market gate stops. The status reads "Checked. Nothing at a price that passes your rule."; Check listings

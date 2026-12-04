@@ -1977,10 +1977,14 @@ T("price check: Listed rows, similar items, a row click", function()
   QF.recordLive(LOFTY, "of Magic", { 62100, 70000 }, 2)
   penter("Lofty Legguards of the Defender")
   ok(LS.others.__text:find("^4 listed across 3 other suffixes, from 6g 21s%. "), "listings, not suffixes: " .. LS.others.__text)
-  local keysOf = QF.itemKeys -- no other suffix listed: the line says so
+  local keysOf = QF.itemKeys -- one other suffix listed: singular; none: the line says so
+  QF.itemKeys = function(...) local k = keysOf(...); return { ["of the Defender"] = k["of the Defender"], ["of the Champion"] = k["of the Champion"] } end
+  penter("Lofty Legguards of the Defender")
+  local one = LS.others.__text
   QF.itemKeys = function(...) return { ["of the Defender"] = keysOf(...)["of the Defender"] } end
   penter("Lofty Legguards of the Defender")
   QF.itemKeys = keysOf
+  ok(one:find("^1 listed across 1 other suffix, from 6g 45s%. "), one)
   ok(LS.others.__text:find("^No other suffix listed at your last scan%. They are "), LS.others.__text)
   clearLive()
   local inner = QF.fair -- a similar row's hover: against Resale (here a newer sale under it), not the fair value
@@ -2554,6 +2558,7 @@ T("one_suffix_headline: Resale and what set it; the hover's candidates; Fair val
   ok(tip:find("Resale 5g 61s\nThe lowest of:\nestimate 5g 61s (used)\nFair value 5g 61s (Thin evidence).\nEstimate: Mostly other "
     .. "suffixes of this and similar items", 1, true), "nothing set aside: the short Fair value line: " .. tip)
   ok(not tip:find("Fair value: what this item usually sells for", 1, true), "Fair value only in the Resale hover")
+  eq(select(2, tip:gsub("\nThe lowest of:\n", "")), 2, "the Resale hover on F.lbl and on F.src: " .. tip)
   -- two Defenders listed: without the cheapest (the one you'd buy) the next copy sets it; one sale too few to cap it
   QF.recordLive(LOFTY, "of the Defender", { 26969, 50000 }, 2)
   sales({ { 0, 52000 } })
@@ -2592,6 +2597,14 @@ T("one_suffix_headline: Resale and what set it; the hover's candidates; Fair val
     plook()
     eq(F.ev.__text, "Solid evidence", "the pips and words from the judge's rEv")
   end)
+  hooked(function(f) f.ev = "Solid"; if f.j then f.j.rEv = "Some" end end, function() -- the estimate Solid, the resale Some
+    plook()
+    local gold, lit = table.concat({ QF.ui.rgb(QF.ui.C.gold) }, " ", 1, 3), 0
+    for _, q in ipairs(F.pips.sq) do
+      for _, t in ipairs(frames) do if t.__parent == q and table.concat(t.__color, " ", 1, 3) == gold then lit = lit + 1; break end end
+    end
+    eq(F.ev.__text, "Some evidence"); eq(lit, 2, "2 pips: the resale's evidence, not the estimate's")
+  end)
   -- the estimate's own share of this item + suffix
   local function share(s2, want, grey)
     hooked(function(f) f.rTerm, f.s2 = "fair", s2 end, function()
@@ -2609,6 +2622,7 @@ T("one_suffix_headline: Resale and what set it; the hover's candidates; Fair val
   hooked(function(f) if f.j then f.j.newest, f.j.newestDay, f.j.newestSim = 30000, QF.today() - 1, true end end, function()
     P = plook()
     eq(P.goodX.V, 30000)
+    eq(F.value.__text, "3g 00s", "the headline is base (the sale), not r")
     eq(F.src.__text, "last Defender sale on a similar item (" .. os.date("%b %d", (QF.today() - 1) * 86400 + 43200) .. ")")
     ok(hoverText(F):find("Then the last Defender sale, on a similar item, on " .. os.date("%b %d", (QF.today() - 1) * 86400 + 43200)
       .. ", 3g 00s 00c, is lower: Resale is 3g 00s.", 1, true))
@@ -2710,6 +2724,11 @@ T("one_suffix_borrowed: the lone listing you'd buy leaves nothing of the suffix:
   clearLive()
   plook()
   eq(PS().f.own, nil); eq(pshown(F.borrow), false, "nothing of it listed: nothing set aside")
+  eq(F.value.__tc[1], GREY)
+  plook("Lofty Legguards")
+  eq(F.value.__tc[1], WHITE, "Any suffix after a grey Resale: the Fair value white")
+  plook()
+  eq(select(2, hoverText(F):gsub("\nThe lowest of:\n", "")), 2, "after Any suffix: the Resale hover on F.src too: " .. hoverText(F))
 end)
 
 T("one_suffix_facts: Listed, Sold, Competing and You for the Defender", function()

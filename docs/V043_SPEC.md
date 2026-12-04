@@ -210,6 +210,8 @@ SellUI.lua:1817-1846 (`ITEM_SEARCH_RESULTS_UPDATED`): move the `by` loop and its
   pruneLive). Listed none: a check that found none is not recorded (recordLive refuses empty lists), so the row reads
   `"none by others (checked ...)"` when `P.deal and not P.deal.sell` and `QF.sell.lows[P.deal.row.key]` has `n == 0`
   newer than the snapshot and than `k.t`, or when `answer()` (every listing) is newer and has none of `it.sfx`.
+  pick() (PriceUI.lua:1143), pickSfx() (1325) and showPrice() (1210, another entry) clear `P.deal`, so that none
+  reading lasts until you pick another suffix or item; then the older db.live answer or the scan shows again.
 - Also changes: an exact answer from Explore's Check now or a Snipe row check writes db.live too (`QF.fairChanged`;
   Explore marks that group dirty and judges it again), as a cleared-key (every-listing) answer of gear already does; so
   does No suffix's "0" key after an exact check. Sends nothing new.
@@ -379,8 +381,9 @@ and 130% everything stays inside 760 x 620 and nothing overlaps.
 - Limit: Competing's "usually about" (Core.crowding, listing counts) and the flooded gate (Core.supply, share of all
   listings) are two measures and can disagree (the Tiger: 227 against 120 is under crowding's 2x; the gate's 1.8x fails).
 - Limit: seen sales are paced over the house's sales days, not the item's own days on sale.
-- Limit: a check that found none is not saved: "none by others (checked ...)" lasts the session; after a reload the
-  scan's prices show until the next scan.
+- Limit: a check that found none is not saved: "none by others (checked ...)" lasts until you pick another suffix or
+  item (8); then, and after a reload, the older check's or the scan's prices show until the next scan. A check with
+  prices is kept in db.live until the next scan.
 - Limit: an answer is read as its rows load (ITEM_SEARCH_RESULTS_ADDED re-runs it): until the last batch it undercounts.
 - Limit: a suffix whose only sales were left out (rule 157) and that is not listed shows in the menu's "Other suffixes"
   list, or not at all.

@@ -8,7 +8,7 @@
 - The suffix menu shows each suffix's listed count and cheapest price, and how many of it sold in 14 days with their middle price; the suffix with most sales comes first, and one that sold but is not listed now is in it.
 - A one-suffix check stays: Check listings now on one suffix (and Explore's Check now, and a Snipe row's check) is kept in Price check's Listed row, "checked N min ago", until the next scan. Sell's one-suffix answers keep their prices the same way. A check that finds none is not saved.
 - Too many copies counts this item + suffix only (20 or more, or more than 2; an item with no suffix may have as many as its sales in 7 days). Other suffixes of the item no longer block it, in Snipe stars, Explore steals, Price check and the tooltip's Good buy up to. Flooded, supply growing and prices sliding still measure the whole item and now say "(all suffixes)". On the Dec 03 scan, Explore's steals of named suffixes (Snipe stars) went from 5 to 8, with none lost; counting each suffix at its newest look (saved checks included), gear keys with a Good buy up to went from 67 to 216.
-- Risky says "(all suffixes)" when it is the sell-through reason (that figure counts every suffix).
+- Price check's one-suffix page: Risky's hover ends "(all suffixes)" when it is the sell-through reason (that figure counts every suffix). Snipe's Risky badge and the tooltip are unchanged.
 - The words changed: "too many listed" is now "too many copies" (long form "too many copies listed: 3 (at most 2)"); Explore and Snipe count "with too many copies listed".
 
 ## 0.4.2 - 2026-12-03

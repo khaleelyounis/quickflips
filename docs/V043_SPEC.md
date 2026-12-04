@@ -177,7 +177,7 @@ copy of yours is listed too; "the estimate", as Resale may be set by a similar i
 `QF.fairSources(P.gf, true)` with its first letter lowered, or the short form when the whole text passes 3 x 700 px;
 still over: `cut()`, whole text in its hover. Monk's Staff: "Judged as if you buy the only one listed (1g 66s). Nothing
 of Fire Protection is left to price it by, so the estimate is borrowed: mostly similar items of Fire Protection (100%): 1
-item, req. 39, middle 1g 92s 40c." (2 lines). With a price `P.gf` is `P.f`, so the condition cannot hold.
+item, req. 39, middle 1g 92s 40c." (3 lines). With a price `P.gf` is `P.f`, so the condition cannot hold.
 
 ## 6. Suffix menu (301)
 `openMenu` (PriceUI.lua:787-816) and SM (1101-1110), in every state:
@@ -210,8 +210,10 @@ SellUI.lua:1817-1846 (`ITEM_SEARCH_RESULTS_UPDATED`): move the `by` loop and its
   pruneLive). Listed none: a check that found none is not recorded (recordLive refuses empty lists), so the row reads
   `"none by others (checked ...)"` when `P.deal and not P.deal.sell` and `QF.sell.lows[P.deal.row.key]` has `n == 0`
   newer than the snapshot and than `k.t`, or when `answer()` (every listing) is newer and has none of `it.sfx`.
-  pick() (PriceUI.lua:1143), pickSfx() (1325) and showPrice() (1210, another entry) clear `P.deal`, so an exact
-  check's none lasts until you pick another suffix or item; then the older db.live answer or the scan shows again.
+  Every pick clears `P.deal`: pick() (PriceUI.lua:1143: Enter in the Item box, a suggestion, a similar item's row),
+  pickSfx() (1325: any row of the suffix menu) and showPrice() (1210: any entry but the one Check listings now sent). So
+  an exact check's none lasts until the next pick, Enter on the same item and suffix and the same suffix's menu row
+  included (a typed price keeps it); then the older db.live answer or the scan shows again.
   `answer()` is Sell's every-listing answer (`QF.sell.liveItem`, kept for the session) and does not read `P.deal`: a
   check that asked every listing (Any suffix, or one suffix whose id is not learned yet, `QF.searchKey`) and found none
   of `it.sfx` reads none on every pick until the next scan (`answer()` drops it), a reload or a newer answer.
@@ -430,10 +432,10 @@ and 130% everything stays inside 760 x 620 and nothing overlaps.
 - Limit: Competing's "usually about" (Core.crowding, listing counts) and the flooded gate (Core.supply, share of all
   listings) are two measures and can disagree (the Tiger: 227 against 120 is under crowding's 2x; the gate's 1.8x fails).
 - Limit: seen sales are paced over the house's sales days, not the item's own days on sale.
-- Limit: a check that found none is not saved. An exact check's "none by others (checked ...)" lasts until you pick
-  another suffix or item (8); then, and after a reload, the older check's or the scan's prices show until the next scan.
-  A check that asked every listing (Any suffix, or a suffix id not learned yet) and found none of it keeps none until
-  the next scan or a reload (8). A check with prices is kept in db.live until the next scan.
+- Limit: a check that found none is not saved. An exact check's "none by others (checked ...)" lasts until the next pick
+  of any item or suffix, Enter on the same item and suffix included (8); then, and after a reload, the older check's or
+  the scan's prices show until the next scan. A check that asked every listing (Any suffix, or a suffix id not learned
+  yet) and found none of it keeps none on every pick until the next scan or a reload (8). A check with prices is kept in db.live until the next scan.
 - Limit: an answer is read as its rows load (ITEM_SEARCH_RESULTS_ADDED re-runs it): until the last batch it undercounts.
 - Limit: a suffix whose only sales were left out (rule 157) and that is not listed shows in the menu's "Other suffixes"
   list, or not at all.
@@ -471,7 +473,8 @@ alone would pay. Amends 1 (F's heights; FX follows) and 4 (the Blocked words, no
     alone: up to about 2g 12s for 1g 00s profit (blocked: flooded (all suffixes))." (Resale 3g 35s); Glowstar Rod of
     Healing "Price math alone: up to about 12g 59s for 1g 00s profit (blocked: too many copies listed: 5 (at most 2))."
     (2 lines); Umbral Wand of Shadow Wrath "... up to about 7g 11s for 1g 00s profit (blocked: too many copies listed: 4
-    (at most 2))."; Monk's Staff of Fire Protection: none (`suffix`).
+    (at most 2))."; Monk's Staff of Fire Protection: none (gate `unknown`, "Blocked: too little suffix data."; V is nil, so
+    there is no price math either).
 - **Place.** `F.math` = `wrap(fs(F, 12, "sec", 10, -38, 716), 2)` and its hover frame `F.mathHover`, built once in
   ui.buildPrice; the hover frame is shown and hidden with it (as F.borrowHover). `fairBlock` hides both on every
   refresh; `resaleBlock` shows them. `F.math` sits at `(10, 6 - hF)`, hF being F's height before it: -38 under the

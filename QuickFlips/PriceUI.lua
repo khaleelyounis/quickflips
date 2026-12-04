@@ -43,10 +43,24 @@ local function chars(s)
   return n
 end
 local function fits(s, w, px) return chars(s) * 0.55 * (px or 12) <= w end
+-- each whole price in s ("2g 32s 99c", or with coin icons): its first and last byte
+local function priceSpans(s)
+  s = s:gsub("|A[^|]*|a", function(c) return ("g"):rep(#c) end)
+  local t = {}
+  for a, b in s:gmatch("()%d+[gsc]+()") do
+    local l = t[#t]
+    if l and a == l[2] + 2 and s:sub(a - 1, a - 1) == " " then l[2] = b - 1 else t[#t + 1] = { a, b - 1 } end
+  end
+  return t
+end
 local function cut(name, w, px, head, tail)
   head, tail = head or "", tail or ""
   if fits(head .. name .. tail, w, px) then return name, false end
-  while #name > 1 and not fits(head .. name .. "..." .. tail, w, px) do name = name:gsub("[%z\1-\127\194-\244][\128-\191]*$", "") end
+  local ps = priceSpans(name)
+  while #name > 1 and not fits(head .. name .. "..." .. tail, w, px) do
+    name = name:gsub("[%z\1-\127\194-\244][\128-\191]*$", "")
+    for _, p in ipairs(ps) do if #name >= p[1] and #name < p[2] then name = name:sub(1, p[1] - 1) end end -- a price is never cut
+  end
   return name .. "...", true
 end
 
@@ -415,6 +429,8 @@ local function fromWords()
   local s2 = gf.s2 or 0
   if s2 >= 0.995 then return "estimate from this item " .. it.sfx end
   if s2 >= 0.005 then return "estimate: " .. pct(s2) .. " this item " .. it.sfx .. ", the rest borrowed" end
+  local k = gf.key -- listed, but only the cheapest copy's price is known (a browse row's answer)
+  if k and k.prices and (k.n or 0) > #k.prices then return "estimate: borrowed, the other copies' prices are not known", true end
   return "estimate: borrowed, no " .. S .. " data on this item", true
 end
 
@@ -426,7 +442,7 @@ local function resaleTip(base)
   if t.ns then
     local sim, mid = t.salesFrom == "similar", ex(math.floor(t.sale))
     add("sales", (not sim and t.ns >= 3) and (t.ns .. " " .. S .. " sales, middle " .. mid) or (count(t.ns, "sale", "sales")
-      .. (sim and " on similar items" or "") .. ", middle " .. mid .. ": not used (it takes 3 of this item + suffix)"))
+      .. (sim and " on similar items" or "") .. ", middle " .. mid .. ": too few to set Resale on its own (it takes 3 of this item + suffix)"))
   end
   if t.next then add("next", "next " .. S .. " listed" .. (t.mine == t.next and " (yours)" or "") .. ", " .. ex(t.next) .. ", less 1s") end
   add("fair", "estimate " .. m(t.fair))
@@ -470,14 +486,14 @@ local function resaleBlock()
   w = math.floor(w)
   F.src:SetPoint("TOPLEFT", F, "TOPLEFT", w, -3)
   F.src:SetWidth(726 - w)
-  -- the borrowed line (5): no price, and the copy you'd buy was the only data of this key
-  local show = not it.price and gf.v and gf.own == nil and f.own ~= nil
+  -- the borrowed line (5): no price, and the copy you'd buy was the only data of this key, its only copy by others
+  local show = not it.price and gf.v and gf.own == nil and f.own ~= nil and f.key.n == 1
   F.borrow:SetShown(show and true or false)
   F.borrowHover:SetShown(show and true or false)
   F.borrowTip = nil
   if show then
-    local head = "Judged as if you buy the only one listed (" .. m(f.rIn.next) .. "). Nothing " .. it.sfx
-      .. " is left to price it by, so this value is borrowed: "
+    local head = "Judged as if you buy the only one listed" .. (gf.j.copies > 1 and " by others" or "") .. " (" .. m(f.rIn.next)
+      .. "). Nothing " .. it.sfx .. " is left to price it by, so the estimate is borrowed: "
     local text = head .. (QF.fairSources(gf, true):gsub("^%u", string.lower)) .. "."
     if not fits(text, 2100) then text = head .. QF.fairSources(gf) .. "." end -- 3 x 700 px
     if not fits(text, 2100) then F.borrowTip = text; text = (cut(text, 2100)) end
@@ -799,7 +815,8 @@ local function factsBlock()
     w, warn = A .. ", about " .. math.floor(t.ratio + 0.5) .. "x the usual " .. math.floor(t.usual + 0.5) .. ": prices may drop", true
   elseif t.few then w = A .. ", under half the usual " .. math.floor(t.usual + 0.5)
   else w = A .. " (usually about " .. math.floor(t.usual + 0.5) .. ")" end
-  add(nil, w, { CROWD_TIP, "Flooded and supply growing in the header are measured the same way, all suffixes together." }, warn)
+  add(nil, w, { CROWD_TIP, "Flooded and supply growing in the header also count all suffixes, as a share of all listings, so they can "
+    .. "disagree with this count." }, warn)
   add("You", history())
   -- the slots: rows in order; a slot past the inset's bottom is hidden (never in the spec's states)
   local room = FX.h - 6
@@ -970,6 +987,7 @@ local function listedBlock()
   -- your history (11.4); one suffix: FX's You row (docs/V043_SPEC.md 2)
   local h = "Your history: " .. history()
   LS.history:SetShown(not P.one) -- from the Ledger: no scan needed (11.4)
+  LS.historyHover:SetShown(not P.one) -- hidden with it: it would catch the mouse over nothing
   LS.history:SetText(fits(h, 716) and h or (cut(h, 716)))
   LS.historyTip = h
 end
@@ -1615,7 +1633,7 @@ function ui.buildPrice(p)
   LS.history = ui.line(LS, FONTS[12][2], 716)
   LS.history:SetTextColor(rgb(C.sec))
   LS.history:SetPoint("TOPLEFT", 10, -140)
-  hover(LS, LS.history, function() return LS.historyTip end)
+  LS.historyHover = hover(LS, LS.history, function() return LS.historyTip end)
   LS.none = fs(LS, 12, "sec", 10, -26, 716)
   LS.simNone = wrap(fs(LS, 12, "sec", 372, -56, 354), 3)
   p.listed = LS

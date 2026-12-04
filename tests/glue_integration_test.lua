@@ -1969,6 +1969,25 @@ T("price check: Listed rows, similar items, a row click", function()
   eq(LS.leftHead.__text, "Other suffixes"); eq(LS.typical.__text, "middle")
   eq(LS.others.__text, "3 listed across 3 other suffixes, from 6g 21s. They are 100% of the estimate.", "Magic, Champion, Beast")
   eq(LS.share.__text, "not in the estimate", "no similar item of the Defender listed")
+  QF.recordLive(LOFTY, "of the Defender", { 50000, 60000 }, 2)
+  penter("Lofty Legguards of the Defender")
+  ok(LS.others.__text:find("^3 listed across 3 other suffixes, from 6g 21s%. "), "its own suffix is not another: " .. LS.others.__text)
+  clearLive()
+  local inner = QF.fair -- a similar row's hover: against Resale (here a newer sale under it), not the fair value
+  QF.fair = function(...) local f = inner(...); if f.j then f.j.newest, f.j.newestDay = 30000, QF.today() end; return f end
+  local fine, err = pcall(function()
+    QF.fairChanged()
+    penter("Lofty Legguards of the Champion")
+    local r1, base = LS.simRows[1], PS().goodX and PS().goodX.base
+    ok(r1.__shown and base == 30000, "a similar item of the Champion, a resale")
+    ok(Core.band(r1.item.lo, base) ~= Core.band(r1.item.lo, PS().f.v), "Resale and fair value give different shares here")
+    r1.__scripts.OnEnter(r1)
+    eq(lastCall("GameTooltip:SetText").args[1]:match(" · (%d+%% of Resale)$"), Core.band(r1.item.lo, base) .. "% of Resale")
+  end)
+  QF.fair = inner
+  QF.fairChanged()
+  if not fine then error(err, 0) end
+  penter("Lofty Legguards of the Defender")
   local s1 = sent()
   pc().sfxMenu:Hide()
   click(LS.pick)
@@ -2280,6 +2299,15 @@ T("one_judge_price: Good buy up to = At most % of V; a gate: no good buy with it
   tweak.copies = 1
   P = look()
   eq(pc().head.line.__text, "Blocked: prices sliding (all suffixes).", "a measure over every suffix says so")
+  QF.supplyOf = function() return { known = false }, {} end
+  P = look()
+  eq(pc().head.line.__text, "Blocked: too little data (all suffixes).", "known: supply history of every suffix")
+  local judgeX = Core.judgeX
+  Core.judgeX = function(...) local x = judgeX(...); x.fresh = false; return x end
+  local fine, err = pcall(look)
+  Core.judgeX = judgeX
+  if not fine then error(err, 0) end
+  eq(pc().head.line.__text, "Blocked: no recent scan.", "no scan in 3 days: one cause, no scope")
   QF.supplyOf = supply
   eq(pshown(pc().fair.ruler), false, "one suffix: no ruler")
   tweak.copies = 3
@@ -2479,6 +2507,7 @@ local function slotTexts()
   for _, s in ipairs(pc().facts.slots) do if pshown(s.val) then t[#t + 1] = s.lbl.__text .. "|" .. plain(s.val.__text) end end
   return t
 end
+local function slotOf(start) for _, t in ipairs(slotTexts()) do if t:sub(1, #start) == start then return t end end end
 local GREY, WHITE = (QF.ui.rgb("c2bcb2")), (QF.ui.rgb("ffffff"))
 local DEF = "b" .. SFX_ID["of the Defender"]
 local function sales(list) -- { { day offset, price, suffix group } }: db.sales of Lofty; a scan counts the sales days again
@@ -2509,7 +2538,7 @@ T("one_suffix_headline: Resale and what set it; the hover's candidates; Fair val
   eq(P.gf.rTerm, "next"); eq(F.src.__text, "next Defender listed at 5g 00s"); eq(F.value.__tc[1], WHITE, "white again")
   eq(F.value.__text, QF.money(P.goodX.base, "table"))
   tip = hoverText(F)
-  ok(tip:find("1 sale, middle 5g 20s 00c: not used (it takes 3 of this item + suffix)\nnext Defender listed, 5g 00s 00c, less 1s (used)\n"
+  ok(tip:find("1 sale, middle 5g 20s 00c: too few to set Resale on its own (it takes 3 of this item + suffix)\nnext Defender listed, 5g 00s 00c, less 1s (used)\n"
     .. "estimate " .. QF.money(P.gf.rIn.fair, "table") .. "\nFair value " .. QF.money(P.f.v, "table") .. " (" .. P.f.ev
     .. " evidence) counts every copy; this estimate leaves out the cheapest, the one you'd buy.", 1, true), "(used) on the term only: " .. tip)
   hooked(function(f) if f.rIn then f.rIn.mine = f.rIn.next end end, function()
@@ -2534,6 +2563,7 @@ T("one_suffix_headline: Resale and what set it; the hover's candidates; Fair val
   end
   share(1, "estimate from this item of the Defender")
   share(0.995, "estimate from this item of the Defender")
+  share(0.99, "estimate: 99% this item of the Defender, the rest borrowed")
   share(0.5, "estimate: 50% this item of the Defender, the rest borrowed")
   share(0.005, "estimate: 1% this item of the Defender, the rest borrowed")
   share(0.004, "estimate: borrowed, no Defender data on this item", true)
@@ -2580,12 +2610,26 @@ T("one_suffix_borrowed: the lone listing you'd buy leaves nothing of the suffix:
   local P = plook()
   eq(P.gf.own, nil); ok(P.f.own, "the fair value counts the listing")
   eq(pshown(F.borrow), true)
-  eq(F.borrow.__text, "Judged as if you buy the only one listed (2g 69s). Nothing of the Defender is left to price it by, so this "
-    .. "value is borrowed: " .. QF.fairSources(P.gf, true):gsub("^%u", string.lower) .. ".")
+  eq(F.borrow.__text, "Judged as if you buy the only one listed (2g 69s). Nothing of the Defender is left to price it by, so the "
+    .. "estimate is borrowed: " .. QF.fairSources(P.gf, true):gsub("^%u", string.lower) .. ".")
   eq(F.src.__text, "estimate: borrowed, no Defender data on this item"); eq(F.value.__tc[1], GREY)
   eq(F.__h, 86); eq(fxPlace(), "-270 122", "FX under an 86-tall F")
   local t = slotTexts()
   eq(#t, 5, "Listed, Sold, Competing x2, You: " .. table.concat(t, "; "))
+  -- your own copy listed too: the only one by others
+  hooked(function(f) if f.j then f.j.copies = 2 end end, function()
+    plook()
+    ok(F.borrow.__text:find("^Judged as if you buy the only one listed by others %(2g 69s%)%. "), F.borrow.__text)
+  end)
+  -- a browse row's answer: 3 listed, the cheapest's price only: not the only one, and the others' prices are not known
+  QF.recordLive(LOFTY, "of the Defender", { 26969 }, 3)
+  plook()
+  eq(pshown(F.borrow), false, "3 listed: no line"); eq(F.__h, 44)
+  hooked(function(f) f.rTerm = "fair" end, function()
+    plook()
+    eq(F.src.__text, "estimate: borrowed, the other copies' prices are not known"); eq(F.value.__tc[1], GREY)
+  end)
+  QF.recordLive(LOFTY, "of the Defender", { 26969 }, 1)
   pprice("2", "69", "69", true)
   eq(pshown(F.borrow), false, "a price typed: the page's own value")
   pprice("", "", "")
@@ -2621,6 +2665,7 @@ T("one_suffix_facts: Listed, Sold, Competing and You for the Defender", function
   click(pc().check)
   answer({})
   eq(slotTexts()[1], "Listed|none by others (checked just now)", "a newer check found none")
+  eq(slotOf("Competing|"), "Competing|none of the Defender by others", "Competing agrees with Listed")
   W.time = W.time + 120
   QF.fire(QF.onLog, {})
   eq(slotTexts()[1], "Listed|none by others (checked 2 min ago)")
@@ -2640,6 +2685,21 @@ T("one_suffix_facts: Listed, Sold, Competing and You for the Defender", function
   plook()
   local l = pc().facts.slots[1].val.__text
   ok(l:find(" more %(checked just now%)$") and #plain(l) * 6.6 <= 630, "as many prices as fit 630 px: " .. l)
+  QF.recordLive(LOFTY, "of the Defender", { 30000, 31000 }, 3)
+  plook()
+  eq(slotTexts()[1], "Listed|3 by others: 3g 00s, 3g 10s +1 more (checked just now)", "one more than shown")
+  -- an every-suffix answer without the Defender, older than the Defender's exact answer, does not make it none
+  clearLive()
+  plook("Lofty Legguards")
+  click(pc().check)
+  answer({ res(LOFTY, "of Magic", 62100) })
+  QF.snipe.target = nil
+  W.time = W.time + 60
+  plook()
+  click(pc().check)
+  answer({ res(LOFTY, "of the Defender", 40000), res(LOFTY, "of the Defender", 30000) })
+  QF.snipe.target = nil
+  eq(slotTexts()[1], "Listed|2 by others: 3g 00s, 4g 00s (checked just now)", "the newer exact answer stands")
   clearLive()
   -- Sold: the house's sales days (not db.h's), yours over 14 days; a sale at half the middle listing counts, under it not
   QF.recordLive(LOFTY, "of the Defender", { 40000, 60000 }, 2)
@@ -2669,12 +2729,43 @@ T("one_suffix_facts: Listed, Sold, Competing and You for the Defender", function
   ok(tip:find(day2 .. ": 2g 49s 00c, left out", 1, true) and tip:find("Seen sales are paced over the days your scans saw sales", 1, true),
     "Sold's hover: every sale with its day: " .. tip)
   ok(tip:find("Others' listings of this item + suffix only. Your own count toward too many copies.", 1, true))
-  ok(tip:find("Flooded and supply growing in the header are measured the same way, all suffixes together.", 1, true))
+  ok(tip:find("Flooded and supply growing in the header also count all suffixes, as a share of all listings, so they can disagree "
+    .. "with this count.", 1, true))
+  -- yours of another suffix, an expiry of this one and a seen sale at your price on your day: only the seen sale counts
+  local mname, mkey = "Lofty Legguards of Magic", "14928:b" .. SFX_ID["of Magic"]
+  QF.logEvent({ e = "buy", name = mname, key = mkey, amt = 20000, link = resultLink(LOFTY, SFX_ID["of Magic"], mname) })
+  QF.logEvent({ e = "post", name = mname, key = mkey, amt = 60000, dep = 0 })
+  QF.logEvent({ e = "sold", name = mname, amt = 58000 })
+  QF.logEvent({ e = "buy", name = name, key = key, amt = 20000, link = resultLink(LOFTY, SFX_ID["of the Defender"], name) })
+  QF.logEvent({ e = "post", name = name, key = key, amt = 35000, dep = 0 })
+  QF.logEvent({ e = "expired", name = name })
+  sales({ { -2, 24900 }, { 0, 30000 }, { 0, 30000 }, { 0, 25000 }, { 0, 57000 } })
+  plook()
+  eq(slotTexts()[2], "Sold|5 seen in 3 scan days, " .. Core.paceText(5, 3) .. " · 1 yours in 14 days, about 1 every 14 days",
+    "yours: this suffix only")
+  eq(slotTexts()[3], "|5g 70s 00c (yours), 5g 70s 00c, 3g 00s 00c ×2, 2g 50s 00c (" .. day0 .. ")",
+    "no expiry; yours apart from a seen sale at its price")
+  -- a cut row never ends inside a price (docs/V043_SPEC.md 0): two days left out under a 30g middle listing
+  QF.recordLive(LOFTY, "of the Defender", { 300000, 300000 }, 2)
+  sales({ { -1, 124900 }, { -2, 24900 } })
+  plook()
+  local day1 = os.date("%b %d", (QF.today() - 1) * 86400 + 43200)
+  eq(slotOf("|Left out"), "|Left out: 12g 49s 00c (" .. day1 .. ") · 2g 49s 00c (" .. day2 .. "), under half the middle listing (...",
+    "cut before the price, not inside it")
+  ok(hoverText(pc().facts):find("under half the middle listing (30g 00s 00c)", 1, true), "the whole row in its hover")
   -- the similar column's share is the judge's (gf, the cheapest copy left out), not the page's fair value's
   hooked(function(f, price) f.s1 = price and 0.17 or 0.14 end, function()
     plook()
     eq(pc().listed.share.__text, "17% of the estimate")
   end)
+  hooked(function(f) f.s1 = 0.005 end, function()
+    plook()
+    eq(pc().listed.share.__text, "1% of the estimate")
+  end)
+  -- the history line is FX's You row here: its hover goes with it
+  eq(pshown(pc().listed.history), false); eq(pshown(pc().listed.historyHover), false, "no hover over the hidden line")
+  plook("Lofty Legguards")
+  eq(pshown(pc().listed.historyHover), true, "Any suffix: the line and its hover")
   QF.db.sales.F[tostring(LOFTY)], QF.db.sales.F["10168"] = nil, nil
   QF.fire(QF.onScanDone)
   QF.db.log = {}
@@ -2687,6 +2778,10 @@ T("menu_sold_rows: two-line rows with listed and sold; sold-only suffixes; most 
   clearLive()
   local KN = "b" .. SFX_ID["of the Knight"]
   sales({ { 0, 30000, KN }, { -1, 31000, KN }, { 0, 40000 }, { 0, 60000, "b" .. SFX_ID["of Magic"] } })
+  local bname, bkey = "Lofty Legguards of the Beast", "14928:b" .. SFX_ID["of the Beast"]
+  QF.logEvent({ e = "buy", name = bname, key = bkey, amt = 20000, link = resultLink(LOFTY, SFX_ID["of the Beast"], bname) })
+  QF.logEvent({ e = "post", name = bname, key = bkey, amt = 65000, dep = 0 })
+  QF.logEvent({ e = "expired", name = bname }) -- an expiry is not a sale
   pprice("", "", "")
   plook("Lofty Legguards")
   local SM = pc().sfxMenu
@@ -2706,6 +2801,8 @@ T("menu_sold_rows: two-line rows with listed and sold; sold-only suffixes; most 
   eq(PS().item.sfx, "of the Knight", "a sold-only suffix picks")
   QF.db.sales.F[tostring(LOFTY)] = nil
   QF.fire(QF.onScanDone)
+  QF.db.log = {}
+  QF.fire(QF.onLog, {})
 end)
 
 T("risky_scope: one suffix's Risky says all suffixes for the sell-through reason only", function()

@@ -21,7 +21,9 @@ plain price math when a check blocks (ledger 309) is a follow-up on this build, 
   refresh only sets text, colours, sizes, points and visibility ("refreshes create no frames" still passes).
 - Core.lua stays pure (G and 9 add returns and change one condition only).
 - Widths: 0.55 x px a character (6.6 at 12 px, 7.7 at 14, 11 at 20); names and long lines are cut with "..." via `cut()`,
-  their whole text in the hover. Fit is checked at 100% (layout lint); 115% and 130% check placement inside 760 x 620.
+  their whole text in the hover. A cut never ends inside a price: one that would ("(30g 00s..." or half a coin icon)
+  backs up to the price's start ("(..."). Fit is checked at 100% (layout lint); 115% and 130% check placement inside
+  760 x 620.
 - `S` below is the suffix without "of " and "the " (`"of the Tiger"` -> `"Tiger"`, `"of Fire Protection"` -> `"Fire
   Protection"`): `local function bare(sfx) return (sfx:gsub("^of ", ""):gsub("^the ", "")) end`. Money: `m()` table form
   ("4g 43s"), `ex()` exact ("3g 35s 99c"). Dates: `date("%b %d", d * 86400 + 43200)`.
@@ -42,7 +44,9 @@ Inset F (PriceUI.lua:1139-1157, `fairBlock` 366-396). With `P.one`:
      `gf.rIn.mine == gf.rIn.next`.
   4. `"fair"` with `gf.s2 >= 0.995`: `"estimate from this item " .. it.sfx`; with `0.005 <= gf.s2 < 0.995`:
      `"estimate: " .. pct(gf.s2) .. " this item " .. it.sfx .. ", the rest borrowed"`.
-  5. `"fair"` with `(gf.s2 or 0) < 0.005`: `"estimate: borrowed, no " .. S .. " data on this item"`, value grey.
+  5. `"fair"` with `(gf.s2 or 0) < 0.005`: `"estimate: borrowed, no " .. S .. " data on this item"`, value grey; when the
+     key lists more copies than prices are known (`gf.key.n > #gf.key.prices`, a browse row's answer keeps the cheapest
+     only), `"estimate: borrowed, the other copies' prices are not known"` (58 characters, as the longest above), grey.
 - Real examples (a copy of the Dec 03 scan): Wild Leather Helmet of the Tiger "Resale 3g 35s ●●● Solid evidence from 3
   Tiger sales"; Glowstar Rod of Healing "Resale 18g 00s ... last Healing sale (Dec 03)" (r 29g 54s); Umbral Wand of Shadow
   Wrath "Resale 10g 17s ... next Shadow Wrath listed at 10g 18s"; Monk's Staff of Fire Protection "Resale 1g 92s" grey,
@@ -57,7 +61,8 @@ Inset F (PriceUI.lua:1139-1157, `fairBlock` 366-396). With `P.one`:
   - `"The lowest of:"`, then one line per candidate, `" (used)"` after the one equal to `gf.rTerm`:
     - sales, when `gf.rIn.salesFrom == "item"` and `ns >= 3`: `ns .. " " .. S .. " sales, middle " .. ex(floor(sale))`;
       when `ns` is under 3 or the sales are similar items': `count(ns, "sale", "sales") .. (similar and " on similar
-      items" or "") .. ", middle " .. ex(floor(sale)) .. ": not used (it takes 3 of this item + suffix)"`;
+      items" or "") .. ", middle " .. ex(floor(sale)) .. ": too few to set Resale on its own (it takes 3 of this item +
+      suffix)"` (the last sale below can still set it);
     - `"next " .. S .. " listed" .. (yours and " (yours)" or "") .. ", " .. ex(next) .. ", less 1s"`;
     - `"estimate " .. m(gf.rIn.fair)`.
   - With `x.V < x.r`: `"Then the last " .. S .. " sale" .. (sim and ", on a similar item," or "") .. " on " .. day ..
@@ -119,8 +124,8 @@ height): 228-392 (164 tall), 270-392 (122) borrowed, 242-392 (150) with no resal
     - no snapshot: `"No scan in the last 3 days."`
     - `<all>` 0 reads "none".
   - Tiger: "227 by others across all suffixes (usually about 120)".
-  - Hover: SP.crowd's text (PriceUI.lua:1207), then "Flooded and supply growing in the header are measured the same
-    way, all suffixes together."
+  - Hover: SP.crowd's text (PriceUI.lua:1207), then "Flooded and supply growing in the header also count all suffixes,
+    as a share of all listings, so they can disagree with this count." (15)
 - **You** (1 slot): the history text of PriceUI.lua:669-690 without "Your history: " (one local `history()` feeds both
   LS.history and this row): "no finished flips of this item yet." or "3 finished flips of it, +12g 40s in total; last
   sold for 9g 99s 00c (Nov 27) · you hold 1." `LS.history` is hidden with `P.one`.
@@ -164,13 +169,15 @@ Inset LS (PriceUI.lua:1211-1281, `listedBlock` 599-694), left column, with `P.on
 
 ## 5. Borrowed line (300)
 New `F.borrow` (12 body, 10,-38, width 716, 3 lines), shown when
-`P.one and not it.price and P.gf.v and P.gf.own == nil and P.f.own ~= nil`:
-`"Judged as if you buy the only one listed (" .. m(P.f.rIn.next) .. "). Nothing " .. it.sfx .. " is left to price it by,
-so this value is borrowed: " .. src .. "."`, `src` = `QF.fairSources(P.gf, true)` with its first letter lowered, or the
-short form when the whole text passes 3 x 700 px; still over: `cut()`, whole text in its hover. Monk's Staff:
-"Judged as if you buy the only one listed (1g 66s). Nothing of Fire Protection is left to price it by, so this value is
-borrowed: mostly similar items of Fire Protection (100%): 1 item, req. 39, middle 1g 92s 40c." (2 lines). With a price
-`P.gf` is `P.f`, so the condition cannot hold.
+`P.one and not it.price and P.gf.v and P.gf.own == nil and P.f.own ~= nil and P.f.key.n == 1` (the copy you'd buy is the
+only one others list; with more listed than prices known it is not, and the headline says so, 1 case 5):
+`"Judged as if you buy the only one listed" .. (P.gf.j.copies > 1 and " by others" or "") .. " (" .. m(P.f.rIn.next) ..
+"). Nothing " .. it.sfx .. " is left to price it by, so the estimate is borrowed: " .. src .. "."` (" by others" when a
+copy of yours is listed too; "the estimate", as Resale may be set by a similar item's sale or your copy), `src` =
+`QF.fairSources(P.gf, true)` with its first letter lowered, or the short form when the whole text passes 3 x 700 px;
+still over: `cut()`, whole text in its hover. Monk's Staff: "Judged as if you buy the only one listed (1g 66s). Nothing
+of Fire Protection is left to price it by, so the estimate is borrowed: mostly similar items of Fire Protection (100%): 1
+item, req. 39, middle 1g 92s 40c." (2 lines). With a price `P.gf` is `P.f`, so the condition cannot hold.
 
 ## 6. Suffix menu (301)
 `openMenu` (PriceUI.lua:787-816) and SM (1101-1110), in every state:
@@ -235,7 +242,10 @@ only 14% of its listings sold, over 5 scans (all suffixes)". The flips reason is
   long form ("too many copies listed: 999 (at most 19)", 40) is under 0.4.2's (52). Word forms of flooded, growing and
   sliding are unchanged.
 - Effect, measured on a read-only copy of the Dec 03 scan's saved file. Explore-style entries: one per item + suffix,
-  its cheapest other-seller listing, kept with a value, not Thin and at or under it, judged at the default rule.
+  its cheapest other-seller listing at the key's newest look (`QF.itemKeys`: a saved check's prices replace the scan's),
+  kept with a value, not Thin and at or under it, judged at the default rule. Explore itself builds its entries from the
+  scan's listings only; counted that way (8391 named entries) the steals of named suffixes go 5 -> 8, the same three new
+  and none lost.
   | | 0.4.2 | 0.4.3 |
   |---|---|---|
   | stars, named suffixes (8447 entries) | 3 | 6 |
@@ -303,6 +313,12 @@ Run `tests/run.lua` and every `tests/glue_*_test.lua` from the clone root (588 p
   - new `menu_sold_rows`: two-line rows, a sold-only key listed, order most sold first, "none listed · ..." meta.
   - new `risky_scope`: the badge tip ends " (all suffixes)" with one suffix and the sell-through reason only.
   - `refreshes create no frames` and the audits pass unchanged; `sent()` unchanged across every new test.
+  - After review: one_suffix_borrowed (3 listed with one price known: no line, case 5's other words; yours too: "by
+    others"; "the estimate is borrowed"), one_suffix_facts (a Left out row cut before its price; LS.history's hover hidden
+    with it; Competing after a none check; an older every-suffix answer; "+1 more"; yours of another suffix, an expiry,
+    a seen sale at your price; a share of 0.005), one_suffix_headline (0.99), one_judge_price (known, and known with no
+    recent scan), Listed rows (LS.others leaves out its own suffix; a similar row's "% of Resale"), menu_sold_rows (an
+    expiry is not a sale).
 
 ## 12. Mutation gate
 In a throwaway copy; each mutant must fail at least one test (named):
@@ -368,5 +384,4 @@ and 130% everything stays inside 760 x 620 and nothing overlaps.
 - Limit: an answer is read as its rows load (ITEM_SEARCH_RESULTS_ADDED re-runs it): until the last batch it undercounts.
 - Limit: a suffix whose only sales were left out (rule 157) and that is not listed shows in the menu's "Other suffixes"
   list, or not at all.
-- Limit: the borrowed line names the cheapest listing; when that is your own, "the only one listed" is your copy.
 - Limit: `C.BAR.depth` keeps its name; it now bars 20 copies of one key.

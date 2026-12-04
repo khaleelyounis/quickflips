@@ -137,7 +137,9 @@ do
 end
 
 -- GameTooltip on hover from fn(frame): a text (white, wrapped), or a gold title and a list of lines; nil: none.
--- A disabled button still explains itself.
+-- A disabled button still explains itself. Price check's (docs/V043_SPEC.md 17.2): a title { l, r, rc } is a label and
+-- its value; a line { l, r, lc, rc } a label and its value (white unless a token), { h } a gold header, { note } a grey
+-- wrapped note, { gap = true } a blank line; any other line a white wrapped text.
 local function tip(f, fn)
   if f.SetMotionScriptsWhileDisabled then f:SetMotionScriptsWhileDisabled(true) end
   f:EnableMouse(true)
@@ -145,8 +147,21 @@ local function tip(f, fn)
     local title, lines = fn(self)
     if not title then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    if lines then GameTooltip:SetText(title, 1, 0.82, 0, 1, true) else GameTooltip:SetText(title, 1, 1, 1, 1, true) end
-    for _, l in ipairs(lines or {}) do GameTooltip:AddLine(l, 1, 1, 1, true) end
+    local function pair(l, r, lc, rc, gold)
+      local a, b, c = rgb(C[lc] or lc or C.white)
+      if gold then a, b, c = 1, 0.82, 0 end -- SetText's gold
+      local d, e, g = rgb(C[rc] or rc or C.white)
+      GameTooltip:AddDoubleLine(l, r, a, b, c, d, e, g)
+    end
+    if type(title) == "table" then pair(title.l, title.r, nil, title.rc, true)
+    elseif lines then GameTooltip:SetText(title, 1, 0.82, 0, 1, true) else GameTooltip:SetText(title, 1, 1, 1, 1, true) end
+    for _, l in ipairs(lines or {}) do
+      if type(l) ~= "table" then GameTooltip:AddLine(l, 1, 1, 1, true)
+      elseif l.h then GameTooltip:AddLine(l.h, 1, 0.82, 0)
+      elseif l.note then local r, g, b = rgb(C.sec); GameTooltip:AddLine(l.note, r, g, b, true)
+      elseif l.gap then GameTooltip:AddLine(" ")
+      else pair(l.l, l.r, l.lc, l.rc) end
+    end
     itemRow.hint(self)
     GameTooltip:Show()
   end)

@@ -740,6 +740,11 @@ G.AuctionHouseFrame.__fixed, G.AuctionHouseFrame.__shown = AH_RECT, false
 local blizzSell -- the item location in Blizzard's own Sell tab slot (its ItemSellFrame:GetItem(), the one read Sell makes)
 G.AuctionHouseFrame.ItemSellFrame = { GetItem = function() return blizzSell end }
 local UI, AH = G.UIParent, G.AuctionHouseFrame
+-- GameTooltip records its calls during the tooltip pass (docs/V043_SPEC.md 17.7) and does nothing otherwise
+local tipLog
+G.GameTooltip = setmetatable({}, { __index = function(_, k)
+  return function(_, ...) if tipLog then tipLog[#tipLog + 1] = { k, ... } end end
+end })
 
 local env = setmetatable({}, {
   __index = function(_, k)
@@ -1140,6 +1145,44 @@ end
 
 -- states -----------------------------------------------------------------------------------------
 local report = {}
+-- the tooltip pass (docs/V043_SPEC.md 17.3, 17.7): every shown hover under Price check; a double line within 46
+-- characters, a title pair within 40 (PriceUI's chars(): a coin icon counts 2)
+local tipWidest = { n = 0 }
+local function tipChars(s)
+  s = tostring(s):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", "##"):gsub("|A.-|a", "##")
+  return #s:gsub("[\128-\191]", "")
+end
+local function tipPass(name)
+  local page, n, over, wide = QF.ui.pages.price, 0, {}, { n = 0 }
+  local function under(o) while o do if o == page then return true end o = o.__parent end end
+  for _, o in ipairs(objects) do
+    if not isRegion(o) and o.__scripts.OnEnter and visible(o) and under(o) then
+      tipLog = {}
+      local ok = pcall(o.__scripts.OnEnter, o)
+      local log = tipLog
+      tipLog = nil
+      if not ok then over[#over + 1] = "  tooltip raised an error: " .. path(o) end
+      if #log > 0 then n = n + 1 end
+      local first = true
+      for _, c in ipairs(log) do
+        if c[1] == "AddDoubleLine" or c[1] == "AddLine" or c[1] == "SetText" then
+          if c[1] == "AddDoubleLine" then
+            local title, w = first and c[4] == 1 and c[5] == 0.82 and c[6] == 0, tipChars(c[2]) + tipChars(c[3])
+            local text = c[2] .. " | " .. c[3]
+            if w > (title and 40 or 46) then over[#over + 1] = ("  tooltip line over %d characters (%d): %s"):format(title and 40 or 46, w, text) end
+            if w > wide.n then wide.n, wide.text = w, text end
+          end
+          first = false
+        end
+      end
+    end
+  end
+  if wide.n > tipWidest.n then tipWidest.n, tipWidest.text, tipWidest.state = wide.n, wide.text, name end
+  report[#report + 1] = ("== %s tooltips: %d hover(s), widest double line %d characters%s, %d over"):format(name, n, wide.n,
+    wide.text and (" (" .. wide.text .. ")") or "", #over)
+  for _, x in ipairs(over) do report[#report + 1] = x end
+  print(("%s: %d tooltip(s), %d over"):format(name, n, #over))
+end
 -- the gate states set the one judge's facts over Data's: JOVER's fields go over f.j (false: none); each state starts
 -- without them and with no item's supply counted
 local JOVER
@@ -1193,6 +1236,7 @@ local function state(name, drive)
           report[#report + 1] = ("== %s: %d issue(s)"):format(nm, #issues)
           for _, x in ipairs(issues) do report[#report + 1] = x end
           print(("%s: %d lint issue(s)"):format(nm, #issues))
+          if s == 1 and name:find("^price_") then tipPass(name) end
         end
       end
     end
@@ -1904,7 +1948,9 @@ state("price_gate_longest", function() -- the longest word-form line: it fits 38
   local H -- the header strip: the frame holding the verdict line
   for _, k in ipairs(pcPage().__kids) do if rawget(k, "line") and rawget(k, "good") then H = k end end
   local t = plain(H.line.__text or "")
-  note("price_gate_longest: " .. (t:find("%.%.%.$") and ("cut to \"" .. t .. "\", its whole text in H.lineTip: \"" .. tostring(H.lineTip) .. "\"")
+  local whole -- the cut line's whole text: H.lineTip's last string line
+  for _, l in ipairs(H.lineTip and H.lineTip[2] or {}) do if type(l) == "string" then whole = l end end
+  note("price_gate_longest: " .. (t:find("%.%.%.$") and ("cut to \"" .. t .. "\", its whole text in H.lineTip: \"" .. tostring(whole) .. "\"")
     or ("\"" .. t .. "\" fits 386 px at 14 px")))
 end)
 state("price_suggest", function() pcPrice(40000); pcType("rev") end)
@@ -2490,6 +2536,9 @@ f:write("Kinds: 1 overlap (visible siblings/text >4 px both axes), 2 truncated, 
   .. "Sizes against: " .. W .. " x " .. SCREEN_H .. ").\n"
   .. "Each state at every Size: name (100%), name@115, name@130 (SetScale on the panel); text fit is checked at 100%.\n"
   .. "Accepted: kind-3 lines whose path starts with panel>tabBar (the tab bar hangs under the panel by design).\n\n")
+f:write(("Tooltips (Price check): the widest double line %d characters, in %s: %s\n\n"):format(tipWidest.n,
+  tostring(tipWidest.state), tostring(tipWidest.text)))
+print(("tooltips: the widest double line %d characters (%s)"):format(tipWidest.n, tostring(tipWidest.text)))
 f:write("Mock notes:\n")
 for _, s in ipairs(notes) do f:write("  - " .. s .. "\n") end
 f:write("\n" .. table.concat(report, "\n") .. "\n")

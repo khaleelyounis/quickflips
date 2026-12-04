@@ -1307,6 +1307,21 @@ T("noScan, and the no-price and sources texts", function()
   eq(QF.fairSources({ gear = true, name = "of the Knight", why = "none" }), "No price: nothing of the Knight in 3 days")
 end)
 
+T("keyFacts: the judged key's own sales, the sales seen and the expiries the value used, each counted with its low", function()
+  local QF = fixWorld(nil).QF
+  local f = { own = { ne = 2 }, key = { outs = { { out = "sold", ask = 52000 }, { out = "sold", ask = 46600 },
+    { out = "seen", ask = 30000 }, { out = "seen", ask = 29000 }, { out = "seen", ask = 31000 }, { out = "expired", ask = 200000 },
+    { out = "cancel", ask = 125800 }, { out = "expired", ask = 125700 } } } }
+  local x = QF.keyFacts(f)
+  eq(x.ns, 2, "yours sold"); eq(x.lo, 46600, "their lowest")
+  eq(x.nv, 3, "seen sold"); eq(x.lv, 29000, "their lowest")
+  eq(x.ne, 2, "the expiries the value used: own.ne")
+  eq(#x.ex .. ": " .. x.ex[1].ask .. " " .. x.ex[1].out .. ", " .. x.ex[2].ask .. " " .. x.ex[2].out, "2: 125700 expired, 125800 cancel",
+    "the cheapest ne of them, cheapest first")
+  local none = QF.keyFacts({ gear = true })
+  eq(none.ns .. none.nv .. none.ne .. #none.ex, "0000", "no key: nothing"); eq(none.lo, nil); eq(none.lv, nil)
+end)
+
 T("the scan wipes the fair-value memos at its commit end, so a fair value after it judges similar items at today's prices", function()
   local meds = { [60000] = { req = 50 } }
   for i = 1, 6 do meds[60000 + i] = { req = 50, p = 100000 } end

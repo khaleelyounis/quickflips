@@ -1081,30 +1081,38 @@ local function scaled(f) -- "?": scaled to nothing, said plainly
   return f.name == "?" and " (its own suffix is unknown)" or (", scaled to " .. (f.name == "0" and "no suffix" or (f.name:gsub("^of ", ""))))
 end
 
+-- The judged key's outcomes: your sales (ns, their low lo), others' seen sales (nv, lv) and the expiries the value used
+-- (ex: the cheapest ne of them, cheapest first; an expiry only joins under the rest). Price check's hover rows read it.
+function QF.keyFacts(f)
+  local k, x, ex = f.key or NONE, { ns = 0, nv = 0, ne = f.own and f.own.ne or 0 }, {}
+  for _, o in ipairs(k.outs or NONE) do
+    if o.out == "sold" then x.ns, x.lo = x.ns + 1, math.min(x.lo or o.ask, o.ask)
+    elseif o.out == "seen" then x.nv, x.lv = x.nv + 1, math.min(x.lv or o.ask, o.ask)
+    else ex[#ex + 1] = o end
+  end
+  table.sort(ex, function(a, b) return a.ask < b.ask end)
+  x.ex = {}
+  for i = 1, x.ne do x.ex[i] = ex[i] end
+  return x
+end
+
 -- The judged key: its listings ("3 listed from 6g 83s", long: with when), your sales and the expiries the value used
--- (the cheapest ne of them: an expiry only joins under the rest). Each nil when there is none.
+-- (QF.keyFacts). Each nil when there is none.
 local function keyParts(f, long)
-  local k, now = f.key or NONE, QF.now()
-  local listed, sold, expired
+  local k, now, x = f.key or NONE, QF.now(), QF.keyFacts(f)
+  local listed, sold, expired, seen
   if k.prices and #k.prices > 0 then
     local lo = k.prices[1]
     for _, p in ipairs(k.prices) do lo = math.min(lo, p) end
     listed = k.n .. " listed from " .. QF.money(lo, "price") .. (not long and "" or k.scan
       and (" at your last scan, " .. ago(now - k.t) .. " ago") or (", checked " .. ago(now - k.t) .. " ago"))
   end
-  local ns, lo, nv, lv, ex, seen = 0, nil, 0, nil, {}, nil
-  for _, o in ipairs(k.outs or NONE) do
-    if o.out == "sold" then ns, lo = ns + 1, math.min(lo or o.ask, o.ask)
-    elseif o.out == "seen" then nv, lv = nv + 1, math.min(lv or o.ask, o.ask)
-    else ex[#ex + 1] = o end
+  if x.ns > 0 then sold = long and ("You sold " .. x.ns .. " here (from " .. QF.money(x.lo, "price") .. ")") or ("you sold " .. x.ns) end
+  if x.nv > 0 then
+    seen = long and (x.nv .. " sold by others at your scans (from " .. QF.money(x.lv, "price") .. ")") or (x.nv .. " seen sold")
   end
-  if ns > 0 then sold = long and ("You sold " .. ns .. " here (from " .. QF.money(lo, "price") .. ")") or ("you sold " .. ns) end
-  if nv > 0 then
-    seen = long and (nv .. " sold by others at your scans (from " .. QF.money(lv, "price") .. ")") or (nv .. " seen sold")
-  end
-  local ne = f.own and f.own.ne or 0
+  local ne, ex = x.ne, x.ex
   if ne > 0 then
-    table.sort(ex, function(a, b) return a.ask < b.ask end)
     local kind = {}
     for i = 1, ne do kind[ex[i].out] = true end
     local verb = not kind.cancel and "expired" or kind.expired and "expired or were cancelled" or ne == 1 and "was cancelled"

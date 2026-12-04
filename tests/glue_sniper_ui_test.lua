@@ -3216,6 +3216,48 @@ T("widgets: the verdict chip per band boundary, its glyph and tooltip; the No pr
   eq(tipText(v), "No price: too few prices", "the caller's reason")
 end)
 
+T("tip_lines: the tip helper: strings as 0.4.2; a label and its value, gold headers, grey notes, gaps; the hint last", function()
+  local ui = QF.ui
+  local f, out = G.CreateFrame("Frame"), nil
+  ui.tip(f, function() return out[1], out[2] end)
+  local function num(x) return type(x) == "number" and ("%.3g"):format(x) or tostring(x) end
+  local function col(hex) local r, g, b = ui.rgb(hex); return num(r) .. "," .. num(g) .. "," .. num(b) end
+  local function show(title, lines) -- every GameTooltip call but SetOwner, in order
+    out = { title, lines }
+    local n, t = #calls, {}
+    f.__scripts.OnEnter(f)
+    for i = n + 1, #calls do
+      local c = calls[i]
+      if c.name:find("^GameTooltip:") and c.name ~= "GameTooltip:SetOwner" then
+        local a = {}
+        for k = 1, #c.args do a[k] = num(c.args[k]) end
+        t[#t + 1] = c.name:sub(13) .. "(" .. table.concat(a, ",") .. ")"
+      end
+    end
+    return table.concat(t, " ")
+  end
+  eq(show("Sends nothing."), "SetText(Sends nothing.,1,1,1,1,true) Show()", "a string: white, wrapped, as 0.4.2")
+  eq(show("Title", { "one", "two" }), "SetText(Title,1,0.82,0,1,true) AddLine(one,1,1,1,true) AddLine(two,1,1,1,true) Show()",
+    "a title and strings: gold, then white wrapped lines, as 0.4.2")
+  local s0 = count("GameTooltip:SetText")
+  eq(show({ l = "Resale", r = "3g" }, { { l = "Estimate", r = "3g  used", lc = "plus", rc = "plus" }, { l = "Evidence", r = "Some" },
+    { h = "Built from" }, "a white line", { gap = true }, { note = "A grey note." } }),
+    "AddDoubleLine(Resale,3g,1,0.82,0,1,1,1) AddDoubleLine(Estimate,3g  used," .. col("5fe08f") .. "," .. col("5fe08f") .. ") "
+    .. "AddDoubleLine(Evidence,Some,1,1,1,1,1,1) AddLine(Built from,1,0.82,0) AddLine(a white line,1,1,1,true) AddLine( ) "
+    .. "AddLine(A grey note.," .. col("c2bcb2") .. ",true) Show()", "pairs: the title gold and first, its value white")
+  eq(count("GameTooltip:SetText"), s0, "a table title: no SetText")
+  eq(show({ l = "Resale", r = "1g", rc = "sec" }), "AddDoubleLine(Resale,1g,1,0.82,0," .. col("c2bcb2") .. ") Show()",
+    "a token on the title's value")
+  f.itemOf = function() return { id = 1 } end
+  local t = show({ l = "Row", r = "1g" }, { { note = "Note." } })
+  eq(t:find("AddLine(Note.," .. col("c2bcb2") .. ",true) AddLine(Right-click: open in Price check.", 1, true) ~= nil
+    and t:sub(-27) == ",0.76,0.74,0.7,true) Show()" and select(2, t:gsub("Right%-click", "")) == 1, true,
+    "an item row's hint after the note, last, once: " .. t)
+  f.itemOf = nil
+  local shows = count("GameTooltip:Show")
+  eq(show(nil), "", "nil: nothing"); eq(count("GameTooltip:Show"), shows, "nil: no Show")
+end)
+
 T("widgets: the price ruler draws the Lofty example and keeps its labels clear of the ends", function()
   local r = QF.ui.ruler(G.CreateFrame("Frame"), 440)
   local f = { v = 69900, lo = 50000, hi = 100000, p25 = 62100, p75 = 79900 }

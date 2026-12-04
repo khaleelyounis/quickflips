@@ -26,6 +26,7 @@ local function pct(x) return math.floor(x * 100 + 0.5) .. "%" end
 local function trim(s) return (s:match("^%s*(.-)%s*$")) end
 local function count(n, one, many) return n .. " " .. (n == 1 and one or many) end
 local function cap(s) return (s:gsub("^%l", string.upper)) end
+local function whyWords(f) return (QF.fairWhy(f):gsub("^No price: ", ""):gsub("^No price · ", "")) end
 -- docs/V043_SPEC.md 0: "of the Tiger" -> "Tiger"; a sale day as "Dec 03"
 local function bare(sfx) return (sfx:gsub("^of ", ""):gsub("^the ", "")) end
 local function dayOf(d) return date("%b %d", d * DAY + DAY / 2) end
@@ -62,6 +63,18 @@ local function cut(name, w, px, head, tail)
     for _, p in ipairs(ps) do if #name >= p[1] and #name < p[2] then name = name:sub(1, p[1] - 1) end end -- a price is never cut
   end
   return name .. "...", true
+end
+
+-- Hovers (docs/V043_SPEC.md 17): a { title, lines } pair as ui.tip takes it (a table title or line is a label and its
+-- value); a double line keeps to 46 characters, a title pair to 40, a name in it cut with cutTo.
+local function pairOf(t) if t then return t[1], t[2] end end
+local function cutTo(name, n, rest) return (cut(name, n * 6.6 + 0.1, 12, "", rest or "")) end
+local function used(l, v) return { l = l, r = m(v) .. "  used", lc = "plus", rc = "plus" } end
+-- the explanation last: grey, after a blank line when the hover has a gold header
+local function noted(lines, text)
+  for _, l in ipairs(lines) do if type(l) == "table" and l.h then lines[#lines + 1] = { gap = true }; break end end
+  lines[#lines + 1] = { note = text }
+  return lines
 end
 
 -- "of the Defender", "without a suffix", "of any suffix"; a key name as a row says it
@@ -348,10 +361,16 @@ local function header()
   H.meta:SetText(cut(metaWords(), 290))
   local full = fullName()
   local mine = QF.ledger().byName[full]
-  local trap, why, all = Core.isTrap(mine and mine.item, f.st)
+  local trap, _, all = Core.isTrap(mine and mine.item, f.st)
   H.risky:SetShown(trap)
-  -- the sell-through reason is db.h's, every suffix (docs/V043_SPEC.md 9)
-  if trap then H.risky:set("Risky", "Risky: " .. why .. ((P.one and all) and " (all suffixes)" or "")) end
+  H.riskyTip = nil
+  if trap then -- its hover: isTrap's numbers; the sell-through reason is db.h's, every suffix (docs/V043_SPEC.md 9, 17.5)
+    H.risky:set("Risky")
+    local item, st = mine and mine.item, f.st
+    H.riskyTip = { "Risky", all and { { l = "Listings sold", r = pct(st.str) }, { l = "Scans", r = tostring(st.obs) } }
+      or { { l = "Flips that lost money", r = (item.n - (item.wins or 0)) .. " of " .. item.n } } }
+    if P.one and all then table.insert(H.riskyTip[2], { l = "Measured over", r = "all suffixes" }) end
+  end
   local good = it.price and f.v and (P.good or P.goodGate)
   H.good:SetShown(good and true or false)
   if good then
@@ -361,19 +380,21 @@ local function header()
   H.chip:ClearAllPoints()
   if good then H.chip:SetPoint("RIGHT", H.good, "LEFT", -10, 0) else H.chip:SetPoint("TOPRIGHT", H, "TOPRIGHT", 0, 1) end
   local v = P.v
+  local goodTip = P.good and { { l = "Good buy up to", r = m(P.good) }, { { note = "The most you can pay and still meet the rule below." } } }
+  H.chipTip = nil -- a band's tip is the chip's own (bigChip)
   if it.price and v and v.pct then
     H.chip:set(v.pct, v.band)
-    H.chip.tipText = nil
   elseif f.v and P.good then
     H.chip:set(nil, nil, "Good buy up to " .. m(P.good))
-    H.chip.tipText = "The most you can pay and still meet the rule below."
+    H.chipTip = goodTip
   elseif f.v then
-    H.chip:set(nil, nil, (P.one and not it.price) and "No good buy" or "Nothing passes the rule")
-    H.chip.tipText = P.goodGate and ("No price passes: " .. QF.gateWords(P.goodGate, P.goodX, P.rule, "long") .. ".")
-      or "No price meets the rule below at this resale."
+    local words = (P.one and not it.price) and "No good buy" or "Nothing passes the rule"
+    H.chip:set(nil, nil, words)
+    H.chipTip = { words, P.goodGate and { cap(QF.gateWords(P.goodGate, P.goodX, P.rule, "long")) }
+      or { { note = "No price meets the rule below at this resale." } } }
   else
     H.chip:set(nil)
-    H.chip.tipText = QF.fairWhy(f)
+    H.chipTip = { "No price", { cap(whyWords(f)) } }
   end
   -- the name: 2 lines of up to 290 px, narrower when the chip and Good buy up to reach into it
   local w = math.min(290, 736 - 48 - 12 - H.chip:GetWidth() - (good and (H.good:GetStringWidth() + 10) or 0))
@@ -384,38 +405,56 @@ local function header()
   local line = verdictLine()
   local fitLine = fits(line, 386, 14) and line or (cut(line, 386, 14))
   H.line:SetText(fitLine)
-  local gate = v and v.gate and v.why == v.gate and ("\nNot a deal: " .. QF.gateWords(v.gate, v.x, P.rule, "long") .. ".") or ""
-  H.lineTip = "The profit if it sells at its resale value, after the " .. pct(QF.db.opt.cut[P.c.house]) .. " cut and the 8 h deposit."
-    .. gate .. (fitLine ~= line and ("\n" .. line) or "")
+  local whole = fitLine ~= line and line or nil -- a cut line's whole text: after the other lines, before the note
+  -- its hover (docs/V043_SPEC.md 17.5): the profit, the cut and the deposit, a gate's reason
+  local profit, lines = v and v.profit, { { l = "Cut", r = pct(QF.db.opt.cut[P.c.house]) }, { l = "Deposit", r = "8 h" } }
+  if v and v.gate and v.why == v.gate then
+    lines[#lines + 1] = { h = "Not a deal" }
+    lines[#lines + 1] = cap(QF.gateWords(v.gate, v.x, P.rule, "long"))
+  end
+  lines[#lines + 1] = whole
+  H.lineTip = { { l = "Profit", r = profit and ui.signed(profit) or "needs a price", rc = not profit and "sec" or nil },
+    noted(lines, "If it sells at its resale value, after the cut and the deposit.") }
   if P.one and not it.price then -- no profit sentence with no price (docs/V043_SPEC.md 4)
     local g, x, tip = P.goodGate, P.goodX, nil
     if P.good then
-      tip = "Good buy up to " .. m(P.good) .. ": the most you can pay and still meet the rule below."
+      tip = { goodTip[1], { whole or goodTip[2][1], whole and goodTip[2][1] } }
     elseif g then
-      tip = cap(QF.gateWords(g, x, P.rule, "long")) .. "."
       local longs = {}
-      if g ~= "profit" and g ~= "vendor" then -- the price-free gates: every other one that fails too
-        for _, o in ipairs(Core.stealGate(x, true)) do if o ~= g then longs[#longs + 1] = QF.gateWords(o, x, P.rule, "long") end end
+      if g ~= "profit" and g ~= "vendor" then -- the price-free gates: every other one that fails too, in stealGate's order
+        for _, o in ipairs(Core.stealGate(x, true)) do if o ~= g then longs[#longs + 1] = cap(QF.gateWords(o, x, P.rule, "long")) end end
       end
-      if #longs > 0 then tip = tip .. "\nAlso failing: " .. table.concat(longs, "; ") .. "." end
+      tip = { { l = "Blocked", r = count(1 + #longs, "check", "checks") }, { cap(QF.gateWords(g, x, P.rule, "long")) } }
+      if #longs > 0 then
+        table.insert(tip[2], { h = "Also failing" })
+        for _, l in ipairs(longs) do table.insert(tip[2], l) end
+      end
+      if whole then table.insert(tip[2], whole) end
+    elseif whole then
+      tip = { whole }
     end
-    if fitLine ~= line then tip = (tip and (tip .. "\n") or "") .. line end
     H.lineTip = tip
   end
   H.rule:SetText(ruleWords())
 end
 
+-- The rule's hover (docs/V043_SPEC.md 17.5): its name, the default rule's numbers, the other saved searches that match.
 local function ruleTip()
-  if P.item.entry then return "This row's search, " .. (P.search.name or "") .. "." end
+  local title = { l = "Rule", r = cutTo(P.search.name or "Default", 40, "Rule") }
+  if P.item.entry then return title, { { note = "This row's search." } } end
   local d = QF.defaultRule()
-  local dflt = "No saved search matches: at most " .. pct(d.maxPct) .. " of resale, " .. Core.goldText(d.minProfit) .. " profit."
-  if P.isDefault then return "The rule that judges it: none of your saved searches would return this item. " .. dflt end
-  return "The rule that judges it: the first of your saved searches whose filters would return this item (" .. P.search.name
-    .. "). Also matching: " .. (#P.others > 0 and table.concat(P.others, ", ") or "none") .. ". " .. dflt
+  local at, min = pct(d.maxPct) .. " of resale", Core.goldText(d.minProfit)
+  if P.isDefault then
+    return title, { { l = "At most", r = at }, { l = "Min profit", r = min }, { note = "None of your saved searches would return this item." } }
+  end
+  local lines = #P.others > 0 and { { h = "Also matching" }, table.concat(P.others, ", ") } or { { l = "Also matching", r = "none" } }
+  lines[#lines + 1] = { l = "Default at most", r = at }
+  lines[#lines + 1] = { l = "Default min profit", r = min }
+  return title, noted(lines, "The first of your saved searches whose filters would return this item judges it.")
 end
 
 -- Fair value (8) --------------------------------------------------------------------------------------------------
-local function whyWords(f) return (QF.fairWhy(f):gsub("^No price: ", ""):gsub("^No price · ", "")) end
+local FAIR_NOTE = "What this item usually sells for, from your scans, your own sales and what is listed now; your suffix first."
 local function noneWords()
   return not P.gear and "Needs a few listings at a scan: Scan again later."
     or QF.ahOpen and "Check listings now for live prices, or Scan." or "Open the Auction House and Check listings now, or Scan."
@@ -438,27 +477,84 @@ local function fromWords()
   return "estimate: borrowed, no " .. S .. " data on this item", true
 end
 
--- Its hover (1): every candidate, " (used)" on the term that set it, then V, Fair value and the estimate's layers (gf's).
-local function resaleTip(base)
-  local x, gf, f, S = P.goodX, P.gf, P.f, bare(P.item.sfx)
-  local t, lines = gf.rIn, { "The lowest of:" }
-  local function add(term, s) lines[#lines + 1] = s .. (gf.rTerm == term and " (used)" or "") end
+-- The layers behind a value as hover rows (docs/V043_SPEC.md 17.5), appended to t. Gear: the layers, largest share first
+-- (a tie: f.layer, then item, similar, other), what the main one adds, then the key's outcomes (QF.keyFacts); other
+-- goods: their counts.
+local LAYER = { item = 1, similar = 2, other = 3 }
+local function fairRows(f, t)
+  if not f.gear then
+    if f.wm > 0 then t[#t + 1] = { l = "Similar items" .. (f.range and (" (" .. f.range .. ")") or ""), r = tostring(f.nm) } end
+    if f.wo > 0 then t[#t + 1] = { l = "Listed at your last scan", r = tostring(f.no) } end
+    if f.ws > 0 then t[#t + 1] = { l = "Sales seen", r = tostring(f.ns) } end
+    if f.vary then t[#t + 1] = { l = "Prices", r = "vary a lot" } end
+    return t
+  end
+  if not f.layer then t[#t + 1] = cap(whyWords(f)); return t end
+  local share, order = { item = f.s2 or 0, similar = f.s1 or 0, other = f.s0 or 0 }, { "item", "similar", "other" }
+  table.sort(order, function(a, b)
+    if share[a] ~= share[b] then return share[a] > share[b] end
+    if (a == f.layer) ~= (b == f.layer) then return a == f.layer end
+    return LAYER[a] < LAYER[b]
+  end)
+  for _, layer in ipairs(order) do
+    if layer == f.layer or math.floor(share[layer] * 100 + 0.5) >= 1 then
+      t[#t + 1] = { l = layer == "item" and "This item" or layer == "other" and "Other suffixes"
+        or ("Similar items (" .. f.nsim .. (f.simRange and (", " .. f.simRange) or "") .. ")"), r = pct(share[layer]) }
+    end
+  end
+  if f.layer == "similar" and f.mid then t[#t + 1] = { l = "Similar items' middle", r = m(f.mid) } end
+  if f.layer == "other" then
+    t[#t + 1] = { l = "Scaled to", r = f.name == "?" and "unknown suffix" or f.name == "0" and "no suffix" or bare(f.name) }
+    if f.factor and pct(f.factor) ~= "100%" then
+      t[#t + 1] = { l = (f.name == "0" and "No suffix" or cap(bare(f.name))) .. " lists at", r = pct(f.factor) .. " of others" }
+    end
+  end
+  local k = QF.keyFacts(f)
+  if k.ns > 0 then t[#t + 1] = { l = k.ns == 1 and "You sold 1 here" or ("You sold " .. k.ns .. " here, lowest"), r = m(k.lo) } end
+  if k.nv > 0 then t[#t + 1] = { l = k.nv == 1 and "Others sold 1 here" or ("Others sold " .. k.nv .. " here, lowest"), r = m(k.lv) } end
+  if k.ne > 0 then
+    t[#t + 1] = { l = k.ne == 1 and "Kept under your unsold post" or ("Kept under your " .. k.ne .. " unsold posts"), r = m(k.ex[1].ask) }
+  end
+  return t
+end
+
+-- Its hover (docs/V043_SPEC.md 17.5): the candidates low to high, the one that set it green ("used") and first, the
+-- sales that may not set it grey after them; Fair value; the estimate's layers (gf's).
+local TERM = { newest = 1, fair = 2, sales = 3, next = 4 } -- a tie's order after the used one
+local function resaleTip(base, borrowed)
+  local x, gf, f = P.goodX, P.gf, P.f
+  local t, cands, lines, rest = gf.rIn, {}, { { h = "Lowest of these" } }, nil
+  local use = (x.V and x.r and x.V < x.r) and "newest" or gf.rTerm
+  local function add(term, l, v) cands[#cands + 1] = { term = term, l = l, v = v } end
+  add("fair", "Estimate", t.fair)
   if t.ns then
-    local sim, mid = t.salesFrom == "similar", ex(math.floor(t.sale))
-    add("sales", (not sim and t.ns >= 3) and (t.ns .. " " .. S .. " sales, middle " .. mid) or (count(t.ns, "sale", "sales")
-      .. (sim and " on similar items" or "") .. ", middle " .. mid .. ": too few to set Resale on its own (it takes 3 of this item + suffix)"))
+    local sim, n = t.salesFrom == "similar", t.ns
+    if t.salesFrom == "item" and n >= 3 then
+      add("sales", "Sales here, middle (" .. n .. ")", math.floor(t.sale))
+    else
+      rest = { l = sim and (n == 1 and "Similar sale (1, not used)" or ("Similar sales, middle (" .. n .. ", not used)"))
+        or (n == 1 and "Sale here (1, needs 3)" or ("Sales here, middle (" .. n .. ", needs 3)")), r = m(math.floor(t.sale)), lc = "sec", rc = "sec" }
+    end
   end
-  if t.next then add("next", "next " .. S .. " listed" .. (t.mine == t.next and " (yours)" or "") .. ", " .. ex(t.next) .. ", less 1s") end
-  add("fair", "estimate " .. m(t.fair))
-  if x.V and x.r and x.V < x.r then
-    lines[#lines + 1] = "Then the last " .. S .. " sale" .. (x.newestSim and ", on a similar item," or "") .. " on " .. dayOf(x.newestDay)
-      .. ", " .. ex(x.newest) .. ", is lower: Resale is " .. m(x.V) .. "."
+  if t.next then add("next", "Next listing" .. (t.mine == t.next and " (yours)" or "") .. ", less 1s", t.next - 100) end
+  if use == "newest" then add("newest", (x.newestSim and "Last sale, similar item, " or "Last sale here, ") .. dayOf(x.newestDay), x.newest) end
+  table.sort(cands, function(a, b)
+    if a.v ~= b.v then return a.v < b.v end
+    if (a.term == use) ~= (b.term == use) then return a.term == use end
+    return TERM[a.term] < TERM[b.term]
+  end)
+  for _, c in ipairs(cands) do lines[#lines + 1] = c.term == use and used(c.l, c.v) or { l = c.l, r = m(c.v) } end
+  lines[#lines + 1] = rest
+  if f.v then
+    lines[#lines + 1] = { l = "Fair value", r = m(f.v) }
+    lines[#lines + 1] = { l = "Evidence", r = f.ev }
   end
+  lines[#lines + 1] = { h = "Estimate built from" }
+  fairRows(gf, lines)
   -- the cheapest copy is left out with no price typed, when one is listed (QF.fairAtLow)
-  lines[#lines + 1] = "Fair value " .. m(f.v) .. " (" .. f.ev .. " evidence)" .. ((not P.item.price and f.rIn and f.rIn.next)
-    and " counts every copy; this estimate leaves out the cheapest, the one you'd buy." or ".")
-  lines[#lines + 1] = "Estimate: " .. QF.fairSources(gf, true)
-  return "Resale " .. m(base), lines
+  return { l = "Resale", r = m(base), rc = borrowed and "sec" or nil }, noted(lines, "Resale is the lowest of these, rounded down to "
+    .. "the silver." .. ((not P.item.price and f.rIn and f.rIn.next) and " Fair value counts every copy; the estimate leaves out the "
+    .. "cheapest, the one you'd buy." or ""))
 end
 
 local function resaleBlock()
@@ -478,7 +574,7 @@ local function resaleBlock()
     local words
     words, borrowed = fromWords()
     F.src:SetText(words)
-    P.resaleTip = { resaleTip(base) }
+    P.resaleTip = { resaleTip(base, borrowed) }
   else
     F.value:SetText("No resale value")
     w = 10 + F.lbl:GetStringWidth() + 8 + F.value:GetStringWidth() + 12
@@ -502,11 +598,16 @@ local function resaleBlock()
   F.borrowTip = nil
   if show then
     local px = alone and 1400 or 2100 -- 2 or 3 x 700 px
-    local head = "Judged as if you buy the only one listed" .. (gf.j.copies > 1 and " by others" or "") .. " (" .. m(f.rIn.next)
+    local by = gf.j.copies > 1 and " by others" or ""
+    local head = "Judged as if you buy the only one listed" .. by .. " (" .. m(f.rIn.next)
       .. "). Nothing " .. it.sfx .. " is left to price it by, so the estimate is borrowed: "
     local text = head .. (QF.fairSources(gf, true):gsub("^%u", string.lower)) .. "."
     if not fits(text, px) then text = head .. QF.fairSources(gf) .. "." end
-    if not fits(text, px) then F.borrowTip = text; text = (cut(text, px)) end
+    if not fits(text, px) then -- cut: its hover says it in rows (docs/V043_SPEC.md 17.5)
+      F.borrowTip = { { l = "The only one listed" .. by, r = m(f.rIn.next) }, noted(fairRows(gf, { { h = "Estimate built from" } }),
+        "Nothing " .. it.sfx .. " is left to price it by, so the estimate is borrowed.") }
+      text = (cut(text, px))
+    end
     F.borrow:SetMaxLines(alone and 2 or 3)
     F.borrow:SetText(text)
   end
@@ -518,8 +619,8 @@ local function resaleBlock()
       .. blockedWords(g, x, P.rule) .. ")."
     F.math:SetText(text)
     F.math:SetPoint("TOPLEFT", F, "TOPLEFT", 10, 6 - hF)
-    F.mathTip = "Good buy up to with the market checks left out: the most you can pay at resale " .. m(x.base)
-      .. " and still meet the rule above. Check listings now does not get Buy ready at it."
+    F.mathTip = { { l = "Price math alone", r = m(alone) }, { { l = "At resale", r = m(x.base) }, { note = "Good buy up to with the "
+      .. "market checks left out, still meeting the rule above. Check listings now does not get Buy ready at it." } } }
     hF = hF + (fits(text, 716) and 16 or 26)
   end
   F:SetHeight(hF)
@@ -551,7 +652,7 @@ local function fairBlock()
     x = 10 + F.lbl:GetStringWidth() + 8 + F.value:GetStringWidth() + 8 + 28 + 6 + F.ev:GetStringWidth() + 12
     local long = QF.fairSources(f, true)
     F.src:SetText(chars(long) <= 116 and long or QF.fairSources(f))
-    F.srcTip = long
+    F.srcTip = { { l = "Fair value", r = m(f.v) }, noted(fairRows(f, { { l = "Evidence", r = f.ev }, { h = "Built from" } }), FAIR_NOTE) }
     local price = it.price or f.v -- the ruler is drawn on fair value; Good buy up to has its own line (H.good)
     F.ruler:set(price, f)
     if not it.price then F.ruler.title:SetText("Fair value " .. m(price)) end
@@ -643,16 +744,16 @@ local function movesBlock()
   end
 end
 
-local function barsTip()
-  local t = {}
+local function barsTip() -- oldest first; a line over 46 characters (a 4-digit count) drops its time
+  local t = { { h = "Each scan day's last scan, oldest first" } }
   for _, p in ipairs(Core.decode(P.f.hist)) do
     if p.d > P.c.today - QF.db.opt.keepDays and p.min > 0 then
-      local l = dayLabel(p.d)
-      t[#t + 1] = l .. (l:find("scan$") and "" or (QF.db.scanAt[P.c.house] or NONE)[p.d] and " scan" or "") .. ": " .. m(p.min)
-        .. " to " .. m(math.max(p.min, p.med)) .. ", " .. p.n .. " listed"
+      local r, n = m(p.min) .. " to " .. m(math.max(p.min, p.med)), ", " .. p.n .. " listed"
+      local l = dayLabel(p.d) .. n
+      t[#t + 1] = { l = chars(l .. r) > 46 and (dayOf(p.d) .. n) or l, r = r }
     end
   end
-  return "Cheapest to middle listing at each scan day's last scan (all suffixes)", t
+  return { l = "Cheapest to middle listing", r = "all suffixes" }, t
 end
 
 -- How fast it sells and crowding (10) -----------------------------------------------------------------------------
@@ -729,7 +830,15 @@ local function history()
   local h = n == 0 and "no finished flips of this item yet"
     or (count(n, "finished flip", "finished flips") .. " of it, " .. ui.signed(sum) .. " in total; last sold for "
       .. ex(last.ask or last.net) .. " (" .. date("%b %d", last.sellT) .. ")")
-  return h .. (hold > 0 and (" · you hold " .. hold) or "") .. "."
+  -- and its hover (docs/V043_SPEC.md 17.5), the You row's and the Your history line's
+  local tip = {}
+  if n > 0 then
+    tip[1] = { l = "Profit in total", r = ui.signed(sum) }
+    tip[2] = { l = "Last sold, " .. date("%b %d", last.sellT), r = m(last.ask or last.net) }
+  end
+  if hold > 0 then tip[#tip + 1] = { l = "You hold", r = tostring(hold) } end
+  return h .. (hold > 0 and (" · you hold " .. hold) or "") .. ".",
+    { { l = "Your history", r = n == 0 and "no finished flips yet" or count(n, "finished flip", "finished flips") }, tip }
 end
 
 -- The suffix on this item (docs/V043_SPEC.md 2) ---------------------------------------------------------------------
@@ -757,20 +866,19 @@ local function saleGroups(outs)
 end
 
 local LISTED_TIP = "Others' listings of this item + suffix only. Your own count toward too many copies."
-local SOLD_TIP = "QuickFlips sees a sale when a listing is gone between two of your scans a few hours apart, and books your own "
-  .. "from the mail, so the real number is higher. Seen sales are paced over the days your scans saw sales (14 at most), "
-  .. "yours over 14 days."
-local CROWD_TIP = "Other sellers' listings at your last scan, all suffixes, against the average of your earlier scan days (it needs 3)."
+local SOLD_TIP = "A sale is a listing gone between two of your scans a few hours apart; yours come from the mail, so the real number is higher."
+local CROWD_TIP = "Other sellers' listings at your last scan, against the average of your earlier scan days. Flooded and supply "
+  .. "growing in the header count a share of all listings, so they can disagree."
 
 local function factsBlock()
   local it, c, gf, f = P.item, P.c, P.gf, P.f
   local k, snap, now = QF.itemKeys(it.id, c)[it.sfx], snapNow(), QF.now()
-  local rows = {} -- { label (a row's first slot), text, lines (its hover after the text), warn }
-  local function add(label, text, lines, warn) rows[#rows + 1] = { label = label, text = text, lines = lines, warn = warn } end
-  local function checked(t) local age = now - t; return " (checked " .. (age < 60 and "just now" or ui.ago(age)) .. ")" end
-  local function scanAt(t) -- "(00:42 scan)", "(Dec 02 21:00 scan)"
-    return " (" .. date(date("%Y-%m-%d", t) == date("%Y-%m-%d", now) and "%H:%M" or "%b %d %H:%M", t) .. " scan)"
-  end
+  local rows = {} -- { label (a row's first slot), text, tip (its hover: a { title, lines } pair), warn }
+  local function add(label, text, tip, warn) rows[#rows + 1] = { label = label, text = text, tip = tip, warn = warn } end
+  local function ago(t) local age = now - t; return age < 60 and "just now" or ui.ago(age) end
+  local function clock(t) return date(date("%Y-%m-%d", t) == date("%Y-%m-%d", now) and "%H:%M" or "%b %d %H:%M", t) end -- 00:42, Dec 02 21:00
+  local function checked(t) return " (checked " .. ago(t) .. ")" end
+  local function scanAt(t) return " (" .. clock(t) .. " scan)" end
   FX.title:SetText(cap((it.sfx:gsub("^of ", ""))) .. " on this item")
   -- Listed: a check newer than the key's look that found none of it (8) reads none
   local lows, after = P.deal and not P.deal.sell and QF.sell.lows[P.deal.row.key], math.max(snap and snap.t or 0, k and k.t or 0)
@@ -780,6 +888,12 @@ local function factsBlock()
   local others = not noneAt and k and k.prices and #k.prices > 0 and k.n > 0
   local n = gf.j and (gf.j.copies - (k and k.n or 0)) or 0 -- your own snapshot listings of this key
   local yours = (n > 0 and gf.rIn and gf.rIn.mine) and (" · " .. n .. " of yours from " .. m(gf.rIn.mine)) or ""
+  -- its hover (docs/V043_SPEC.md 17.5): others' prices cheapest first, when they were seen, yours
+  local L = {}
+  local function yoursRows()
+    if yours ~= "" then L[#L + 1] = { l = "Yours listed", r = tostring(n) }; L[#L + 1] = { l = "Your cheapest", r = m(gf.rIn.mine) } end
+    return { { l = "Listed", r = others and (k.n .. " by others") or "none by others" }, noted(L, LISTED_TIP) }
+  end
   if others then
     local ps, shown = {}, 1
     for i, p in ipairs(k.prices) do ps[i] = p end
@@ -791,12 +905,15 @@ local function factsBlock()
       return k.n .. " by others: " .. table.concat(t, ", ") .. (k.n > i and (" +" .. (k.n - i) .. " more") or "") .. when .. yours
     end
     while shown < #ps and fits(line(shown + 1), 630) do shown = shown + 1 end
-    local exact = {}
-    for i, p in ipairs(ps) do exact[i] = ex(p) end
-    add("Listed", line(shown), { table.concat(exact, ", "), LISTED_TIP })
+    local all = {}
+    for i, p in ipairs(ps) do all[i] = m(p) end
+    L[1], L[2] = { h = "Prices, cheapest first" }, table.concat(all, ", ") .. (k.n > #ps and (", +" .. (k.n - #ps) .. " more") or "")
+    L[3] = k.scan and { l = "At your scan", r = clock(k.t) } or { l = "Checked", r = ago(k.t) }
+    add("Listed", line(shown), yoursRows())
   else
+    L[1] = noneAt and { l = "Checked", r = ago(noneAt) } or snap and { l = "At your scan", r = clock(snap.t) } or { l = "Scan", r = "none in 3 days" }
     add("Listed", "none by others" .. (noneAt and checked(noneAt) or snap and scanAt(snap.t) or ": no scan in the last 3 days") .. yours,
-      { LISTED_TIP })
+      yoursRows())
   end
   -- Sold: seen sales of this suffix over the house's sales days, yours over 14 days; the counted ones; the left-out ones
   local seen, mine, D = 0, 0, QF.salesDays(c.house, c.today)
@@ -813,11 +930,19 @@ local function factsBlock()
   for _, o in ipairs(counted) do all[#all + 1] = { o, "" } end
   for _, o in ipairs(k and k.left or NONE) do all[#all + 1] = { o, ", left out" } end
   table.sort(all, function(a, b) if a[1].t ~= b[1].t then return a[1].t > b[1].t end return a[1].ask > b[1].ask end)
-  local tip = {}
-  for i, x in ipairs(all) do
-    tip[i] = dayOf(Core.day(x[1].t)) .. ": " .. ex(x[1].ask) .. (x[1].out == "sold" and " (yours)" or "") .. x[2]
+  -- the hover of Sold's rows (docs/V043_SPEC.md 17.5): the counts and paces, each sale newest first, the left-out grey
+  local S = {}
+  if D > 0 then S[#S + 1] = { l = "Days your scans saw sales", r = tostring(D) } end
+  if seen > 0 and D > 0 then S[#S + 1] = { l = "Pace", r = Core.paceText(seen, D) } end
+  if mine > 0 then S[#S + 1] = { l = "Yours in 14 days", r = tostring(mine) }; S[#S + 1] = { l = "Your pace", r = Core.paceText(mine, 14) } end
+  if #all > 0 then S[#S + 1] = { h = "Each sale, newest first" } end
+  for _, x in ipairs(all) do
+    local left = x[2] ~= "" and "sec" or nil
+    S[#S + 1] = { l = dayOf(Core.day(x[1].t)) .. (x[1].out == "sold" and ", yours" or "") .. x[2], r = m(x[1].ask), lc = left, rc = left }
   end
-  tip[#tip + 1] = SOLD_TIP
+  if k and k.left then S[#S + 1] = { l = "Middle listing", r = m(math.floor(k.view.m)) } end
+  local tip = { { l = "Sold", r = D == 0 and "none seen yet" or seen == 0 and "none seen" or (seen .. " seen") }, noted(S, (D == 0
+    and "Sales show after two of your scans a few hours apart." or SOLD_TIP) .. (k and k.left and " Sales under half the middle listing are left out." or "")) }
   local days = count(D, "scan day", "scan days")
   add("Sold", (D == 0 and "none seen yet: sales show after two scans a few hours apart"
     or seen == 0 and ("none seen in " .. days) or (seen .. " seen in " .. days .. ", " .. Core.paceText(seen, D)))
@@ -829,7 +954,8 @@ local function factsBlock()
   -- Competing: this key's other copies, then every suffix's against the usual (as SP.crowd)
   local kn, lo = others and k.n or 0, others and lowest(k.prices)
   add("Competing", kn > 0 and (kn .. " " .. it.sfx .. " by others" .. (lo and (", cheapest " .. m(lo)) or ""))
-    or ("none " .. it.sfx .. " by others"))
+    or ("none " .. it.sfx .. " by others"), { { l = "Competing, this suffix", r = kn > 0 and (kn .. " by others") or "none by others" },
+    (kn > 0 and lo) and { { l = "Cheapest", r = m(lo) } } or nil })
   local tot = f.all or 0
   local t = Core.crowding(f.hist, snap and Core.day(snap.t), tot)
   local A, w, warn = (tot == 0 and "none" or tot) .. " by others across all suffixes", nil, nil
@@ -839,8 +965,14 @@ local function factsBlock()
     w, warn = A .. ", about " .. math.floor(t.ratio + 0.5) .. "x the usual " .. math.floor(t.usual + 0.5) .. ": prices may drop", true
   elseif t.few then w = A .. ", under half the usual " .. math.floor(t.usual + 0.5)
   else w = A .. " (usually about " .. math.floor(t.usual + 0.5) .. ")" end
-  add(nil, w, { CROWD_TIP, "Flooded and supply growing in the header also count all suffixes, as a share of all listings, so they can "
-    .. "disagree with this count." }, warn)
+  local cr = {}
+  if t.now then
+    cr[1] = { l = "Usually about", r = t.usual and tostring(math.floor(t.usual + 0.5)) or "needs 3 scan days" }
+    if t.flooded then cr[2] = { l = "Now", r = "about " .. math.floor(t.ratio + 0.5) .. "x, prices may drop", rc = "warn" }
+    elseif t.few then cr[2] = { l = "Now", r = "under half" } end
+  end
+  add(nil, w, { { l = "Competing, all suffixes", r = not t.now and "no scan in 3 days" or tot == 0 and "none by others"
+    or (tot .. " by others") }, noted(cr, CROWD_TIP) }, warn)
   add("You", history())
   -- the slots: rows in order; a slot past the inset's bottom is hidden (docs/V043_SPEC.md 15: a 6th row under the
   -- borrowed line and the price math alone)
@@ -856,7 +988,7 @@ local function factsBlock()
       s.lbl:SetText(r.label or "")
       s.val:SetText((cut(r.text, 630)))
       s.val:SetTextColor(rgb(r.warn and C.warn or C.body))
-      s.title, s.lines = r.text, r.lines
+      s.title, s.lines = pairOf(r.tip)
     end
   end
 end
@@ -893,10 +1025,25 @@ local function listedRows()
   return rows
 end
 
-local function rowWords(r)
-  if r.none then return r.label .. ": none listed at your last scan" end
-  local when = r.scan and (" at your last scan (" .. date("%H:%M", r.t) .. ")") or (", checked " .. ui.ago(QF.now() - r.t))
-  return r.label .. ": " .. r.n .. " listed from " .. m(r.lo) .. when
+-- A Listed row's hover (docs/V043_SPEC.md 17.5): its suffix and cheapest, its count and when it was seen.
+local function rowTip(r)
+  if not r then return nil end
+  if r.none then return { l = r.label, r = "none listed" } end
+  return { l = r.label, r = m(r.lo) }, { { l = "Listed", r = tostring(r.n) },
+    r.scan and { l = "At your scan", r = date("%H:%M", r.t) } or { l = "Checked", r = ui.ago(QF.now() - r.t) } }
+end
+-- Row 4's when there are more: rows 4 on, cheapest first, each label cut to fit; the scan's time and the newest check's age.
+local function moreTip()
+  local t, scan, newest = { { h = "Cheapest first" } }, nil, nil
+  for k = 4, #P.lsRows do
+    local x = P.lsRows[k]
+    local tail, r = x.none and "" or (", " .. x.n .. " listed" .. (x.scan and "" or ", checked")), x.none and "none listed" or m(x.lo)
+    t[#t + 1] = { l = cutTo(x.label, 46, tail .. r) .. tail, r = r }
+    if not x.none then if x.scan then scan = x.t else newest = math.max(newest or 0, x.t) end end
+  end
+  if scan then t[#t + 1] = { l = "At your scan", r = date("%H:%M", scan) } end
+  if newest then t[#t + 1] = { l = "Checked", r = ui.ago(QF.now() - newest) } end
+  return { l = "More rows", r = tostring(#P.lsRows - 3) }, t
 end
 
 local function similarRows()
@@ -1010,11 +1157,12 @@ local function listedBlock()
     end
   end
   -- your history (11.4); one suffix: FX's You row (docs/V043_SPEC.md 2)
-  local h = "Your history: " .. history()
+  local words, tip = history()
+  local h = "Your history: " .. words
   LS.history:SetShown(not P.one) -- from the Ledger: no scan needed (11.4)
   LS.historyHover:SetShown(not P.one) -- hidden with it: it would catch the mouse over nothing
   LS.history:SetText(fits(h, 716) and h or (cut(h, 716)))
-  LS.historyTip = h
+  LS.historyTip = tip
 end
 
 -- Footer (12) -----------------------------------------------------------------------------------------------------
@@ -1065,16 +1213,17 @@ local function footer()
   P.buyLink:SetShown((QF.ahOpen and armed()) and true or false)
 end
 
+-- Check listings now's hover (docs/V043_SPEC.md 17.5): what it sends, what it asks, the price Buy gets ready at.
 local function checkTip()
-  local it = P.item
+  local it, T = P.item, "Check listings now"
   if not it then return nil end
-  if it.pet then return "Pets can't be checked from here: search them in Blizzard's Buy tab." end
-  if not QF.ahOpen then return ui.AH_ONLY end
-  local head = every(askOf()) and ("One item search for every listing of " .. (it.base or "this item") .. " (all suffixes). ")
-    or ("One item search for the listings of " .. fullName() .. (it.sfx == "0" and " without a suffix" or "") .. ". ")
+  if it.pet then return T, { { note = "Pets can't be checked from here: search them in Blizzard's Buy tab." } } end
+  if not QF.ahOpen then return T, { { note = ui.AH_ONLY } } end
   local min = armPrice()
-  if min == 0 then return head .. "No price passes your rule, so Buy will not be ready. Sends 1 search." end
-  return head .. "Buy is then ready in Snipe for the cheapest " .. of(it.sfx) .. " at or under " .. m(min) .. ". Sends 1 search."
+  local t = { { l = "Sends", r = "1 search" },
+    { l = "Searches", r = every(askOf()) and "all suffixes" or it.sfx == "0" and "without a suffix" or (it.sfx .. " only") },
+    min > 0 and { l = "Buy ready in Snipe up to", r = m(min) } or { l = "Buy", r = "not ready: no price passes your rule", lc = "sec", rc = "sec" } }
+  return T, noted(t, min > 0 and "One item search; Buy is made ready for the cheapest copy at or under the price." or "One item search.")
 end
 
 -- Refresh -----------------------------------------------------------------------------------------------------------
@@ -1315,7 +1464,10 @@ local function bigChip(parent)
     self.label:SetPoint("LEFT", gw > 0 and (16 + gw) or 10, 0)
     self:SetWidth(math.ceil(self.label:GetStringWidth()) + (gw > 0 and (gw + 26) or 20))
   end
-  ui.tip(c, function(self) return self.band and (self.band .. ": " .. self.pct .. "% of resale") or self.tipText end)
+  ui.tip(c, function(self)
+    if self.band then return { l = self.band, r = self.pct .. "% of resale" } end
+    return pairOf(H.chipTip)
+  end)
   c:set(nil)
   return c
 end
@@ -1372,7 +1524,9 @@ function ui.buildPrice(p)
   L.box:SetScript("OnEscapePressed", function(self) SG:Hide(); self:ClearFocus() end)
   L.box:SetScript("OnTabPressed", function() SG:Hide(); L.boxes[1]:SetFocus() end)
   L.box:SetScript("OnEditFocusLost", function() if not SG:IsMouseOver() then SG:Hide() end end)
-  ui.tip(L.box, function() return "Type any item seen in your scans. Enter checks it from saved data. Sends nothing." end)
+  ui.tip(L.box, function()
+    return "Item", { { l = "Sends", r = "nothing" }, { note = "Type any item seen in your scans. Enter checks it from saved data." } }
+  end)
 
   L.sfx = ui.btn(p, "quiet", 168, 28, "Any suffix", function() if SM:IsShown() then SM:Hide() elseif P.item then openMenu() end end)
   L.sfx:SetPoint("TOPLEFT", 356, -72)
@@ -1382,10 +1536,10 @@ function ui.buildPrice(p)
   L.arrow:SetTexCoord(unpack(ui.ARROW_DOWN))
   L.arrow:SetSize(10, 8)
   L.arrow:SetPoint("RIGHT", -8, 0)
-  ui.tip(L.sfx, function()
-    local s = P.item and P.item.sfx or ""
-    return (select(2, cut(s, 132, 14)) and (s .. ". ") or "")
-      .. "Pick the suffix you want to judge: fair value is priced on that suffix first. Sends nothing."
+  ui.tip(L.sfx, function() -- the whole suffix, cut or not
+    local s = P.item and P.item.sfx
+    return s and { l = "Suffix", r = s == "?" and "Any suffix" or s == "0" and "No suffix" or s } or "Suffix",
+      { { l = "Sends", r = "nothing" }, { note = "Pick the suffix to judge: fair value is priced on that suffix first." } }
   end)
 
   L.priceLbl = fs(p, 12, "gold")
@@ -1417,7 +1571,9 @@ function ui.buildPrice(p)
       end
     end)
     b:SetScript("OnEscapePressed", b.ClearFocus)
-    ui.tip(b, function() return "Optional: the price you are looking at. Enter checks it. Sends nothing." end)
+    ui.tip(b, function()
+      return "Price", { { l = "Sends", r = "nothing" }, { note = "Optional: the price you are looking at. Enter checks it." } }
+    end)
     local coin = p:CreateTexture(nil, "ARTWORK")
     coin:SetAtlas(COINS[i])
     coin:SetSize(10, 10)
@@ -1471,16 +1627,17 @@ function ui.buildPrice(p)
   H.meta = fs(H, 12, "sec", nil, nil, 290)
   H.meta:SetPoint("TOPLEFT", H.name, "BOTTOMLEFT", 0, -4)
   H.risky = ui.badge(H, "risky", 18)
+  ui.tip(H.risky, function() return pairOf(H.riskyTip) end) -- Price check's own (the badge is Explore's and the Ledger's too)
   H.risky:SetPoint("TOPLEFT", 0, -44)
   H.good = fs(H, 14, "white", 0, -8, nil, "TOPRIGHT")
   H.chip = bigChip(H)
   H.line = ui.line(H, FONTS[14][2], 386, "RIGHT")
   H.line:SetPoint("TOPRIGHT", 0, -34)
-  hover(H, H.line, function() return H.lineTip end)
+  hover(H, H.line, function() return pairOf(H.lineTip) end)
   H.rule = ui.line(H, FONTS[12][2], 386, "RIGHT")
   H.rule:SetTextColor(rgb(C.sec))
   H.rule:SetPoint("TOPRIGHT", 0, -50)
-  hover(H, H.rule, function() return P.search and ruleTip() end)
+  hover(H, H.rule, function() if P.search then return ruleTip() end end)
   p.head = H
 
   -- fair value (y 180-290)
@@ -1489,10 +1646,11 @@ function ui.buildPrice(p)
   F:SetSize(736, 110)
   F.lbl = fs(F, 14, "gold", 10, -10)
   F.lbl:SetText("Fair value")
-  local function resaleHover() if P.resaleTip then return P.resaleTip[1], P.resaleTip[2] end end
+  local function resaleHover() return pairOf(P.resaleTip) end
   hover(F, F.lbl, function()
     if P.one then return resaleHover() end
-    return "Fair value: what this item usually sells for, from your scans, your own sales and what is listed now; your suffix first."
+    if F.srcTip then return pairOf(F.srcTip) end
+    return { l = "Fair value", r = "none", rc = "sec" }, { { note = FAIR_NOTE } }
   end)
   F.value = fs(F, 20, "white")
   F.value:SetPoint("LEFT", F.lbl, "RIGHT", 8, 0)
@@ -1501,14 +1659,23 @@ function ui.buildPrice(p)
   F.ev = fs(F, 12, "sec")
   F.ev:SetPoint("LEFT", F.pips, "RIGHT", 6, 0)
   F.src = wrap(fs(F, 12, "sec", 300, -3, 400), 2)
-  hover(F, F.src, function() if P.one then return resaleHover() end return F.srcTip end)
+  hover(F, F.src, function() if P.one then return resaleHover() end return pairOf(F.srcTip) end)
   F.ruler = ui.ruler(F, 700)
   F.ruler:SetPoint("TOPLEFT", 18, -34)
+  -- the ruler is Snipe's detail strip's too: Price check's own hovers on its zones and bracket (docs/V043_SPEC.md 17.5)
+  for _, z in ipairs(F.ruler.zones) do
+    ui.tip(z, function(self) local l, r = (self.tipText or ""):match("^(.-): (.+)$"); if l then return { l = l, r = r } end end)
+  end
+  ui.tip(F.ruler.bracket, function()
+    if not (P.f and P.f.p25) then return nil end
+    return { l = "Typical", r = m(P.f.p25) .. "-" .. m(P.f.p75) }, { { note = "The middle half of your suffix's values: similar "
+      .. "items' and this item's own listings." } }
+  end)
   F.none = fs(F, 12, "sec", 10, -40, 716)
   F.borrow = wrap(fs(F, 12, "body", 10, -38, 716), 3) -- docs/V043_SPEC.md 5
-  F.borrowHover = hover(F, F.borrow, function() return F.borrowTip end) -- shown with it: it would catch the mouse over FX
+  F.borrowHover = hover(F, F.borrow, function() return pairOf(F.borrowTip) end) -- shown with it: it would catch the mouse over FX
   F.math = wrap(fs(F, 12, "sec", 10, -38, 716), 2) -- docs/V043_SPEC.md 16; placed by resaleBlock
-  F.mathHover = hover(F, F.math, function() return F.mathTip end) -- shown with it, as F.borrowHover
+  F.mathHover = hover(F, F.math, function() return pairOf(F.mathTip) end) -- shown with it, as F.borrowHover
   p.fair = F
 
   -- the suffix on this item (docs/V043_SPEC.md 2): 7 slots, a label on a row's first; placed under F by resaleBlock
@@ -1534,10 +1701,15 @@ function ui.buildPrice(p)
   MV.title:SetText("How much it moves")
   MV.note = fs(MV, 12, "sec", -10, -8, nil, "TOPRIGHT")
   hover(MV, MV.note, function()
-    return "The bars and the trend are every suffix of this item: its price history is kept per item. The sentence above them is your suffix only."
+    return { l = "Bars and trend", r = "all suffixes" }, { { l = "Sentence above them", r = "your suffix only" },
+      { note = "Price history is kept per item, not per suffix." } }
   end)
   MV.text = wrap(fs(MV, 12, "body", 10, -24, 342), 2)
-  hover(MV, MV.text, function() return "Typical: the middle half of your suffix's values: one usual price per similar item, and this item's own listings." end)
+  hover(MV, MV.text, function()
+    local f = P.f
+    return f.p25 and f.p75 and { l = "Typical", r = m(f.p25) .. "-" .. m(f.p75) } or "Typical", { { note = "The middle half of your "
+      .. "suffix's values: one usual price per similar item, and this item's own listings." } }
+  end)
   MV.bars = {}
   for i = 1, 2 do
     local b = CreateFrame("Frame", nil, MV)
@@ -1556,7 +1728,10 @@ function ui.buildPrice(p)
     MV.bars[i] = b
   end
   MV.trend = fs(MV, 12, "body", 10, -82, 342)
-  hover(MV, MV.trend, function() return "The cheapest listing per scan day: this week's middle value against the last 14 days'. All suffixes." end)
+  hover(MV, MV.trend, function()
+    return { l = "Trend", r = Core.trendText((P.f.st or NONE).trend) or "" }, { { l = "Measured over", r = "all suffixes" },
+      { note = "The cheapest listing per scan day: this week's middle against the last 14 days'." } }
+  end)
   p.moves = MV
 
   -- how fast it sells (y 294-392)
@@ -1566,13 +1741,11 @@ function ui.buildPrice(p)
   SP.title = fs(SP, 14, "gold", 10, -6)
   SP.title:SetText("How fast it sells")
   SP.pace = wrap(fs(SP, 12, "body", 10, -24, 342), 2)
-  hover(SP, SP.pace, function()
-    return "QuickFlips sees a sale when a listing is gone between two of your scans a few hours apart, and books your own from "
-      .. "the mail, so the real number is higher. 14 days, this suffix."
-  end)
+  hover(SP, SP.pace, function() return { l = "Sales counted", r = "this suffix, 14 days" }, { { note = SOLD_TIP } } end)
   SP.crowd = wrap(fs(SP, 12, "body", 10, -56, 342), 2)
   hover(SP, SP.crowd, function()
-    return "Other sellers' listings at your last scan, all suffixes, against the average of your earlier scan days (it needs 3)."
+    return { l = "Crowding", r = "all suffixes" }, { { note = "Other sellers' listings at your last scan, against the average of "
+      .. "your earlier scan days (it needs 3)." } }
   end)
   p.sells = SP
 
@@ -1595,8 +1768,9 @@ function ui.buildPrice(p)
   LS.rightHead = col("", 372, -26, nil, 354)
   hover(LS, LS.rightHead, function()
     if not P.one then return nil end
-    return "Similar items: other items of this type within " .. P.c.simX .. " levels with this suffix, at your last scan; up to 4 "
-      .. "show. They are " .. ofEstimate(P.gf.s1) .. "; the newest sale of this suffix on one of them sets Resale when it is lower."
+    return { l = "Similar items", r = ofEstimate(P.gf.s1) }, { { l = "Same type, within", r = P.c.simX .. " levels" },
+      { l = "Rows shown", r = "up to 4" }, { note = "Same suffix, at your last scan. The newest sale of this suffix on one of them "
+      .. "sets Resale when it is lower." } }
   end)
   LS.leftCols = { col("listed", 214 - 736, -40, "TOPRIGHT"), col("cheapest", 286 - 736, -40, "TOPRIGHT") }
   local pf = fs(LS, 12, "sec")
@@ -1611,7 +1785,7 @@ function ui.buildPrice(p)
   LS.others = wrap(fs(LS, 12, "body", 10, -40, 334), 3)
   LS.pick = ui.btn(LS, "link", nil, 16, "Pick another suffix", function() if SM:IsShown() then SM:Hide() else openMenu() end end)
   LS.pick:SetPoint("TOPLEFT", 10, -92)
-  ui.tip(LS.pick, function() return "Opens the suffix menu. Sends nothing." end)
+  ui.tip(LS.pick, function() return "Pick another suffix", { { l = "Sends", r = "nothing" }, { note = "Opens the suffix menu." } } end)
   LS.share = fs(LS, 12, "sec", 372, -40)
   LS.sfxRows, LS.simRows = {}, {}
   for i = 1, 4 do
@@ -1625,13 +1799,10 @@ function ui.buildPrice(p)
     r:SetPoint("TOPLEFT", 10, y)
     r.chip = ui.vchip(r)
     r.chip:SetPoint("LEFT", 280, 0)
+    ui.tip(r.chip, function(self) if self.band then return { l = self.band, r = self.pct .. "% of fair value" } end end) -- Price check's own
     ui.tip(r, function(self)
-      if self.index == 4 and #P.lsRows > 4 then
-        local t = {}
-        for k = 4, #P.lsRows do t[#t + 1] = rowWords(P.lsRows[k]) end
-        return "Every row", t
-      end
-      return self.item and rowWords(self.item)
+      if self.index == 4 and #P.lsRows > 4 then return moreTip() end
+      return rowTip(self.item)
     end)
     LS.sfxRows[i] = r
     local s = listRow(LS, 354, 190, { 222, 288, 354 }, function(self)
@@ -1645,22 +1816,24 @@ function ui.buildPrice(p)
     ui.tip(s, function(self)
       local x = self.item
       if not x then return nil end
-      if self.index == 4 and #P.simRows > 4 then return "+" .. (#P.simRows - 3) .. " more similar items" end
+      if self.index == 4 and #P.simRows > 4 then return { l = "More similar items", r = tostring(#P.simRows - 3) } end
       local nm = QF.db.names[x.id]
       local name = (nm or ("Item " .. x.id)) .. (named(P.item.sfx) and (" " .. P.item.sfx) or "")
+      local t = { { l = "Listed", r = tostring(x.n) }, { l = "Cheapest", r = m(x.lo) } }
       if P.one then -- against the one value on the page (docs/V043_SPEC.md 7)
         local base = P.goodX and P.goodX.base
-        return name .. ": " .. x.n .. " listed from " .. m(x.lo) .. (base and (" · " .. Core.band(x.lo, base) .. "% of Resale") or "")
+        if base then t[3] = { l = "Cheapest against Resale", r = Core.band(x.lo, base) .. "%" } end
+      elseif P.f.v then
+        t[3] = { l = "Cheapest against fair value", r = Core.band(x.lo, P.f.v) .. "%" }
       end
-      return name .. ": " .. x.n .. " listed from " .. m(x.lo) .. (P.f.v and (" · of this item's fair value: "
-        .. Core.band(x.lo, P.f.v) .. "%") or "")
+      return name, t
     end)
     LS.simRows[i] = s
   end
   LS.history = ui.line(LS, FONTS[12][2], 716)
   LS.history:SetTextColor(rgb(C.sec))
   LS.history:SetPoint("TOPLEFT", 10, -140)
-  LS.historyHover = hover(LS, LS.history, function() return LS.historyTip end)
+  LS.historyHover = hover(LS, LS.history, function() return pairOf(LS.historyTip) end)
   LS.none = fs(LS, 12, "sec", 10, -26, 716)
   LS.simNone = wrap(fs(LS, 12, "sec", 372, -56, 354), 3)
   p.listed = LS
@@ -1684,7 +1857,10 @@ function ui.buildPrice(p)
   p.status = P.statusFs
   P.buyLink = ui.btn(p, "link", nil, 16, "Buy it in Snipe >", function() ui.showTab("snipe") end)
   P.buyLink:SetPoint("TOPRIGHT", -12, -576)
-  ui.tip(P.buyLink, function() return "Opens Snipe with Buy ready for this listing. Sends nothing; Buy is 1 purchase." end)
+  ui.tip(P.buyLink, function()
+    return "Buy it in Snipe", { { l = "Sends", r = "nothing" }, { l = "Buy", r = "1 purchase" },
+      { note = "Opens Snipe with Buy ready for this listing." } }
+  end)
   p.buyLink = P.buyLink
 
   -- the empty state (y 112-556)

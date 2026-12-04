@@ -80,6 +80,7 @@ function M.SetTextColor(f, ...) f.__tc = { ... } end
 function M.SetWidth(f, w) f.__w = w end
 function M.SetMaxLines(f, n) f.__maxLines = n end
 function M.SetSize(f, w, h) f.__w, f.__h = w, h or w end
+function M.SetAllPoints(f, rel) f.__all = rel end -- a hover frame over a font string (over())
 function M.GetStringHeight(f) return f.__text and f.__text ~= "" and 24 or 0 end
 function M.IsOwned(f, owner) return W.tipOwner == owner end
 function M.SetOwner(f, owner) W.tipOwner = owner end
@@ -756,6 +757,36 @@ end
 local function pchip() return pc().head.chip.label.__text end
 local function pshown(f) return f.__shown and f:IsVisible() end
 local function etitle() return pc().empty.title.__text end
+-- A hover's lines (docs/V043_SPEC.md 17): OnEnter, then per GameTooltip call { kind = T (SetText), L (AddLine) or D
+-- (AddDoubleLine), l, r, lc, rc (hex), wrap }, text plain; hoverOf: the text, a line each, a double line "l | r".
+local function hex(r, g, b)
+  return r and ("%02x%02x%02x"):format(math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5))
+end
+local function tipRows(f)
+  local n, t = #calls, {}
+  f.__scripts.OnEnter(f)
+  for i = n + 1, #calls do
+    local c, a = calls[i], calls[i].args
+    if c.name == "GameTooltip:SetText" then t[#t + 1] = { kind = "T", l = plain(a[1]), lc = hex(a[2], a[3], a[4]), wrap = a[6] }
+    elseif c.name == "GameTooltip:AddLine" then t[#t + 1] = { kind = "L", l = plain(a[1]), lc = hex(a[2], a[3], a[4]), wrap = a[5] }
+    elseif c.name == "GameTooltip:AddDoubleLine" then
+      t[#t + 1] = { kind = "D", l = plain(a[1]), r = plain(a[2]), lc = hex(a[3], a[4], a[5]), rc = hex(a[6], a[7], a[8]) }
+    end
+  end
+  return t
+end
+local function rowsText(rows)
+  local t = {}
+  for i, r in ipairs(rows) do t[i] = r.kind == "D" and (r.l .. " | " .. r.r) or r.l end
+  return table.concat(t, "\n")
+end
+local function hoverOf(f) return rowsText(tipRows(f)) end
+local function over(region) -- the hover frame laid over a font string
+  for _, f in ipairs(frames) do if f.__all == region and f.__scripts.OnEnter then return f end end
+end
+local function capital(s) return (s:gsub("^%l", string.upper)) end
+local function tm(c) return plain(QF.money(c, "table")) end -- a hover's money, as m() in PriceUI
+local SEC, PLUS, GOLD, WHITE_HEX = "c2bcb2", "5fe08f", "ffd100", "ffffff"
 
 T("price check: the third tab; the start state; sends nothing", function()
   local bar = QF.panel.tabBar
@@ -786,7 +817,9 @@ T("price check: the same value as the Ledger's Fair now and the tooltip", functi
   for i = 1, 3 do eq(pc().lookup.boxes[i].__text, "", "price boxes empty") end
   eq(P.good, nil, "six listed by others: no Good buy up to (the one judge)"); eq(P.goodGate, "listed")
   eq(P.alone, 27900, "the price math alone on V 4g 00s"); eq(pshown(pc().fair.math), false, "goods: no price math line (V043 16)")
-  eq(pchip(), "Nothing passes the rule"); ok(pc().head.chip.tipText:find("^No price passes: "), pc().head.chip.tipText)
+  eq(pchip(), "Nothing passes the rule")
+  eq(hoverOf(pc().head.chip), "Nothing passes the rule\n" .. capital(QF.gateWords("listed", P.goodX, P.rule, "long")),
+    "the chip's hover: its words, then the gate's long words")
   local tip = tooltip(GIL)
   ok(tip:find("Fair value=" .. QF.money(P.f.v, "table") .. " · " .. P.f.ev .. " evidence", 1, true), "the tooltip's fair value: " .. tip)
   ok(tip:find("Good buy up to=none: " .. QF.gateWords("listed", P.goodX, P.rule, "word"), 1, true), "the tooltip says the same: " .. tip)
@@ -840,8 +873,7 @@ T("price check: refreshes create no frames, font strings or textures", function(
   end
   QF.showPrice({ key = "p:1234", name = "Some Pet" })
   eq(PS().item.pet, true); eq(pc().check.__enabled, false, "a pet: Check listings now disabled")
-  pc().check.__scripts.OnEnter(pc().check)
-  eq(lastCall("GameTooltip:SetText").args[1], "Pets can't be checked from here: search them in Blizzard's Buy tab.")
+  eq(hoverOf(pc().check), "Check listings now\nPets can't be checked from here: search them in Blizzard's Buy tab.")
   eq(pshown(pc().lookup.sfx), false, "goods: no suffix button")
   eq(created(), n, "nothing created")
 end)
@@ -903,7 +935,7 @@ T("tooltip block (12.1): fair value, typical, sells, good buy, You and Risky in 
   eq(c[1] .. "," .. c[2] .. "," .. c[3], "1,0.54,0.48", "in the minus colour")
   QF.showPrice(QF.ui.ledgerItem("Green Iron Leggings"))
   eq(pc().head.risky.__shown, true, "Risky in Price check's header")
-  eq(pc().head.risky.tipText, "Risky: only 13% of its listings sold, over 6 scans", "its reason on hover")
+  eq(hoverOf(pc().head.risky), "Risky\nListings sold | 13%\nScans | 6", "its reason on hover")
   -- the sell-through is in Good buy up to: at 13%, 3 posts, so 2 lost deposits of 1s, where 50% would lose 1
   local rule, mp = PS().search, PS().search.minProfit
   rule.minProfit = 20000
@@ -934,9 +966,7 @@ T("tooltip and Price check: a losing item is a TRAP by median ROI; Your flips re
   QF.showPrice(QF.ui.ledgerItem("Losing Blade"))
   local H = pc().head
   eq(H.risky.__shown, true, "Risky in Price check's header")
-  eq(H.risky.tipText, "Risky: you lost money on 2 of 2 flips", "its reason on hover")
-  H.risky.__scripts.OnEnter(H.risky)
-  eq(lastCall("GameTooltip:SetText").args[1], H.risky.tipText, "hover shows it")
+  eq(hoverOf(H.risky), "Risky\nFlips that lost money | 2 of 2", "its reason on hover")
   local last = QF.ledger().byName["Losing Blade"].flips[2]
   eq(plain(pc().listed.history.__text), "Your history: 2 finished flips of it, -2g 00s in total; last sold for "
     .. plain(QF.money(last.ask or last.net, "exact")) .. " (" .. os.date("%b %d", last.sellT) .. ").")
@@ -1025,8 +1055,7 @@ T("price check floating (AH closed): it renders; nothing is sent", function()
   QF.showPrice(QF.ui.ledgerItem("Green Iron Leggings"))
   eq(pshown(pc().head), true, "everything from saved data shows")
   eq(pc().check.__enabled, false, "Check listings now disabled")
-  pc().check.__scripts.OnEnter(pc().check)
-  eq(lastCall("GameTooltip:SetText").args[1], "Open the Auction House")
+  eq(hoverOf(pc().check), "Check listings now\nOpen the Auction House")
   eq(pshown(pc().buyLink), false, "no Buy it in Snipe >")
   eq(pc().status.__text, "Open the Auction House to check live listings.")
   ptype("gre"); penter("Green Iron Leggings"); pprice("1", "00", "00", true)
@@ -1407,14 +1436,10 @@ local function clearLive()
   QF.sell.liveItem[LOFTY], QF.sell.liveItem[PLAIN] = nil, nil
   QF.fairChanged()
 end
-local function tipsOf(parent) -- every hover text of parent's children
+local function tipsOf(parent) -- every hover of parent's children, hoverOf's text each
   local t = {}
   for _, f in ipairs(frames) do
-    if f.__parent == parent and f.__scripts.OnEnter then
-      local n = #calls
-      f.__scripts.OnEnter(f)
-      for i = n + 1, #calls do if calls[i].name == "GameTooltip:SetText" then t[#t + 1] = calls[i].args[1] end end
-    end
+    if f.__parent == parent and f.__scripts.OnEnter then t[#t + 1] = hoverOf(f) end
   end
   return table.concat(t, "\n")
 end
@@ -1448,7 +1473,7 @@ T("price check: the same value as Snipe's row (the Lofty replay)", function()
   eq(pchip(), "48% · Very low"); eq(pc().head.good.__text, "Good buy up to 3g 92s")
   eq(pc().head.line.__text, "Good buy: |cff5fe08f+2g 37s|r at resale 5g 61s.", "the profit through ui.signed")
   ok(pc().head.rule.__text:find("^Plate rule:"), "the row's search: " .. pc().head.rule.__text)
-  ok(tipsOf(pc().head):find("This row's search, Plate.", 1, true), "its tooltip")
+  eq(hoverOf(over(pc().head.rule)), "Rule | Plate\nThis row's search.", "its tooltip")
   eq(PS().v, d.v, "the row's verdict")
   -- one suffix (docs/V043_SPEC.md 1): Resale, the judge's evidence (judgeable reads Some), what set it; no ruler
   eq(pc().fair.lbl.__text, "Resale"); eq(pc().fair.value.__text, "5g 61s"); eq(pc().fair.ev.__text, "Some evidence")
@@ -1593,7 +1618,8 @@ T("price check: the rule: the row's search, the first matching search, else the 
   penter("Lofty Legguards of the Defender")
   eq(PS().search.name, "Plate"); eq(PS().good, 39200); eq(pc().head.good.__text, "Good buy up to 3g 92s")
   eq(plain(pc().head.rule.__text), "Plate rule: at most 70%, 1g profit, Some evidence")
-  ok(tipsOf(pc().head):find("Also matching: none", 1, true), "no other search")
+  eq(hoverOf(over(pc().head.rule)), "Rule | Plate\nAlso matching | none\nDefault at most | 70% of resale\nDefault min profit | 1g\n"
+    .. "The first of your saved searches whose filters would return this item judges it.", "no other search")
   QF.db.searches = { MAIL_LEGS }
   penter()
   eq(plain(pc().head.rule.__text), "Default rule: at most 70%, 1g profit, Some evidence", "no search returns it")
@@ -1602,7 +1628,8 @@ T("price check: the rule: the row's search, the first matching search, else the 
   eq(tipLines(LOFTY)["Good buy up to"], "3g 92s", "the tooltip's: the same number")
   opt.defaultMaxPct = 0.6
   penter()
-  ok(tipsOf(pc().head):find("at most 60% of resale", 1, true), "the rule tooltip follows /qf opt defaultMaxPct")
+  eq(hoverOf(over(pc().head.rule)), "Rule | Default\nAt most | 60% of resale\nMin profit | 1g\n"
+    .. "None of your saved searches would return this item.", "the rule tooltip follows /qf opt defaultMaxPct")
   eq(PS().good, 33600, "it follows /qf opt defaultMaxPct"); eq(tipLines(LOFTY)["Good buy up to"], "3g 36s", "as the tooltip does")
   opt.defaultMaxPct = 0.7
   opt.defaultMinProfit = 30000
@@ -1619,7 +1646,10 @@ T("price check: the rule: the row's search, the first matching search, else the 
   QF.db.searches = { MAIL_LEGS, PLATE, twin }
   penter("Lofty Legguards of the Defender")
   eq(PS().search.name, "Plate", "the first in saved order")
-  ok(tipsOf(pc().head):find("Also matching: Plate twin.", 1, true), "the rest in its tooltip")
+  local rows = tipRows(over(pc().head.rule))
+  eq(rowsText(rows), "Rule | Plate\nAlso matching\nPlate twin\nDefault at most | 70% of resale\nDefault min profit | 1g\n \n"
+    .. "The first of your saved searches whose filters would return this item judges it.", "the rest in its tooltip")
+  eq(rows[2].lc .. " " .. rows[3].lc .. " " .. rows[7].lc, GOLD .. " " .. WHITE_HEX .. " " .. SEC, "a gold header, the names white, the note grey")
   QF.db.searches = {}
   penter()
   eq(PS().isDefault, true); ok(plain(pc().head.rule.__text):find("^Default rule:"), "no saved searches")
@@ -1676,9 +1706,8 @@ T("price check: Check listings now is one item search on the suffix's exact key,
   penter("Lofty Legguards of the Defender")
   local n = count("C_AuctionHouse.SendSearchQuery")
   eq(pc().check.__enabled, true)
-  pc().check.__scripts.OnEnter(pc().check)
-  eq(lastCall("GameTooltip:SetText").args[1], "One item search for the listings of Lofty Legguards of the Defender. Buy is then "
-    .. "ready in Snipe for the cheapest of the Defender at or under 2g 69s. Sends 1 search.")
+  eq(hoverOf(pc().check), "Check listings now\nSends | 1 search\nSearches | of the Defender only\nBuy ready in Snipe up to | 2g 69s\n"
+    .. "One item search; Buy is made ready for the cheapest copy at or under the price.")
   W.ready = false
   click(pc().check)
   eq(count("C_AuctionHouse.SendSearchQuery"), n, "busy: nothing sent")
@@ -1995,8 +2024,7 @@ T("price check: Listed rows, similar items, a row click", function()
     local r1, base = LS.simRows[1], PS().goodX and PS().goodX.base
     ok(r1.__shown and base == 30000, "a similar item of the Champion, a resale")
     ok(Core.band(r1.item.lo, base) ~= Core.band(r1.item.lo, PS().f.v), "Resale and fair value give different shares here")
-    r1.__scripts.OnEnter(r1)
-    eq(lastCall("GameTooltip:SetText").args[1]:match(" · (%d+%% of Resale)$"), Core.band(r1.item.lo, base) .. "% of Resale")
+    eq(hoverOf(r1):match("\nCheapest against Resale | (%d+%%)\n"), Core.band(r1.item.lo, base) .. "%")
   end)
   QF.fair = inner
   QF.fairChanged()
@@ -2008,21 +2036,20 @@ T("price check: Listed rows, similar items, a row click", function()
   eq(pc().sfxMenu.__shown, true, "Pick another suffix opens the menu"); eq(sent(), s1, "sends nothing")
   click(LS.pick)
   eq(pc().sfxMenu.__shown, false, "a second click closes it")
-  LS.pick.__scripts.OnEnter(LS.pick)
-  eq(lastCall("GameTooltip:SetText").args[1], "Opens the suffix menu. Sends nothing.")
+  eq(hoverOf(LS.pick), "Pick another suffix\nSends | nothing\nOpens the suffix menu.")
   eq(LS.simNone.__text, 'Nothing with "of the Defender" listed within 3 levels at your last scan.'); eq(LS.simRows[1].__shown, false)
   eq(LS.rightHead.__text, "Similar items of the Defender · req. 47-53")
-  ok(tipsOf(LS):find("Similar items: other items of this type within 3 levels with this suffix, at your last scan; up to 4 "
-    .. "show. They are not in the estimate; the newest sale", 1, true), "the similar column's hover")
+  ok(tipsOf(LS):find("Similar items | [^\n]* the estimate\nSame type, within | 3 levels\nRows shown | up to 4\nSame suffix, at "
+    .. "your last scan. The newest sale"), "the similar column's hover")
   penter("Lofty Legguards")
-  ok(not tipsOf(LS):find("Similar items: other items", 1, true), "Any suffix: no such hover")
+  ok(not tipsOf(LS):find("Same type, within", 1, true), "Any suffix: no such hover")
   -- more suffixes than rows: the 4th says +N more and lists them in its tooltip
   for _, s in ipairs({ "of the Bear", "of the Owl" }) do QF.recordLive(LOFTY, s, { 80000 }, 1) end
   penter()
   eq(plain(LS.sfxRows[4].name.__text), "+2 more")
   ok(not LS.sfxRows[4].itemOf(LS.sfxRows[4]), "+N more: no item to Shift-click")
-  LS.sfxRows[4].__scripts.OnEnter(LS.sfxRows[4])
-  eq(count("GameTooltip:AddLine") > 0, true)
+  local more = hoverOf(LS.sfxRows[4])
+  ok(more:find("^More rows | 2\nCheapest first\n") and not more:find("Right-click", 1, true), "+N more: the rest, no hint: " .. more)
   clearLive()
   penter()
   -- a row click picks that suffix (sends nothing); its similar items: Core.sellNearby's g3 lines of it
@@ -2203,9 +2230,8 @@ T("price check: a goods row's hover; a commodity is refused; the history line wi
   eq(PS().gear, false, "goods")
   local r = pc().listed.sfxRows[1]
   eq(r.item and r.item.name, "this item")
-  r.__scripts.OnEnter(r)
-  eq(lastCall("GameTooltip:SetText").args[1], "this item: 2 listed from " .. QF.money(500, "table") .. " at your last scan ("
-    .. os.date("%H:%M", QF.db.snap.F.t) .. ")", "the snapshot's time, no error")
+  eq(hoverOf(r):match("^(.-)\nRight%-click"), "this item | " .. plain(QF.money(500, "table")) .. "\nListed | 2\nAt your scan | "
+    .. os.date("%H:%M", QF.db.snap.F.t), "the snapshot's time, no error; the click hint last")
   local ah, shown0, tab0, shift0 = G.AuctionHouseFrame, G.AuctionHouseFrame.__shown, W.buyTab, W.shift
   ah.__shown, W.buyTab, W.shift = true, true, true -- 289: Shift on a goods row puts the base name, never "... this item"
   click(r)
@@ -2297,24 +2323,26 @@ T("one_judge_price: Good buy up to = At most % of V; a gate: no good buy with it
   -- one suffix, no price (docs/V043_SPEC.md 4): the chip gives the answer, the line what it passed on
   eq(pchip(), "Good buy up to " .. QF.money(P.good, "table"))
   eq(pc().head.line.__text, "Passes every check at resale 5g 40s.")
-  eq(pc().head.lineTip, "Good buy up to " .. QF.money(P.good, "table") .. ": the most you can pay and still meet the rule below.")
+  eq(hoverOf(over(pc().head.line)), "Good buy up to | " .. plain(QF.money(P.good, "table"))
+    .. "\nThe most you can pay and still meet the rule below.")
   tweak.copies = 3 -- three copies of the Defender, yours too (others: none listed): gate listed (cap 2)
   P = look()
   eq(P.good, nil); eq(P.goodGate, "listed")
   local long = QF.gateWords("listed", P.goodX, P.rule, "long")
   eq(pc().head.line.__text, "Blocked: too many copies listed: 3 (at most 2).", "this key's copies, yours too (G)")
   eq(pchip(), "No good buy")
-  eq(pc().head.chip.tipText, "No price passes: " .. long .. ".")
-  eq(pc().head.lineTip, "Too many copies listed: 3 (at most 2).", "the long form, no profit sentence")
+  eq(hoverOf(pc().head.chip), "No good buy\n" .. capital(long))
+  eq(hoverOf(over(pc().head.line)), "Blocked | 1 check\nToo many copies listed: 3 (at most 2)", "the long form, no profit rows")
   local supply = QF.supplyOf
   QF.supplyOf = function() return { known = true }, { floorR = 0.5 } end -- and prices sliding: also failing, in the hover
   P = look()
   eq(pc().head.line.__text, "Blocked: too many copies listed: 3 (at most 2).", "the first gate on the line")
-  eq(pc().head.lineTip, "Too many copies listed: 3 (at most 2).\nAlso failing: prices sliding, 50% under usual (all suffixes).")
+  eq(hoverOf(over(pc().head.line)), "Blocked | 2 checks\nToo many copies listed: 3 (at most 2)\nAlso failing\n"
+    .. "Prices sliding, 50% under usual (all suffixes)")
   QF.supplyOf = function() return { known = true, ratio = 2 }, { floorR = 0.5 } end
   P = look()
-  eq(pc().head.lineTip, "Too many copies listed: 3 (at most 2).\nAlso failing: flooded, 2.0x usual supply (all suffixes); "
-    .. "prices sliding, 50% under usual (all suffixes).", "two more: one line, \"; \" between")
+  eq(hoverOf(over(pc().head.line)), "Blocked | 3 checks\nToo many copies listed: 3 (at most 2)\nAlso failing\n"
+    .. "Flooded, 2.0x usual supply (all suffixes)\nPrices sliding, 50% under usual (all suffixes)", "two more: a line each")
   QF.supplyOf = function() return { known = true }, { floorR = 0.5 } end
   tweak.copies = 1
   P = look()
@@ -2341,8 +2369,10 @@ T("one_judge_price: Good buy up to = At most % of V; a gate: no good buy with it
   eq(PS().v.gate, "listed"); eq(PS().v.star, nil)
   eq(pc().head.line.__text, "Not a deal: too many copies.")
   eq(plain(pc().head.good.__text), "No good buy: too many copies", "the header's Good buy up to, with the word")
-  ok(pc().head.lineTip:find("\nNot a deal: " .. long .. ".", 1, true), "the long form on hover: " .. pc().head.lineTip)
-  ok(pc().head.lineTip:find("^The profit if it sells at its resale value"), "a typed price: the header as 0.4.2")
+  local lt = hoverOf(over(pc().head.line))
+  ok(lt:find("\nNot a deal\n" .. capital(long) .. "\n", 1, true), "the long form on hover: " .. lt)
+  ok(lt:find("^Profit | [^\n]+\nCut | %d+%%\nDeposit | 8 h\n") and lt:find("\nIf it sells at its resale value, after the cut and "
+    .. "the deposit.$"), "a typed price: profit, cut and deposit rows: " .. lt)
   ok(pchip():find("%% · "), "the chip: % of resale")
   QF.fair = inner
   pprice("", "", "")
@@ -2400,7 +2430,8 @@ T("one_judge_agree: Snipe and Price check give one listing one judgement, by the
     ok(P.v.V < P.f.v, "judged by the resale, under fair value"); eq(P.v.V, P.v.x.r)
     pprice(g3(math.floor(0.75 * P.v.V)))
     eq(PS().v.gate, "price"); eq(pc().head.line.__text, "Not a deal: over your 70% limit.")
-    ok(pc().head.lineTip:find("Not a deal: 75% of resale, over your 70% limit.", 1, true), pc().head.lineTip)
+    local lt = hoverOf(over(pc().head.line))
+    ok(lt:find("\nNot a deal\n75% of resale, over your 70% limit\n", 1, true), lt)
     local solid = {}
     for k, v in pairs(d.search) do solid[k] = v end
     solid.minEv = "Solid"
@@ -2466,9 +2497,8 @@ T("price check (282): an exact key's answer never reads an older every-suffix an
   ok(w:find("^Checked: Buy is ready in Snipe at ") and not w:find("listing") and not w:find("suffix"), "the exact answer's words alone: " .. w)
   QF.snipe.target = nil
   QF.showPrice({ key = tostring(LOFTY), sfx = "0", name = "Lofty Legguards" })
-  pc().check.__scripts.OnEnter(pc().check)
-  ok(lastCall("GameTooltip:SetText").args[1]:find("One item search for the listings of Lofty Legguards without a suffix. ", 1, true),
-    lastCall("GameTooltip:SetText").args[1])
+  local ct = hoverOf(pc().check)
+  ok(ct:find("\nSearches | without a suffix\n", 1, true), ct)
   clearLive()
   penter("Lofty Legguards of the Defender")
   eq(#violations, 0, table.concat(violations, "; "))
@@ -2513,20 +2543,7 @@ local function hooked(fn, body)
   if not fine then error(err, 0) end
 end
 local function plook(text) QF.fairChanged(); penter(text or "Lofty Legguards of the Defender"); return PS() end
-local function hoverText(parent) -- every hover of parent's children: titles and lines
-  local t = {}
-  for _, f in ipairs(frames) do
-    if f.__parent == parent and f.__scripts.OnEnter then
-      local n = #calls
-      f.__scripts.OnEnter(f)
-      for i = n + 1, #calls do
-        local c = calls[i]
-        if c.name == "GameTooltip:SetText" or c.name == "GameTooltip:AddLine" then t[#t + 1] = c.args[1] end
-      end
-    end
-  end
-  return table.concat(t, "\n")
-end
+local hoverText = tipsOf -- every hover of parent's children: titles and lines, a double line "l | r"
 local function fxPlace() local FXf = pc().facts; local p = FXf.__points[#FXf.__points]; return p[3] .. " " .. FXf.__h end
 local function slotTexts()
   local t = {}
@@ -2555,10 +2572,11 @@ T("one_suffix_headline: Resale and what set it; the hover's candidates; Fair val
   eq(F.__h, 44); eq(fxPlace(), "-228 164", "FX under a 44-tall F")
   eq(F.src.__w + F.src.__points[#F.src.__points][4], 726, "F.src ends 10 px inside F")
   local tip = hoverText(F)
-  ok(tip:find("Resale 5g 61s\nThe lowest of:\nestimate 5g 61s (used)\nFair value 5g 61s (Thin evidence).\nEstimate: Mostly other "
-    .. "suffixes of this and similar items", 1, true), "nothing set aside: the short Fair value line: " .. tip)
-  ok(not tip:find("Fair value: what this item usually sells for", 1, true), "Fair value only in the Resale hover")
-  eq(select(2, tip:gsub("\nThe lowest of:\n", "")), 2, "the Resale hover on F.lbl and on F.src: " .. tip)
+  ok(tip:find("Resale | 5g 61s\nLowest of these\nEstimate | 5g 61s  used\nFair value | 5g 61s\nEvidence | Thin\nEstimate built from\n"
+    .. "Other suffixes | ", 1, true), "the estimate alone, used; built mostly from other suffixes: " .. tip)
+  ok(tip:find("\nResale is the lowest of these, rounded down to the silver.\n", 1, true), "nothing set aside: the short note: " .. tip)
+  ok(not tip:find("What this item usually sells for", 1, true), "Fair value only in the Resale hover")
+  eq(select(2, tip:gsub("\nLowest of these\n", "")), 2, "the Resale hover on F.lbl and on F.src: " .. tip)
   -- two Defenders listed: without the cheapest (the one you'd buy) the next copy sets it; one sale too few to cap it
   QF.recordLive(LOFTY, "of the Defender", { 26969, 50000 }, 2)
   sales({ { 0, 52000 } })
@@ -2566,32 +2584,31 @@ T("one_suffix_headline: Resale and what set it; the hover's candidates; Fair val
   eq(P.gf.rTerm, "next"); eq(F.src.__text, "next Defender listed at 5g 00s"); eq(F.value.__tc[1], WHITE, "white again")
   eq(F.value.__text, QF.money(P.goodX.base, "table"))
   tip = hoverText(F)
-  ok(tip:find("1 sale, middle 5g 20s 00c: too few to set Resale on its own (it takes 3 of this item + suffix)\nnext Defender listed, 5g 00s 00c, less 1s (used)\n"
-    .. "estimate " .. QF.money(P.gf.rIn.fair, "table") .. "\nFair value " .. QF.money(P.f.v, "table") .. " (" .. P.f.ev
-    .. " evidence) counts every copy; this estimate leaves out the cheapest, the one you'd buy.", 1, true), "(used) on the term only: " .. tip)
+  ok(tip:find("\nLowest of these\nNext listing, less 1s | 4g 99s  used\nEstimate | " .. tm(P.gf.rIn.fair) .. "\nSale here (1, needs 3) | "
+    .. "5g 20s\nFair value | " .. tm(P.f.v) .. "\nEvidence | " .. P.f.ev .. "\n", 1, true), "used on the term only; low to high: " .. tip)
+  ok(tip:find(" silver. Fair value counts every copy; the estimate leaves out the cheapest, the one you'd buy.\n", 1, true), tip)
   hooked(function(f) if f.rIn then f.rIn.mine = f.rIn.next end end, function()
     plook()
     eq(F.src.__text, "next Defender listed at 5g 00s (yours)")
-    ok(hoverText(F):find("\nnext Defender listed (yours), 5g 00s 00c, less 1s (used)\n", 1, true), hoverText(F))
+    ok(hoverText(F):find("\nNext listing (yours), less 1s | 4g 99s  used\n", 1, true), hoverText(F))
   end)
   hooked(function(f) if f.rIn then f.rIn.mine = f.rIn.next + 10000 end end, function()
     plook()
     eq(F.src.__text, "next Defender listed at 5g 00s", "yours is not the next copy: no (yours)")
-    ok(hoverText(F):find("\nnext Defender listed, 5g 00s 00c, less 1s (used)\n", 1, true), "nor in the hover: " .. hoverText(F))
+    ok(hoverText(F):find("\nNext listing, less 1s | 4g 99s  used\n", 1, true), "nor in the hover: " .. hoverText(F))
   end)
   -- two sales of it: still too few
   sales({ { 0, 52000 }, { -1, 52000 } })
   plook()
-  ok(hoverText(F):find("2 sales, middle 5g 20s 00c: too few to set Resale on its own (it takes 3 of this item + suffix)", 1, true),
-    hoverText(F))
+  ok(hoverText(F):find("\nSales here, middle (2, needs 3) | 5g 20s\n", 1, true), hoverText(F))
   -- three sales of it under the next copy: they set it
   sales({ { 0, 45000 }, { 0, 45000 }, { -1, 46000 } })
   P = plook()
   eq(P.gf.rTerm, "sales"); eq(F.src.__text, "from 3 Defender sales")
-  ok(hoverText(F):find("3 Defender sales, middle 4g 50s 00c (used)\n", 1, true))
+  ok(hoverText(F):find("\nLowest of these\nSales here, middle (3) | 4g 50s  used\n", 1, true), hoverText(F))
   hooked(function(f) if f.rIn then f.rIn.salesFrom = "similar" end end, function()
     plook()
-    ok(hoverText(F):find("\n3 sales on similar items, middle 4g 50s 00c: too few to set Resale on its own", 1, true), hoverText(F))
+    ok(hoverText(F):find("\nSimilar sales, middle (3, not used) | 4g 50s\n", 1, true), hoverText(F))
   end)
   hooked(function(f) if f.j then f.j.rEv = "Solid" end end, function()
     plook()
@@ -2624,8 +2641,8 @@ T("one_suffix_headline: Resale and what set it; the hover's candidates; Fair val
     eq(P.goodX.V, 30000)
     eq(F.value.__text, "3g 00s", "the headline is base (the sale), not r")
     eq(F.src.__text, "last Defender sale on a similar item (" .. os.date("%b %d", (QF.today() - 1) * 86400 + 43200) .. ")")
-    ok(hoverText(F):find("Then the last Defender sale, on a similar item, on " .. os.date("%b %d", (QF.today() - 1) * 86400 + 43200)
-      .. ", 3g 00s 00c, is lower: Resale is 3g 00s.", 1, true))
+    ok(hoverText(F):find("Resale | 3g 00s\nLowest of these\nLast sale, similar item, " .. os.date("%b %d", (QF.today() - 1) * 86400
+      + 43200) .. " | 3g 00s  used\n", 1, true), hoverText(F))
   end)
   judgeable(false) -- the real newest sale and its day (Core.saleEvidence, gearFair's f.j)
   local fine, err = pcall(function()
@@ -2635,8 +2652,8 @@ T("one_suffix_headline: Resale and what set it; the hover's candidates; Fair val
     P = plook()
     ok(P.goodX.V < P.goodX.r, "the sale is under the resale")
     eq(F.src.__text, "last Defender sale (" .. os.date("%b %d", (QF.today() - 2) * 86400 + 43200) .. ")")
-    ok(hoverText(F):find("\nThen the last Defender sale on " .. os.date("%b %d", (QF.today() - 2) * 86400 + 43200) .. ", 3g 00s 00c, "
-      .. "is lower: Resale is 3g 00s.", 1, true), hoverText(F))
+    ok(hoverText(F):find("Resale | 3g 00s\nLowest of these\nLast sale here, " .. os.date("%b %d", (QF.today() - 2) * 86400 + 43200)
+      .. " | 3g 00s  used\n", 1, true), hoverText(F))
   end)
   judgeable(true)
   if not fine then error(err, 0) end
@@ -2646,7 +2663,7 @@ T("one_suffix_headline: Resale and what set it; the hover's candidates; Fair val
     eq(F.value.__text, "No resale value"); eq(pshown(F.none), true); eq(pshown(F.pips), false)
     eq(F.src.__text, "Nothing of the Defender in 3 days")
     eq(F.__h, 58); eq(fxPlace(), "-242 150")
-    ok(not hoverText(F):find("Resale ", 1, true), "no resale: no Resale hover left from the page before")
+    ok(not hoverText(F):find("Resale |", 1, true), "no resale: no Resale hover left from the page before")
   end)
   -- a value but no resale (Core.resale's nil, under 1s): no base, so the no-data words (4); a typed price keeps 0.4.2's chip
   hooked(function(f) if f.j then f.j.r = nil end end, function()
@@ -2656,13 +2673,14 @@ T("one_suffix_headline: Resale and what set it; the hover's candidates; Fair val
     eq(pchip(), "Nothing passes the rule", "a price typed")
     pprice("", "", "")
   end)
-  -- the suffix button: a name cut clear of its arrow is whole in its hover; a whole name is not repeated
-  local function sfxTip() local b = pc().lookup.sfx; b.__scripts.OnEnter(b); return lastCall("GameTooltip:SetText").args[1] end
+  -- the suffix button: a name cut clear of its arrow is whole in its hover, and so is a whole one (docs/V043_SPEC.md 17.5)
+  local function sfxTip() return hoverOf(pc().lookup.sfx) end
+  local note = "\nSends | nothing\nPick the suffix to judge: fair value is priced on that suffix first."
   plook("Lofty Legguards of Shadow Protection")
   eq(pc().lookup.sfx.__text, "of Shadow Prot...")
-  eq(sfxTip(), "of Shadow Protection. Pick the suffix you want to judge: fair value is priced on that suffix first. Sends nothing.")
+  eq(sfxTip(), "Suffix | of Shadow Protection" .. note)
   plook()
-  eq(sfxTip(), "Pick the suffix you want to judge: fair value is priced on that suffix first. Sends nothing.")
+  eq(sfxTip(), "Suffix | of the Defender" .. note)
   -- Any suffix keeps 0.4.2's block
   plook("Lofty Legguards")
   eq(F.lbl.__text, "Fair value"); eq(F.__h, 110); eq(pshown(F.ruler), true); eq(pshown(pc().facts), false)
@@ -2728,7 +2746,7 @@ T("one_suffix_borrowed: the lone listing you'd buy leaves nothing of the suffix:
   plook("Lofty Legguards")
   eq(F.value.__tc[1], WHITE, "Any suffix after a grey Resale: the Fair value white")
   plook()
-  eq(select(2, hoverText(F):gsub("\nThe lowest of:\n", "")), 2, "after Any suffix: the Resale hover on F.src too: " .. hoverText(F))
+  eq(select(2, hoverText(F):gsub("\nLowest of these\n", "")), 2, "after Any suffix: the Resale hover on F.src too: " .. hoverText(F))
 end)
 
 T("one_suffix_facts: Listed, Sold, Competing and You for the Defender", function()
@@ -2856,15 +2874,16 @@ T("one_suffix_facts: Listed, Sold, Competing and You for the Defender", function
       .. os.date("%b %d", last.sellT) .. ")." }
   eq(table.concat(slotTexts(), "\n"), table.concat(want, "\n"))
   local tip = hoverText(pc().facts)
-  ok(tip:find(day2 .. ": 2g 49s 00c, left out", 1, true) and tip:find("Seen sales are paced over the days your scans saw sales", 1, true),
-    "Sold's hover: every sale with its day: " .. tip)
+  ok(tip:find("\n" .. day2 .. ", left out | 2g 49s\n", 1, true) and tip:find("\nSold | 4 seen\nDays your scans saw sales | 3\nPace | "
+    .. "about 1 a day\nYours in 14 days | 1\nYour pace | about 1 every 14 days\n", 1, true), "Sold's hover: every sale with its day: " .. tip)
   ok(tip:find("Others' listings of this item + suffix only. Your own count toward too many copies.", 1, true))
-  ok(tip:find("4g 00s 00c, 6g 00s 00c\nOthers' listings", 1, true), "Listed's hover: every price exact")
-  ok(tip:find(day0 .. ": 5g 70s 00c (yours)\n", 1, true), "Sold's hover: yours marked")
-  local at0, at2 = tip:find(day0 .. ": 3g 00s 00c\n", 1, true), tip:find(day2 .. ": 2g 49s 00c, left out", 1, true)
+  ok(tip:find("Listed | 2 by others\nPrices, cheapest first\n4g 00s, 6g 00s\nChecked | just now\n \nOthers' listings", 1, true),
+    "Listed's hover: every price, cheapest first")
+  ok(tip:find("\nEach sale, newest first\n" .. day0 .. ", yours | 5g 70s\n", 1, true), "Sold's hover: yours marked")
+  local at0, at2 = tip:find("\n" .. day0 .. " | 3g 00s\n", 1, true), tip:find("\n" .. day2 .. ", left out | 2g 49s\n", 1, true)
   ok(at0 and at2 and at0 < at2, "Sold's hover: newest day first")
-  ok(tip:find("Flooded and supply growing in the header also count all suffixes, as a share of all listings, so they can disagree "
-    .. "with this count.", 1, true))
+  ok(tip:find("\nCompeting, all suffixes | 3 by others\nUsually about | needs 3 scan days\n", 1, true), tip)
+  ok(tip:find("Flooded and supply growing in the header count a share of all listings, so they can disagree.", 1, true))
   -- Competing's all-suffix slot against the usual (as SP.crowd): few; crowding's flooded in the warn colour; none at all
   local crowding, WARN = Core.crowding, table.concat({ QF.ui.rgb("e8b45a") }, " ")
   local function crowdSlot()
@@ -2913,21 +2932,24 @@ T("one_suffix_facts: Listed, Sold, Competing and You for the Defender", function
   local day1 = os.date("%b %d", (QF.today() - 1) * 86400 + 43200)
   eq(slotOf("|Left out"), "|Left out: 12g 49s 00c (" .. day1 .. ") · 2g 49s 00c (" .. day2 .. "), under half the middle listing (...",
     "cut before the price, not inside it")
-  ok(hoverText(pc().facts):find("under half the middle listing (30g 00s 00c)", 1, true), "the whole row in its hover")
+  local ht = hoverText(pc().facts)
+  ok(ht:find("\n" .. day1 .. ", left out | 12g 49s\n" .. day2 .. ", left out | 2g 49s\nMiddle listing | 30g 00s\n", 1, true),
+    "the whole row in its hover: " .. ht)
   -- a sale 10 days old still counts: 14 days (2)
   sales({ { -10, 300000 } })
   plook()
   local day10 = os.date("%b %d", (QF.today() - 10) * 86400 + 43200)
-  ok(hoverText(pc().facts):find(day10 .. ": 30g 00s 00c\n", 1, true), "counted 10 days back: " .. hoverText(pc().facts))
+  ok(hoverText(pc().facts):find("\n" .. day10 .. " | 30g 00s\n", 1, true), "counted 10 days back: " .. hoverText(pc().facts))
   -- the similar column's, other suffixes' and Resale hover's shares are the judge's (gf, the cheapest copy left out),
   -- not the page's fair value's (1, 3, 7)
   hooked(function(f, price) f.s0, f.s1 = price and 0.8 or 0.83, price and 0.17 or 0.14 end, function()
     local P = plook()
     eq(pc().listed.share.__text, "17% of the estimate")
-    ok(tipsOf(pc().listed):find("They are 17% of the estimate; ", 1, true), "the similar heading's hover too")
+    ok(tipsOf(pc().listed):find("Similar items | 17% of the estimate\n", 1, true), "the similar heading's hover too")
     ok(pc().listed.others.__text:find("They are 80% of the estimate.", 1, true), pc().listed.others.__text)
-    local est = "\nEstimate: " .. QF.fairSources(P.gf, true)
-    ok(est ~= "\nEstimate: " .. QF.fairSources(P.f, true) and hoverText(pc().fair):find(est, 1, true), "gf's sources: " .. est)
+    local ht = hoverText(pc().fair)
+    ok(P.gf.s0 ~= P.f.s0 and ht:find("\nEstimate built from\nOther suffixes | 80%\n", 1, true)
+      and ht:find("\nSimilar items %([^\n]*| 17%%\n") and not ht:find(" | 83%", 1, true), "gf's shares, not the page's fair value's: " .. ht)
   end)
   hooked(function(f) f.s1 = 0.005 end, function()
     plook()
@@ -3012,9 +3034,9 @@ T("risky_scope: one suffix's Risky says all suffixes for the sell-through reason
   pprice("", "", "")
   local H = pc().head
   plook()
-  eq(H.risky.__shown, true); eq(H.risky.tipText, "Risky: only 13% of its listings sold, over 6 scans (all suffixes)")
+  eq(H.risky.__shown, true); eq(hoverOf(H.risky), "Risky\nListings sold | 13%\nScans | 6\nMeasured over | all suffixes")
   plook("Lofty Legguards")
-  eq(H.risky.tipText, "Risky: only 13% of its listings sold, over 6 scans", "Any suffix: no scope words")
+  eq(hoverOf(H.risky), "Risky\nListings sold | 13%\nScans | 6", "Any suffix: no scope row")
   local name, key = "Lofty Legguards of the Defender", "14928:" .. DEF
   for _ = 1, 2 do
     QF.logEvent({ e = "buy", name = name, key = key, amt = 50000, link = resultLink(LOFTY, SFX_ID["of the Defender"], name) })
@@ -3022,7 +3044,7 @@ T("risky_scope: one suffix's Risky says all suffixes for the sell-through reason
     QF.logEvent({ e = "sold", name = name, amt = 40000 })
   end
   plook()
-  eq(H.risky.tipText, "Risky: you lost money on 2 of 2 flips", "the flips reason is this name's: no scope")
+  eq(hoverOf(H.risky), "Risky\nFlips that lost money | 2 of 2", "the flips reason is this name's: no scope")
   QF.db.h.F[tostring(LOFTY)] = h
   QF.db.log = {}
   QF.fire(QF.onLog, {})
@@ -3074,10 +3096,8 @@ T("price_math_alone: a market gate blocks one suffix: the rule's price math, gre
     local gr, gg, gb = QF.ui.rgb("5fe08f")
     local tc = F.math.__tc
     eq(tc[1], GREY, "grey, as F.src"); ok(not (tc[1] == gr and tc[2] == gg and tc[3] == gb), "not the good buy green")
-    local h = F.mathHover
-    h.__scripts.OnEnter(h)
-    eq(lastCall("GameTooltip:SetText").args[1], "Good buy up to with the market checks left out: the most you can pay at resale "
-      .. "5g 40s and still meet the rule above. Check listings now does not get Buy ready at it.")
+    eq(hoverOf(F.mathHover), "Price math alone | " .. tm(X) .. "\nAt resale | 5g 40s\nGood buy up to with the market checks left out, "
+      .. "still meeting the rule above. Check listings now does not get Buy ready at it.")
     local facts = QF.factsFor -- no vendor bar on the price math (15): an X under 1.25 x the vendor price still shows
     QF.factsFor = function(...) local fx = facts(...); fx.vendor = 40000; return fx end
     P = plook()
@@ -3104,8 +3124,8 @@ T("price_math_alone: a market gate blocks one suffix: the rule's price math, gre
     G.C_CVar.GetCVarBool = letters
     tweak.copies = 1000 -- 51 characters: the Blocked line is cut, and its hover ends with the whole line
     plook()
-    ok(H.line.__text:find("%.%.%.$") and H.lineTip:find("\nBlocked: too many copies listed: 1000 (at most 19).", 1, true),
-      tostring(H.lineTip))
+    local lt, whole = hoverOf(over(H.line)), "\nBlocked: too many copies listed: 1000 (at most 19)."
+    ok(H.line.__text:find("%.%.%.$") and lt:sub(-#whole) == whole, "the whole line last in its hover: " .. lt)
     -- with a price typed: the page's Good buy up to is the typed one's; the line stays
     tweak.copyCap = nil
     tweak.copies = 3
@@ -3142,7 +3162,10 @@ T("price_math_alone: a market gate blocks one suffix: the rule's price math, gre
     QF.fairSources = function() return ("mostly similar items "):rep(7) end -- the whole text over 2 x 700 px, under 3
     plook()
     local b = F.borrow.__text
-    ok(b:find("%.%.%.$") and #plain(b) * 6.6 <= 1400 and F.borrowTip, "cut to 2 lines, the whole text in its hover: " .. b)
+    local bt = hoverOf(F.borrowHover)
+    ok(b:find("%.%.%.$") and #plain(b) * 6.6 <= 1400 and bt:find("^The only one listed by others | 2g 69s\nEstimate built from\n"),
+      "cut to 2 lines, what it says in its hover: " .. b .. " / " .. bt)
+    ok(bt:find("\nNothing of the Defender is left to price it by, so the estimate is borrowed.$"), bt)
     QF.fairSources = function(_, long) return long and ("mostly similar items "):rep(7) or "short sources" end
     plook()
     ok(F.borrow.__text:find("borrowed: short sources.", 1, true), "over 2 x 700 px: the short form first: " .. F.borrow.__text)
@@ -3196,6 +3219,338 @@ T("price_math_alone: a market gate blocks one suffix: the rule's price math, gre
   clearLive()
   plook()
   if not fine then error(err, 0) end
+end)
+
+-- docs/V043_SPEC.md 17.7: the Resale hover's rows, money, notes, stale state and widths
+local function resaleRows() return tipRows(over(pc().fair.lbl)) end
+local function rowList(rows, from, to) -- rows from..to as text, "l | r" for a pair
+  local t = {}
+  for i = from, math.min(to, #rows) do local r = rows[i]; t[#t + 1] = r.kind == "D" and (r.l .. " | " .. r.r) or r.l end
+  return table.concat(t, "\n")
+end
+local function rowOfText(rows, l) for i, r in ipairs(rows) do if r.l == l then return r, i end end end
+
+T("hover_resale_order: candidates low to high, the used one green and first; not used grey and last; layers by share", function()
+  clearLive()
+  pprice("", "", "")
+  QF.recordLive(LOFTY, "of the Defender", { 26969, 50000 }, 2) -- the cheapest set aside: a second note sentence
+  local function rin(t) return function(f) if f.rIn then for k, v in pairs(t) do f.rIn[k] = v end end; for k, v in pairs(t.f or {}) do f[k] = v end end end
+  -- the Tiger: Sales used and first, then Estimate, then Next
+  hooked(rin({ fair = 39000, sale = 33500, ns = 3, salesFrom = "item", next = 62500, mine = false, f = { rTerm = "sales" } }), function()
+    plook()
+    local rows = resaleRows()
+    eq(rowList(rows, 2, 5), "Lowest of these\nSales here, middle (3) | 3g 35s  used\nEstimate | 3g 90s\nNext listing, less 1s | 6g 24s")
+    eq(rows[3].lc .. " " .. rows[3].rc .. " " .. rows[4].lc .. " " .. rows[4].rc, PLUS .. " " .. PLUS .. " " .. WHITE_HEX .. " " .. WHITE_HEX,
+      "the used row green both sides, the rest white")
+    eq(rows[2].lc, GOLD, "a gold header")
+    eq(rows[1].kind .. " " .. rows[1].lc, "D " .. GOLD, "the title: Resale and its value, gold")
+  end)
+  -- yours next; a tie: the used one first, then Estimate, Sales, Next
+  hooked(rin({ fair = 49900, sale = 52000, ns = 3, salesFrom = "item", next = 50000, mine = 50000, f = { rTerm = "next" } }), function()
+    plook()
+    eq(rowList(resaleRows(), 2, 5), "Lowest of these\nNext listing (yours), less 1s | 4g 99s  used\nEstimate | 4g 99s\n"
+      .. "Sales here, middle (3) | 5g 20s", "a tie: the used one first")
+  end)
+  hooked(rin({ fair = 49900, sale = 49900, ns = 4, salesFrom = "item", next = 50000, mine = false, f = { rTerm = "fair" } }), function()
+    plook()
+    eq(rowList(resaleRows(), 3, 5), "Estimate | 4g 99s  used\nSales here, middle (4) | 4g 99s\nNext listing, less 1s | 4g 99s",
+      "a three-way tie: used, then Sales, then Next")
+  end)
+  -- not used: after the candidates even when lower, grey both sides
+  hooked(rin({ fair = 39000, sale = 10000, ns = 2, salesFrom = "item", next = 62500, mine = false, f = { rTerm = "fair" } }), function()
+    plook()
+    local rows = resaleRows()
+    eq(rowList(rows, 3, 6), "Estimate | 3g 90s  used\nNext listing, less 1s | 6g 24s\nSales here, middle (2, needs 3) | 1g 00s\nFair value | "
+      .. tm(PS().f.v), "a sale too few: after the candidates, before Fair value")
+    eq(rows[5].lc .. " " .. rows[5].rc, SEC .. " " .. SEC, "not used: grey")
+  end)
+  hooked(rin({ fair = 39000, sale = 13100, ns = 1, salesFrom = "similar", next = 62500, mine = false, f = { rTerm = "fair" } }), function()
+    plook()
+    ok(rowOfText(resaleRows(), "Similar sale (1, not used)"), rowList(resaleRows(), 1, 20))
+  end)
+  -- a newer sale under the resale (on a similar item) is used over the term's
+  hooked(function(f)
+    rin({ fair = 56100, next = 62500, mine = false, ns = false, f = { rTerm = "fair" } })(f)
+    if f.j then f.j.newest, f.j.newestDay, f.j.newestSim = 20000, QF.today() - 1, true end
+  end, function()
+    plook()
+    local rows = resaleRows()
+    eq(rowList(rows, 1, 5), "Resale | 2g 00s\nLowest of these\nLast sale, similar item, " .. os.date("%b %d", (QF.today() - 1) * 86400 + 43200)
+      .. " | 2g 00s  used\nEstimate | 5g 61s\nNext listing, less 1s | 6g 24s")
+    eq(rows[4].lc, WHITE_HEX, "the estimate white: the sale set it")
+  end)
+  -- the layers by share, the main one on a tie; Fair value from the page's value, not the estimate's
+  hooked(function(f, price)
+    f.layer, f.s2, f.s1, f.s0 = "similar", 0.09, 0.81, 0.10
+    if not price then f.v = f.v and f.v + 1234 end
+  end, function()
+    local P = plook()
+    local rows = resaleRows()
+    local _, at = rowOfText(rows, "Estimate built from")
+    eq(rows[at + 1].l .. " | " .. rows[at + 1].r, "Similar items (" .. P.gf.nsim .. (P.gf.simRange and (", " .. P.gf.simRange) or "")
+      .. ") | 81%")
+    eq(rowList(rows, at + 2, at + 3), "Other suffixes | 10%\nThis item | 9%", "largest share first")
+    ok(P.f.v ~= P.gf.v and rowOfText(rows, "Fair value").r == tm(P.f.v), "Fair value: the page's, not the estimate's")
+    ok(rows[#rows].l:find(" Fair value counts every copy; the estimate leaves out the cheapest, the one you'd buy.$"), rows[#rows].l)
+    pprice("2", "00", "00", true)
+    rows = resaleRows()
+    eq(rows[#rows].l, "Resale is the lowest of these, rounded down to the silver.", "a typed price: the second sentence goes")
+    pprice("", "", "")
+  end)
+  -- borrowed: the title's value grey
+  clearLive()
+  plook()
+  eq(resaleRows()[1].rc, SEC, "borrowed: grey, as the page's value")
+  QF.recordLive(LOFTY, "of the Defender", { 26969, 50000 }, 2)
+  plook()
+  eq(resaleRows()[1].rc, WHITE_HEX, "the next copy's: white")
+  clearLive()
+end)
+
+T("hover_money: the page's money in every hover: from 1g no copper, under 1g copper, from 100g whole gold", function()
+  clearLive()
+  pprice("", "", "")
+  QF.recordLive(LOFTY, "of the Defender", { 4412, 26969, 1500000 }, 3)
+  sales({ { 0, 1500000 }, { 0, 4412 }, { -1, 26969 } })
+  hooked(function(f)
+    if f.rIn then f.rIn.fair, f.rIn.next, f.rIn.mine, f.rIn.sale, f.rIn.ns, f.rIn.salesFrom = 1500000, 4512, false, 52012, 3, "item" end
+    f.rTerm = "next"
+  end, function()
+    plook()
+    local rows = resaleRows()
+    eq(rowOfText(rows, "Estimate").r, "150g", "100g or more: whole gold")
+    eq(rowOfText(rows, "Next listing, less 1s").r, "44s 12c  used", "under 1g: silver and copper")
+    eq(rowOfText(rows, "Sales here, middle (3)").r, "5g 20s", "from 1g: no copper")
+    local all = hoverText(pc().fair) .. "\n" .. hoverText(pc().facts) .. "\n" .. tipsOf(pc().listed)
+    ok(all:find("\nPrices, cheapest first\n44s 12c, 2g 69s, 150g\n", 1, true), "Listed: " .. all)
+    local d0, d1 = os.date("%b %d", QF.today() * 86400 + 43200), os.date("%b %d", (QF.today() - 1) * 86400 + 43200)
+    ok(all:find("\n" .. d0 .. " | 150g\n", 1, true) and all:find("\n" .. d0 .. ", left out | 44s 12c\n", 1, true)
+      and all:find("\n" .. d1 .. " | 2g 69s\n", 1, true), "Sold: " .. all)
+    ok(not all:find("%d+g %d+s %d+c"), "no copper from 1g anywhere: " .. all)
+  end)
+  QF.db.sales.F[tostring(LOFTY)] = nil
+  QF.fire(QF.onScanDone)
+  clearLive()
+end)
+
+T("hover_listed_order: one suffix on two link parts (each sorted in the scan): Listed's prices cheapest first", function()
+  clearLive()
+  pprice("", "", "")
+  local hk, s0 = tostring(LOFTY), QF.db.snap.F.i[tostring(LOFTY)]
+  local g = Core.snapDecode(s0)
+  g.b90001, g.b90002 = { 30000 * 4, 90000 * 4 }, { 50000 * 4 }
+  for _, part in ipairs({ "b90001", "b90002" }) do QF.learnSuffix("Lofty Legguards of the Defender", "Lofty Legguards", nil, hk .. ":" .. part) end
+  QF.db.snap.F.i[hk] = Core.snapEncode(g)
+  QF.fairChanged()
+  plook()
+  local t = tipsOf(pc().facts)
+  ok(t:find("Listed | 3 by others\nPrices, cheapest first\n3g 00s, 5g 00s, 9g 00s\n", 1, true), "Listed: " .. t)
+  QF.db.snap.F.i[hk] = s0
+  QF.fairChanged()
+end)
+
+local function chars(s) return #plain((s or ""):gsub("|T.-|t", "##")) end -- PriceUI's chars(): a coin icon counts 2
+local function kindOf(r) -- T, D, H (gold header), W (white wrapped), N (grey note), G (gap), hint
+  if r.kind ~= "L" then return r.kind end
+  if r.l:find("^Right%-click") then return "hint" end
+  if r.l == " " then return "G" end
+  if r.lc == GOLD and not r.wrap then return "H" end
+  if r.lc == SEC and r.wrap then return "N" end
+  if r.lc == WHITE_HEX and r.wrap then return "W" end
+  return "?"
+end
+local function pageHovers() -- every shown hover under Price check, its rows
+  local t = {}
+  for _, f in ipairs(frames) do
+    if f.__scripts.OnEnter and under(f, pc()) and pshown(f) then
+      local rows = tipRows(f)
+      if #rows > 0 then t[#t + 1] = rows end
+    end
+  end
+  return t
+end
+local function eachState(fn) -- E O A N G Pt (inventory.md), and one suffix with a price and blocked: fn(name, hovers)
+  clearLive()
+  pprice("", "", "")
+  penter("")
+  fn("E", pageHovers())
+  QF.recordLive(LOFTY, "of the Defender", { 26969, 50000 }, 2)
+  sales({ { 0, 52000 }, { -1, 4412 }, { -2, 1500000 } })
+  plook()
+  fn("O", pageHovers())
+  pprice("2", "00", "00", true)
+  fn("O, a price", pageHovers())
+  pprice("", "", "")
+  local supply = QF.supplyOf
+  QF.supplyOf = function() return { known = true, ratio = 2 }, { floorR = 0.5 } end
+  hooked(function(f) if f.j then f.j.copies = 3 end end, function() plook(); fn("O, blocked", pageHovers()) end)
+  QF.supplyOf = supply
+  plook("Lofty Legguards")
+  fn("A", pageHovers())
+  plook("Plain Boots")
+  fn("N", pageHovers())
+  local GOODS = 118
+  W.items[GOODS] = W.items[GOODS] or { name = "Minor Healing Potion", vendor = 1, ilvl = 5, req = 1 }
+  QF.db.names[GOODS] = "Minor Healing Potion"
+  QF.db.snap.F.i[tostring(GOODS)] = Core.snapEncode({ ["0"] = { 500 * 4 + 2, 600 * 4 + 2 } })
+  QF.fairChanged()
+  penter("Minor Healing Potion")
+  fn("G", pageHovers())
+  QF.db.snap.F.i["p:1234"] = Core.snapEncode({ ["0"] = { 40000 * 4 + 2, 50000 * 4 + 2, 60000 * 4 + 2, 70000 * 4 + 2 } })
+  QF.db.h.F["p:1234"] = Core.encode({ pt(QF.today() - 1, 50000), pt(QF.today(), 40000) })
+  QF.fairChanged()
+  QF.showPrice({ key = "p:1234", name = "Some Pet" })
+  fn("Pt", pageHovers())
+  QF.db.snap.F.i["p:1234"], QF.db.h.F["p:1234"] = nil, nil
+  QF.db.sales.F[tostring(LOFTY)] = nil
+  QF.fire(QF.onScanDone)
+  clearLive()
+  penter("Lofty Legguards of the Defender")
+end
+
+T("hover_check_ready: Check listings now's hover: Buy gets ready at the good price; blocked with no price typed, not ready", function()
+  local seen, good = {}, nil
+  eachState(function(state)
+    if state == "O" or state == "O, blocked" then
+      seen[#seen + 1] = state .. ": " .. (hoverOf(pc().check):match("\n(Buy[^\n]*)") or "none")
+      if state == "O" then good = PS().good end
+    end
+  end)
+  ok(good and good > 0, "O passes")
+  eq(table.concat(seen, "; "), "O: Buy ready in Snipe up to | " .. tm(good or 0) .. "; "
+    .. "O, blocked: Buy | not ready: no price passes your rule", "the Buy line")
+end)
+
+T("hover_notes_last: in every state each hover's note is last but the hint, one at most, a gap before it under a header", function()
+  local seen = 0
+  eachState(function(state, hovers)
+    ok(#hovers > 0, state .. ": hovers")
+    for _, rows in ipairs(hovers) do
+      seen = seen + 1
+      local kinds, n, h = {}, 0, false
+      for i, r in ipairs(rows) do
+        kinds[i] = kindOf(r)
+        if kinds[i] == "N" then n = n + 1 elseif kinds[i] == "H" then h = true end
+      end
+      local k = table.concat(kinds, " ")
+      local where = state .. ": [" .. k .. "] " .. rowsText(rows)
+      ok(not k:find("?", 1, true), "every line a known kind: " .. where)
+      ok(n <= 1, "one note at most: " .. where)
+      for i = 1, #kinds - 1 do ok(kinds[i] ~= "hint", "the hint last: " .. where) end
+      local last = kinds[#kinds] == "hint" and #kinds - 1 or #kinds
+      if n == 1 then ok(kinds[last] == "N", "the note after every other line: " .. where) end
+      if n == 1 and h then ok(kinds[last - 1] == "G", "a gap before the note under a gold header: " .. where) end
+      for i = 1, last do if kinds[i] == "G" then ok(i == last - 1 and kinds[last] == "N", "a gap only before the note: " .. where) end end
+    end
+  end)
+  ok(seen > 60, "hovers checked: " .. seen)
+end)
+
+T("hover_width: every double line within 46 characters, every title pair within 40; a long rule name cut", function()
+  local widest, at = 0, ""
+  eachState(function(state, hovers)
+    for _, rows in ipairs(hovers) do
+      for i, r in ipairs(rows) do
+        if r.kind == "D" then
+          local n, max = chars(r.l .. r.r), (i == 1 and r.lc == GOLD) and 40 or 46
+          ok(n <= max, state .. ": " .. r.l .. " | " .. r.r .. " is " .. n .. " characters")
+          if n > widest then widest, at = n, r.l .. " | " .. r.r end
+        end
+      end
+    end
+  end)
+  ok(widest > 30, "the widest: " .. at)
+  local searches, long = QF.db.searches, {}
+  for k, v in pairs(PLATE) do long[k] = v end
+  long.name = ("Plate legs of any suffix at all "):rep(2) -- 64 characters
+  QF.db.searches = { long }
+  plook()
+  local r = tipRows(over(pc().head.rule))[1]
+  QF.db.searches = searches
+  plook()
+  ok(r.l == "Rule" and r.r:find("^Plate legs of any suffix") and r.r:find("%.%.%.$") and chars(r.l .. r.r) <= 40,
+    "the name cut in the Rule title: " .. r.r .. " (" .. chars(r.l .. r.r) .. ")")
+end)
+
+T("hover_stale: each hover from its own page: no Resale left, no Also failing on Any suffix, its own sales, its own history", function()
+  clearLive()
+  pprice("", "", "")
+  plook()
+  ok(hoverOf(over(pc().fair.lbl)):find("^Resale | "), "a resale: its hover")
+  hooked(function(f) f.v = nil end, function()
+    plook()
+    eq(hoverOf(over(pc().fair.lbl)), "", "no resale after a resale: no hover")
+  end)
+  -- Any suffix after a one-suffix page blocked by two checks
+  local supply = QF.supplyOf
+  QF.supplyOf = function() return { known = true }, { floorR = 0.5 } end
+  hooked(function(f) if f.j then f.j.copies = 3 end end, function()
+    plook()
+    ok(hoverOf(over(pc().head.line)):find("\nAlso failing\n", 1, true), "blocked twice: Also failing")
+    plook("Lofty Legguards")
+    local lt = hoverOf(over(pc().head.line))
+    ok(not lt:find("Also failing", 1, true) and lt:find("^Profit | "), "Any suffix: its own line's hover: " .. lt)
+  end)
+  QF.supplyOf = supply
+  -- a second key's Sold hover: its own sales only
+  sales({ { 0, 52000 }, { -1, 48000 } })
+  plook()
+  local function soldTip()
+    for _, s in ipairs(pc().facts.slots) do if pshown(s.val) and s.lbl.__text == "Sold" then return hoverOf(s.hov) end end
+  end
+  ok(soldTip():find("\nEach sale, newest first\n", 1, true), "the Defender's sales: " .. soldTip())
+  plook("Lofty Legguards of Magic")
+  local st = soldTip()
+  ok(not st:find("Each sale", 1, true) and not st:find("5g 20s", 1, true), "Magic: none of the Defender's: " .. st)
+  QF.db.sales.F[tostring(LOFTY)] = nil
+  QF.fire(QF.onScanDone)
+  -- the You row and the Your history line: one builder, each page its own
+  local name, key = "Lofty Legguards of the Defender", "14928:" .. DEF
+  QF.logEvent({ e = "buy", name = name, key = key, amt = 20000, link = resultLink(LOFTY, SFX_ID["of the Defender"], name) })
+  QF.logEvent({ e = "post", name = name, key = key, amt = 40000, dep = 0 })
+  QF.logEvent({ e = "sold", name = name, amt = 40000 })
+  local function youTip()
+    for _, s in ipairs(pc().facts.slots) do if pshown(s.val) and s.lbl.__text == "You" then return hoverOf(s.hov) end end
+  end
+  plook()
+  ok(youTip():find("^Your history | 1 finished flip\n"), youTip())
+  plook("Lofty Legguards of Magic")
+  eq(youTip(), "Your history | no finished flips yet", "another suffix: none of the Defender's")
+  plook("Lofty Legguards")
+  ok(hoverOf(pc().listed.historyHover):find("^Your history | 1 finished flip\n"), "Any suffix: every suffix's flips")
+  QF.db.log = {}
+  QF.fire(QF.onLog, {})
+  plook("Lofty Legguards")
+  eq(hoverOf(pc().listed.historyHover), "Your history | no finished flips yet", "the line's hover after the log is cleared")
+  plook()
+  clearLive()
+end)
+
+T("ruler_hovers: Price check's own on its ruler (Snipe's detail strip keeps 0.4.2's): each zone its band and range, the bracket the typical range", function()
+  clearLive()
+  pprice("", "", "")
+  local P = plook("Lofty Legguards")
+  local R = pc().fair.ruler
+  local zt = {}
+  for _, z in ipairs(R.zones) do if pshown(z) then zt[#zt + 1] = hoverOf(z) end end
+  eq(table.concat(zt, "\n"), "Very low | under 50% of fair value\nLow | 50-80% of fair value\nFair | 80-110% of fair value\n"
+    .. "High | 110-150% of fair value\nVery high | over 150% of fair value", "each zone: its band, its range")
+  eq(tipRows(R.zones[1])[1].kind, "D", "a label and its value, not a sentence")
+  hooked(function(f) f.p25, f.p75 = 62100, 79900 end, function()
+    plook("Lofty Legguards")
+    eq(pshown(R.bracket), true)
+    eq(hoverOf(R.bracket), "Typical | 6g 21s-7g 99s\nThe middle half of your suffix's values: similar items' and this item's own "
+      .. "listings.")
+  end)
+  local others = 0 -- Snipe's detail strip: its own ruler, UI.lua's widget as 0.4.2
+  for _, f in ipairs(frames) do
+    if f ~= R and f.zones and f.bracket and f.zones[1] and f.zones[1].tipText then
+      others = others + 1
+      ok(not under(f, pc()), "the other ruler is not Price check's")
+      eq(hoverOf(f.zones[1]), f.zones[1].tipText, "a string as 0.4.2")
+    end
+  end
+  ok(others > 0, "Snipe's ruler drawn")
 end)
 
 T("price check: refreshes create no frames; the Plate world restored", function()

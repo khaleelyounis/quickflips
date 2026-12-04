@@ -1696,7 +1696,10 @@ T("price check: Check listings now is one item search on the suffix's exact key,
   click(pc().check)
   answer({ res(LOFTY, "of the Beast", 15000), res(LOFTY, "of the Defender", 26000) })
   eq(QF.snipe.target and QF.snipe.target.buyout, 26000, "armed on the Defender")
-  eq(plain(pc().status.__text), "Checked: Buy is ready in Snipe at 2g 60s 00c.")
+  -- the exact answer is the Defender's newest look (docs/V043_SPEC.md 8): the page's value counts the listing, so the
+  -- status says what it was judged on, as after an every-suffix answer
+  eq(PS().f.key and PS().f.key.n, 1, "the fair value read again, with the answer's Defender"); eq(PS().f.key.scan, nil)
+  eq(plain(pc().status.__text), "Checked: Buy is ready in Snipe at 2g 60s 00c: resale 5g 61s without it.")
   QF.snipe.target = nil
   -- Any suffix: the cleared key the Sell tab's way, every suffix in one answer
   local q0, s0 = count("C_AuctionHouse.SendSearchQuery"), count("C_AuctionHouse.SendSellSearchQuery")

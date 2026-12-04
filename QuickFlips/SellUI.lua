@@ -1814,6 +1814,7 @@ end
 
 -- Every item search, ours or Blizzard's: the lowest other listing and the count (Your auctions); a generic key's
 -- results (QF.everyListing) are every live listing of that item, all suffixes, yours marked (Check this item now).
+-- Every answer, an exact key's too, is its suffixes' newest look in db.live (docs/V043_SPEC.md 8).
 function ev.ITEM_SEARCH_RESULTS_UPDATED(itemKey)
   local low, n, list = nil, 0, {}
   for i = 1, C_AuctionHouse.GetNumItemSearchResults(itemKey) do
@@ -1829,14 +1830,14 @@ function ev.ITEM_SEARCH_RESULTS_UPDATED(itemKey)
   end
   local ks = Core.itemKeyString(itemKey)
   S.lows[ks] = { low = low, n = n, t = QF.now() }
+  local by = {} -- each suffix's others' prices: that key's newest look, for the fair value (23.3)
+  for _, e in ipairs(list) do
+    local name = e.part == "0" and "0" or e.sfx
+    if name and not e.mine then by[name] = by[name] or {}; table.insert(by[name], e.p) end
+  end
+  for name, ps in pairs(by) do QF.recordLive(itemKey.itemID, name, ps, #ps) end
   if QF.everyListing(itemKey) then
     S.liveItem[itemKey.itemID] = { at = QF.now(), list = list }
-    local by = {} -- each suffix's others' prices: that key's newest look, for the fair value (23.3)
-    for _, e in ipairs(list) do
-      local name = e.part == "0" and "0" or e.sfx
-      if name and not e.mine then by[name] = by[name] or {}; table.insert(by[name], e.p) end
-    end
-    for name, ps in pairs(by) do QF.recordLive(itemKey.itemID, name, ps, #ps) end
     -- answered (21.3), also by the button's search while it waits; a later answer also clears the last-scan words
     for _, a in pairs(S.auto) do if a.row.id == itemKey.itemID and (a.stale or a.kind == "item") then autoEnd(a, true) end end
   end

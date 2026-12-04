@@ -3979,6 +3979,49 @@ T("23: Sell's answers into db.live, nothing sent: a browse row (one price, its c
   reset()
 end)
 
+-- A one-suffix check stays (docs/V043_SPEC.md 8): an exact key's answer is its suffix's newest look in db.live too.
+T("exact_answer_recorded: an exact key's answer into db.live, its suffix only, QF.onLive once; every listing as before; none found writes nothing", function()
+  reset()
+  QF.db.live.F = {}
+  QF.db.sfxId[777] = "of the Defender"
+  local fired = {}
+  QF.onLive(function(id) fired[#fired + 1] = id end)
+  local function answer(k, rows)
+    W.search = rows
+    local n0 = #calls
+    fire("ITEM_SEARCH_RESULTS_UPDATED", k)
+    W.search = {}
+    for i = n0 + 1, #calls do ok(not calls[i].name:find("^C_AuctionHouse%.Send"), "the answer sent " .. calls[i].name) end
+  end
+  local function row(id, p, sfx, mine)
+    return { auctionID = id, buyoutAmount = p, quantity = 1, timeLeft = 2, itemLink = NB.link(10128, sfx), containsOwnerItem = mine }
+  end
+  local exact = { itemID = 10128, itemLevel = 49, itemSuffix = 777, battlePetSpeciesID = 0 }
+  answer(exact, { row(801, 70100, "of the Defender"), row(802, 70200, "of the Defender"), row(803, 60000, "of the Defender", true) })
+  eq(QF.db.live.F["10128"]["of the Defender"], W.time .. ":2:70100,70200", "its others' prices, yours out")
+  eq(#fired, 1, "QF.onLive once"); eq(fired[1], 10128)
+  eq(S.liveItem[10128], nil, "an exact key's answer is not every listing")
+  local f = select(5, realMarket(QF.keyFromLink(SIX[3].link), 10128))
+  eq(f.key.n, 2, "the real model reads it"); eq(f.key.scan, nil)
+  -- every listing: each suffix, and the item's live set, as before
+  answer({ itemID = 10128, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 },
+    { row(811, 71000, "of the Defender"), row(812, 99000, "of the Champion") })
+  eq(QF.db.live.F["10128"]["of the Defender"], W.time .. ":1:71000"); eq(QF.db.live.F["10128"]["of the Champion"], W.time .. ":1:99000")
+  eq(#fired, 3, "one per suffix"); eq(#S.liveItem[10128].list, 2)
+  -- none found: nothing written (recordLive refuses an empty list); the key's low says none
+  QF.db.live.F, S.liveItem = {}, {}
+  answer(exact, { row(821, 50000, "of the Defender", true) })
+  eq(QF.db.live.F["10128"], nil, "only yours: nothing recorded"); eq(#fired, 3)
+  local lo = S.lows[Core.itemKeyString(exact)]
+  eq(lo.n, 0); eq(lo.low, nil); eq(lo.t, W.time)
+  table.remove(QF.onLive)
+  QF.db.live.F = {}
+  QF.fairChanged()
+  S.liveItem, S.live = {}, {}
+  eq(#violations, 0, table.concat(violations, "; "))
+  reset()
+end)
+
 -- The price fix (ledger 214-217, spec 22): the screenshot's numbers on Revenant Chestplate "of the Defender" (fair
 -- 12g 83s here), Check nearby now answering 3 of it from 6g 83s and Overlord's Chestplate with the suffix at 11g 37s 99c.
 T("214-217: this exact item listed sets Suggested and Quick; the reasons; 'N listed, from'; the marker; the header; copper", function()

@@ -1217,7 +1217,7 @@ M.Show(AH)
 fire("AUCTION_HOUSE_SHOW")
 local st = QF.snipe
 -- Snipe row entries as Sniper.lua builds them; f: a fair value (Some unless ev says) with its layers (wm / wo / ns
--- and the detail strip's vm / vo / vs / lo / hi / p25 / p75 / range) and the judge's (r, newest, copies, depth, ratio:
+-- and the detail strip's vm / vo / vs / lo / hi / p25 / p75 / range) and the judge's (r, newest, copies, ratio:
 -- the d0 supply); x: the row's facts (grouped, reading: before the market memo)
 local function row(id, price, f, x)
   x = x or {}
@@ -1251,7 +1251,7 @@ local function row(id, price, f, x)
       local r, term = ns.Core.resale(df.rIn)
       df.r, df.rTerm, df.rEv = f.r == nil and r or f.r or nil, term, f.rEv or df.ev
       df.j = { r = df.r, rEv = df.rEv, newest = f.newest ~= false and (f.newest or df.r) or nil, q = it[2], cls = "good",
-        depth = f.depth or 1, copies = f.copies or 1, hk = tostring(id) }
+        copies = f.copies or 1, hk = tostring(id) }
     end
     d.v = ns.Core.verdict(price, d.f, QF.ruleOf(d.search), { cut = 0.05, deposit = x.deposit or 100, str = 0.5, vendor = x.vendor,
       nosfx = d.f.name == "?", m = { ready = not x.reading, fresh = true, s0 = { known = true, ratio = f.ratio }, s1 = {} } })
@@ -1381,7 +1381,7 @@ local GATED = {
   row(9203, 9000, { v = 50000, wm = 5, wo = 3 }, { slot = "Hands", req = 45, ilvl = 50, inv = 10 }),
   row(9204, 9500, { v = 48100, wm = 6, wo = 3 }, { slot = "Shoulder", req = 45, ilvl = 50, inv = 3, grouped = true }),
   row(9206, 20000, { v = 67200, wm = 4, newest = false }, { slot = "Legs", req = 49, inv = 7 }),
-  row(9201, 30000, { v = 117900, wm = 4, wo = 4, copies = 3, depth = 5 }, { slot = "Legs", req = 57, ilvl = 62, inv = 7 }),
+  row(9201, 30000, { v = 117900, wm = 4, wo = 4, copies = 3 }, { slot = "Legs", req = 57, ilvl = 62, inv = 7 }),
   row(9207, 20000, { v = 39900, wm = 5, wo = 4, ratio = 1.5 }, { slot = "Head", req = 51, inv = 1 }),
   row(9208, 40000, { v = 47100, wm = 5, wo = 3 }, { slot = "Shoulder", req = 56, inv = 3 }),
 }
@@ -1393,8 +1393,8 @@ local function gated(t)
   snipe(o)
 end
 state("snipe_gate_rows", function() gated() end)
-state("snipe_gate_long", function() -- the longest long forms in the verdict line: too many listed, then no sale
-  gated({ opened = row(9201, 30000, { v = 117900, wm = 4, wo = 4, copies = 99, depth = 999 }, { slot = "Legs", req = 57, ilvl = 62, inv = 7 }) })
+state("snipe_gate_long", function() -- the longest long forms in the verdict line: too many copies listed, then no sale
+  gated({ opened = row(9201, 30000, { v = 117900, wm = 4, wo = 4, copies = 999 }, { slot = "Legs", req = 57, ilvl = 62, inv = 7 }) })
 end)
 state("snipe_gate_long_evidence", function()
   gated({ opened = row(9206, 20000, { v = 67200, wm = 4, newest = false }, { slot = "Legs", req = 49, inv = 7 }) })
@@ -2080,7 +2080,7 @@ do
     -- the one judge, as judgeName runs it: a sale at the resale unless t.newest says (false: none), one copy listed
     -- unless t.copies, the market known and the item's supply ratio as its d0 flood measure
     local j = { r = e.r, rEv = e.rEv, newest = t.newest ~= false and (t.newest or e.r) or nil, q = e.q, cls = e.cls,
-      depth = e.n, copies = t.copies or 1, lo1 = e.p, lo2 = e.p2 }
+      copies = t.copies or 1, lo1 = e.p, lo2 = e.p2 }
     local o = { cut = 0.05, deposit = e.dep, str = 0.5, vendor = e.vendor,
       m = { ready = true, fresh = true, s0 = { known = true, ratio = e.ratio }, s1 = {} } }
     e.gain = Core.profit(0, e.v, o)
@@ -2292,7 +2292,8 @@ do
   state("explore_steals_none_left", explore(function(p) -- the longest body: every gate and the Rare and Epic line
     box(p.atMost, "1")
     local L = X.L
-    L.under, L.left, L.gates, L.rare, L.rareSteals = 507, {}, { vendor = 154, suffix = 28, unknown = 19, flooded = 94, evidence = 1, price = 200, profit = 12 }, 35, 0
+    L.under, L.left, L.gates, L.rare, L.rareSteals = 507, {}, { vendor = 154, suffix = 28, unknown = 19, listed = 9, flooded = 85,
+      evidence = 1, price = 200, profit = 12 }, 35, 0
     for i = 1, 507 do L.left[i] = entries[8] end
     redraw()
   end))

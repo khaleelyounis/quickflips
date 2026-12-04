@@ -2445,7 +2445,7 @@ T("two scans with a post made between them: the fair value after the second leav
   for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = nil, nil end
 end)
 
-T("market_memo and keysOf_depth: the memo after a scan, d1 the newest scanned day before d0; depth, lo1, lo2 and copies", function()
+T("market_memo and keysOf: lo1, lo2 and copies; the memo after a scan, d1 the newest scanned day before d0", function()
   local meds = { [60000] = { req = 50 } }
   for i = 1, 3 do meds[60000 + i] = { req = 50, p = 100000 } end
   local P = plateWorld(meds)
@@ -2466,11 +2466,11 @@ T("market_memo and keysOf_depth: the memo after a scan, d1 the newest scanned da
   eq(s0.known, true); eq(s1.known, true)
   eq(QF.marketReady("F"), true)
   local f = QF.fair("60001", 60001, QF.ctx(), 30000, QF.factsFor(60001))
-  eq(f.j.depth, 3, "every listing of the item"); eq(f.j.lo1, 30000); eq(f.j.lo2, 31000); eq(f.j.copies, 3)
+  eq(f.j.depth, nil, "no depth (V043 G)"); eq(f.j.lo1, 30000); eq(f.j.lo2, 31000); eq(f.j.copies, 3)
   for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = nil, nil end
 end)
 
-T("the judge's facts on the real Data path: reading, pets in the memo, depth / lo2 / copies with yours, n7's and n14's windows, a suffix's cap, S-own", function()
+T("the judge's facts on the real Data path: reading, pets in the memo, lo2 / copies with yours, n7's and n14's windows, a suffix's cap, S-own", function()
   local meds = { [60000] = { req = 50 } }
   for i = 1, 3 do meds[60000 + i] = { req = 50, p = 100000 } end
   local P = plateWorld(meds)
@@ -2514,7 +2514,7 @@ T("the judge's facts on the real Data path: reading, pets in the memo, depth / l
   QF.db.sales.F["p:1234"] = (today - 1) .. ":401," .. (today - 2) .. ":402," .. today .. ":403"
   QF.fairChanged()
   local fp = QF.fair("p:1234", nil, QF.ctx(), 400)
-  eq(fp.gear, false); eq(fp.j.lo1, 400); eq(fp.j.lo2, 450); eq(fp.j.depth, 3)
+  eq(fp.gear, false); eq(fp.j.lo1, 400); eq(fp.j.lo2, 450); eq(fp.j.copies, 3); eq(fp.j.depth, nil)
   eq(fp.j.n7, 3); eq(fp.j.copyCap, 3, "3 sales in 7 days: a cap of 3, not 2")
   -- non-gear's 14-day window (266): a sale 13 days ago counts and passes evidence, one 14 days ago does not
   ip["p:1234"] = ip["p:1234"] .. ("," .. b36p(500 * 4)):rep(4) -- 7 listed: Some evidence with one sale
@@ -2526,7 +2526,7 @@ T("the judge's facts on the real Data path: reading, pets in the memo, depth / l
   ok(not table.concat(C.stealGate(vp.x, true), ","):find("evidence", 1, true), "a 13-day-old sale is evidence")
   ip["p:1234"], QF.db.sales.F["p:1234"] = nil, nil
   QF.fairChanged()
-  -- depth, lo1, lo2 and copies: every listing of the item, yours too, in token order (not sorted)
+  -- lo1, lo2 and copies: every listing of the item, yours too, in token order (not sorted)
   local i, b36 = QF.db.snap.F.i, C.b36
   local was = i["60001"]
   i["60001"] = "0=" .. b36(45000 * 4) .. "," .. b36(31000 * 4) .. "," .. b36(30000 * 4) .. "," .. b36(60001 * 4)
@@ -2534,14 +2534,14 @@ T("the judge's facts on the real Data path: reading, pets in the memo, depth / l
   local c = QF.ctx()
   c.mine = { [60001] = { at = { ["0:60001"] = 1 }, prices = { 60001 } } } -- your post up at the scan
   f, v = judged(30000, c)
-  eq(f.j.depth, 4, "yours included"); eq(f.j.lo1, 30000); eq(f.j.lo2, 31000, "a lower price later keeps the old low as lo2")
+  eq(f.j.depth, nil); eq(f.j.lo1, 30000); eq(f.j.lo2, 31000, "a lower price later keeps the old low as lo2")
   eq(f.j.copies, 4, "3 others + yours")
   i["60001"] = "0=" .. b36(30000 * 4) .. "," .. b36(31000 * 4) .. "," .. b36(60001 * 4)
   QF.fairChanged()
   f, v = judged(30000, c)
   eq(f.j.copies, 3, "2 others + yours"); eq(f.j.copyCap, 2)
   local all = table.concat(C.stealGate(v.x, true), ",")
-  ok(all:find("listed", 1, true), "yours counts toward too many listed: " .. all)
+  ok(all:find("listed", 1, true), "yours counts toward too many copies: " .. all)
   -- a suffix-less key's cap: its sales of 7 days, not 14
   i["60001"] = "0=" .. b36(30000 * 4) .. "," .. b36(31000 * 4) .. "," .. b36(45000 * 4) .. "," .. b36(46000 * 4)
   local function sold(days) -- distinct prices, never under half the key's view (rule 157)
@@ -2611,6 +2611,52 @@ T("the judge's facts on the real Data path: reading, pets in the memo, depth / l
   QF.fairChanged()
   i["60001"] = was
   for k = 0, 3 do ITEMS[60000 + k], INV[60000 + k] = nil, nil end
+end)
+
+-- An item with suffixes (docs/V043_SPEC.md G): 60001's Bear and Owl keys judged on a fresh snapshot; judged(sfx, bear,
+-- owl, none) lists those copies (at 30000, 40000, 50000) and returns the judged key's f and every gate it fails.
+local function suffixWorld()
+  local meds = { [60000] = { req = 50 } }
+  for i = 1, 3 do meds[60000 + i] = { req = 50, p = 100000 } end
+  local P = plateWorld(meds)
+  local QF, C = P.QF, P.Core
+  for i = 0, 3 do ITEMS[60000 + i], INV[60000 + i] = 4, 7 end
+  P.env.C_Item.GetItemInfoInstant = function(id) if ITEMS[id] then return id, "", "", "", 0, ITEMS[id], id >= 60000 and 4 or 0 end end
+  P.advance(3600)
+  P.fire("AUCTION_HOUSE_SHOW")
+  P.rows = { item(60001, 30000), item(60001, 31000), item(60000, 90000), item(60002, 100000) }
+  QF.startScan(); runScan(P)
+  local rule, b36, i = QF.defaultRule(), C.b36, QF.db.snap.F.i
+  QF.learnSuffix("Item 60001 of the Bear", "Item 60001", true, "60001:b12722")
+  QF.learnSuffix("Item 60001 of the Owl", "Item 60001", true, "60001:b12723")
+  local function toks(p, n) return (("," .. b36(p * 4)):rep(n):sub(2)) end -- n copies at p
+  local function judged(sfx, bear, owl, none)
+    i["60001"] = "b12722=" .. toks(30000, bear) .. ";b12723=" .. toks(40000, owl) .. (none and (";0=" .. toks(50000, none)) or "")
+    QF.fairChanged()
+    local fx, c, p = QF.factsFor(60001), QF.ctx(), sfx == "0" and 50000 or 30000
+    fx.sfx = sfx
+    local f = QF.fair("60001", 60001, c, p, fx)
+    return f, table.concat(C.stealGate(QF.verdict(p, f, rule, c).x, true), ",")
+  end
+  local function done()
+    i["60001"], QF.db.sales.F = nil, {}
+    QF.fairChanged()
+    for k = 0, 3 do ITEMS[60000 + k], INV[60000 + k] = nil, nil end
+  end
+  return P, QF, judged, done
+end
+
+T("listed_this_key: the listed gate counts the judged key's copies, not the item's other suffixes (V043 G)", function()
+  local _, _, judged, done = suffixWorld()
+  local f, all = judged("of the Bear", 2, 25)
+  eq(f.j.copies, 2); ok(not all:find("listed", 1, true), "27 of the item, 2 of the Bear: no listed: " .. all)
+  f, all = judged("of the Bear", 3, 25)
+  eq(f.j.copies, 3); ok(all:find("listed", 1, true), "3 of the Bear: listed: " .. all)
+  f, all = judged("0", 25, 0, 2)
+  eq(f.name, "0"); eq(f.j.copies, 2); ok(not all:find("listed", 1, true), "a 0 key of a suffixed item: its own copies: " .. all)
+  f, all = judged("0", 25, 0, 3)
+  eq(f.j.copies, 3); ok(all:find("listed", 1, true), "3 copies of the 0 key: listed: " .. all)
+  done()
 end)
 
 print(("%d passed, %d failed"):format(passed, failed))

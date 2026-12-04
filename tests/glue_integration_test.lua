@@ -791,7 +791,7 @@ T("price check: the same value as the Ledger's Fair now and the tooltip", functi
   eq(plain(pc().head.rule.__text), "Green legs rule: at most 70%, 1g profit, Some evidence", "the saved search that returns it")
   QF.showPrice({ name = "Green Iron Leggings", link = GIL, key = key, quality = 4 })
   eq(PS().f.v, (QF.market(key)), "a link whose quality differs: the same value")
-  eq(pc().head.line.__text, "Resale 4g 00s: no good buy: too many listed.")
+  eq(pc().head.line.__text, "Resale 4g 00s: no good buy: too many copies.")
   eq(plain(pc().head.meta.__text), "Req. 25", "no slot in the mock: goods, its required level")
   eq(sent(), s0, "sends nothing")
 end)
@@ -854,7 +854,7 @@ local function judgeable(on)
   QF.fair = function(...)
     local f = realFair(...)
     local j = f.j
-    if j then j.rEv, j.newest, j.cls, j.depth, j.copies, j.yoursBad = "Some", j.r, "good", 1, 1, false end
+    if j then j.rEv, j.newest, j.cls, j.copies, j.yoursBad = "Some", j.r, "good", 1, false end
     return f
   end
   QF.supplyOf = function() return { known = true }, {} end
@@ -2216,13 +2216,13 @@ T("one_judge_price: Good buy up to = At most % of V; a gate: no good buy with it
   P = look()
   eq(P.good, nil); eq(P.goodGate, "listed")
   local long = QF.gateWords("listed", P.goodX, P.rule, "long")
-  eq(pc().head.line.__text, "Resale 5g 40s: no good buy: too many listed.", "the word form on the line")
+  eq(pc().head.line.__text, "Resale 5g 40s: no good buy: too many copies.", "the word form on the line")
   eq(pc().head.chip.tipText, "No price passes: " .. long .. ".")
   eq(plain(pc().fair.ruler.title.__text), "Fair value 5g 61s", "the ruler stays on fair value")
   pprice("2", "00", "00", true)
   eq(PS().v.gate, "listed"); eq(PS().v.star, nil)
-  eq(pc().head.line.__text, "Not a deal: too many listed.")
-  eq(plain(pc().head.good.__text), "No good buy: too many listed", "the header's Good buy up to, with the word")
+  eq(pc().head.line.__text, "Not a deal: too many copies.")
+  eq(plain(pc().head.good.__text), "No good buy: too many copies", "the header's Good buy up to, with the word")
   ok(pc().head.lineTip:find("\nNot a deal: " .. long .. ".", 1, true), "the long form on hover: " .. pc().head.lineTip)
   QF.fair = inner
   pprice("", "", "")
@@ -2250,7 +2250,7 @@ T("one_judge_tooltip: the Resale line from goodBuy's x; Good buy up to none with
     return f
   end
   tip = rowTip()
-  eq(tip["Good buy up to"], "none: too many listed", "none, with the gate's word")
+  eq(tip["Good buy up to"], "none: too many copies", "none, with the gate's word")
   QF.fair = inner
   QF.fairChanged()
   W.tipOwner, r.item, QF.snipe.tip = owner, item, nil

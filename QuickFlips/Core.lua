@@ -784,7 +784,8 @@ function C.goodBuy(fair, rule, o)
 end
 
 -- The one judge (docs/V31_SPEC.md 4-7) ---------------------------------------------------------------------------
--- The calibrated bars: steals (and Snipe, Price check, the tooltip) and search ideas.
+-- The calibrated bars: steals (and Snipe, Price check, the tooltip) and search ideas. depth: 20 copies of one key fail
+-- (docs/V043_SPEC.md G; the name stays).
 C.BAR = { evDays = 14, ev7 = 7, vendor = 1.25, depth = 20, copies = 2, flood = 1.25, growth = 1.5, slide = 0.90,
   ownDays = 7, knownDays = 4, knownN = 10, lows = 3 }
 C.IDEA = { S = 10, keys = 8, dayFrac = 4 / 7, minDays = 2, st = 1.0, deals = 2, dealDays = 2, dealProfit = 10000,
@@ -890,7 +891,7 @@ function C.stealGate(x, all)
     or fail("price", p ~= nil and V ~= nil and x.maxPct ~= nil and p > (x.maxPct > 0 and x.maxPct or 1) * V)
     or fail("profit", p ~= nil and V ~= nil and x.profit ~= nil and x.minProfit ~= nil and x.profit < x.minProfit)
     or fail("known", not x.fresh or not s0.known)
-    or fail("listed", (x.depth or 0) >= B.depth or (x.copies or 0) > (x.copyCap or B.copies))
+    or fail("listed", (x.copies or 0) >= B.depth or (x.copies or 0) > (x.copyCap or B.copies)) -- this key only (V043 G)
     or fail("flooded", over(s0.ratio, B.flood) or over(s1.ratio, B.flood))
     or fail("growing", over(s0.growth, B.growth) or over(s1.growth, B.growth))
     or fail("sliding", (x.slide0 or 1) < B.slide or (x.slide1 or 1) < B.slide)

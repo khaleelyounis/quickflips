@@ -1574,9 +1574,9 @@ T("explore_states: stale at 3 days, running, no steals (both bodies, the Rare an
     "the Rare and Epic line gives way to the near misses when they do not fit")
   local nr = page().card.near
   eq(plain(nr[1].l1.__text), "Wolfstalker Gloves of the Bear · " .. m(6000, "price") .. " · +2g 21s at resale")
-  eq(plain(nr[1].l2.__text), "too little data, too many listed, flooded", "fewest gates first, each in words")
+  eq(plain(nr[1].l2.__text), "too little data, too many copies, flooded", "fewest gates first, each in words")
   eq(plain(nr[2].l1.__text), "Nightscape Tunic of the Monkey · " .. m(19500, "price") .. " · +69s 05c at resale")
-  eq(plain(nr[2].l2.__text), "over your At most, under your Min profit, too many listed"); eq(nr[3].__shown, false, "two candidates")
+  eq(plain(nr[2].l2.__text), "over your At most, under your Min profit, too many copies"); eq(nr[3].__shown, false, "two candidates")
   ok(plain(page().footnote.__text):find("^From your last scan, %d+ min ago: some may have sold%.$"), "no Check now words with no steals")
   eq(page().leftLink.__shown, true, "the link stays")
   X.bought = {}
@@ -2241,7 +2241,7 @@ T("explore_v31_near: fewest gates, then profit, then key; 3 at most; a no-V entr
     QF.showPrice = real
     eq(got and (got.key .. "|" .. got.sfx .. "|" .. got.name), "9001|of the Bear|" .. plain(r.l1.__text):match("^(.-) · "), "its item")
     eq(sent(), s0, "sends nothing"); eq(table.concat(r.__clicks, ","), "LeftButtonUp,RightButtonUp")
-    local full = "over your At most, under your Min profit, too many listed, flooded, supply growing, prices sliding, yours did not sell"
+    local full = "over your At most, under your Min profit, too many copies, flooded, supply growing, prices sliding, yours did not sell"
     eq(r.tipText, full)
     ok(plain(r.l2.__text) ~= full and plain(r.l2.__text):find("%.%.%.$"), "cut: " .. plain(r.l2.__text))
     -- two gates with one word (no sale, too few days of supply history) say it once
@@ -2328,13 +2328,24 @@ T("explore_v31_gates: each gate's long words from x, the worse of d0 and d1; evi
   eq(long("flooded", { s0 = { ratio = 1.3 }, s1 = { ratio = 1.6 } }), "flooded, 1.6x usual supply")
   eq(long("growing", { s0 = { growth = 1.9 }, s1 = { growth = 1.5 } }), "supply growing, 1.9x in 2 days")
   eq(long("sliding", { slide0 = 0.95, slide1 = 0.80 }), "prices sliding, 20% under usual")
+  -- a named suffix's market gates are measured over all suffixes; no suffix, and goods (cls nil), say no scope (V043 G)
+  for cls, tail in pairs({ good = " (all suffixes)", none = "" }) do
+    eq(long("flooded", { cls = cls, s0 = { ratio = 1.3 } }), "flooded, 1.3x usual supply" .. tail, cls)
+    eq(long("growing", { cls = cls, s0 = { growth = 1.9 } }), "supply growing, 1.9x in 2 days" .. tail, cls)
+    eq(long("sliding", { cls = cls, slide0 = 0.80 }), "prices sliding, 20% under usual" .. tail, cls)
+    eq(long("known", { cls = cls, fresh = true }), "too few days of supply history" .. tail, cls)
+  end
+  eq(long("known", { cls = "good", fresh = false }), "no scan in the last 3 days", "no scan: no scope")
   eq(long("evidence", { fresh = true }), "no resale value")
   eq(long("evidence", { fresh = true, r = 1, rEv = "Thin" }), "the resale rests on thin data")
   eq(long("evidence", { fresh = true, r = 1, rEv = "Some", cls = "good" }),
     "no sale of this item + suffix, or of this suffix on similar items, in 14 days")
   eq(long("evidence", { fresh = true, r = 1, rEv = "Some", cls = "none" }), "no sale of this item in 14 days")
   eq(long("known", { fresh = false }), "no scan in the last 3 days"); eq(long("known", { fresh = true }), "too few days of supply history")
-  eq(long("listed", { depth = 27, copies = 3, cls = "good" }), "too many listed: 27 of this item, 3 of this suffix")
+  eq(long("listed", { copies = 3, copyCap = 2, cls = "good" }), "too many copies listed: 3 (at most 2)", "this item + suffix only")
+  eq(long("listed", { copies = 27, copyCap = 30, cls = "none" }), "too many copies listed: 27 (at most 19)", "20 copies fail")
+  eq(long("listed", { copies = 3 }), "too many copies listed: 3 (at most 2)", "no cap: 2")
+  eq(QF.gateWords("listed", {}, {}, "word"), "too many copies")
   eq(long("price", { p = 53, base = 100 }), "53% of resale, over your At most 60%")
   eq(QF.gateWords("price", { p = 53, base = 100 }, { maxPct = 0.5 }, "long"), "53% of resale, over your 50% limit")
   eq(QF.gateWords("price", { p = 120, base = 100 }, { maxPct = 0 }, "word"), "above resale", "At most 0: resale itself is the limit")
@@ -2353,6 +2364,13 @@ T("explore_v31_gates: each gate's long words from x, the worse of d0 and d1; evi
     setBox(page().atMost, "60")
     eq(X.entries[1].gate, "evidence"); eq(X.entries[2].gate, "known")
     eq(tipOf(page().leftLink), "Left out: 2 of 2 underpriced listings: 2 with too little data. Sends nothing.")
+    local li = e("li", 49900, { known = true })
+    li.x.copies = 3
+    X.entries = { e("ev", nil, { known = true }), li }
+    setBox(page().atMost, "60")
+    eq(li.gate, "listed")
+    eq(tipOf(page().leftLink), "Left out: 2 of 2 underpriced listings: 1 with too little data, 1 with too many copies listed. "
+      .. "Sends nothing.")
   end)
   X.entries = real
   setBox(page().atMost, "60")

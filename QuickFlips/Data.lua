@@ -422,9 +422,9 @@ local function keyName(part) return part == "0" and "0" or QF.sfxName(part) or (
 -- Gear's keys of one item for Core.fairSfx (docs/V2_SELL_FOCUS_SPEC.md 23.2), by suffix name: prices / t / n = its
 -- newest look at the others' listings (db.live's answer, else the fresh snapshot's listings that are not yours),
 -- view = Core.liveView of them, outs = your outcomes on that key (c.outs). Also all = the snapshot's others' listings
--- of every suffix; mineLo[name] = the lowest of your own snapshot listings on that key, mineN[name] how many. depth = every
--- snapshot listing of the item (yours too), lo1 / lo2 its two lowest unit prices.
--- k.sp = the snapshot's prices of a key a db.live answer replaced. Memo per house and item, for one ledger (c.outs, c.mine).
+-- of every suffix; mineLo[name] = the lowest of your own snapshot listings on that key, mineN[name] how many. lo1 / lo2:
+-- the two lowest unit prices of every snapshot listing of the item (yours too). k.sp = the snapshot's prices of a key a
+-- db.live answer replaced. Memo per house and item, for one ledger (c.outs, c.mine).
 local function keysOf(c, id)
   local m = keysMemo[c.house]
   if not (m and m.outs == c.outs and m.mine == c.mine) then
@@ -432,7 +432,7 @@ local function keysOf(c, id)
     keysMemo[c.house] = m
   end
   if m.items[id] then return m.items[id] end
-  local keys, all, mineLo, mineN, depth, lo1, lo2, snap = {}, 0, {}, {}, 0, nil, nil, QF.db.snap[c.house]
+  local keys, all, mineLo, mineN, lo1, lo2, snap = {}, 0, {}, {}, nil, nil, QF.db.snap[c.house]
   if Core.snapFresh(snap, c.today) then
     local list = {}
     for part, toks in pairs(Core.snapDecode(snap.i[tostring(id)])) do
@@ -440,7 +440,6 @@ local function keysOf(c, id)
     end
     Core.markYours(list, c.mine or NONE) -- in token order per part, as QF.similarListings
     for _, e in ipairs(list) do
-      depth = depth + 1
       if not lo1 or e.p < lo1 then lo1, lo2 = e.p, lo1 elseif not lo2 or e.p < lo2 then lo2 = e.p end
       if e.mine then
         local name = keyName(e.part)
@@ -480,7 +479,7 @@ local function keysOf(c, id)
       table.insert(k.outs, { ask = e.p, out = "seen", t = e.d * 86400 + 43200 })
     end
   end
-  m.items[id] = { keys = keys, all = all, mineLo = mineLo, mineN = mineN, depth = depth, lo1 = lo1, lo2 = lo2 }
+  m.items[id] = { keys = keys, all = all, mineLo = mineLo, mineN = mineN, lo1 = lo1, lo2 = lo2 }
   return m.items[id]
 end
 
@@ -851,7 +850,7 @@ local function gearFair(id, c, price, fx, g)
     end
     local n14, newest, n7, at = Core.saleEvidence(lists, c.today - 13, c.today - 6)
     f.j = { r = f.r, rEv = f.rEv, cls = QF.sfxClassOf(c.house, fx.class, fx.sub, s), q = fx.q, pool = Core.sfxPool(fx.class, fx.sub),
-      newest = newest, newestSim = at ~= nil and at > 1, n14 = n14, n7 = n7, depth = own.depth,
+      newest = newest, newestSim = at ~= nil and at > 1, n14 = n14, n7 = n7,
       copies = (ok and ok.n or 0) + (own.mineN[s] or 0), copyCap = Core.copyCap(s, n7), lo1 = own.lo1, lo2 = own.lo2,
       yoursBad = yoursBad(ok and ok.outs, c), hk = tostring(id) }
   end
@@ -888,7 +887,7 @@ function QF.fair(hk, id, c, price, fx)
       for _, o in ipairs(outs) do if o.out == "sold" then list[#list + 1] = o end end
       local n14, newest, n7 = Core.saleEvidence({ list }, c.today - 13, c.today - 6)
       local listed = QF.snapListed(c.house, hk, c.today) or NONE
-      f.j = { r = f.r, rEv = f.rEv, q = fx and fx.q, newest = newest, n14 = n14, n7 = n7, depth = #listed, copies = #listed,
+      f.j = { r = f.r, rEv = f.rEv, q = fx and fx.q, newest = newest, n14 = n14, n7 = n7, copies = #listed,
         copyCap = Core.copyCap("0", n7), lo1 = listed[1], lo2 = listed[2], yoursBad = yoursBad(outs, c), hk = hk }
     end
   end
@@ -990,7 +989,8 @@ end
 
 -- One gate in words (docs/V31_SPEC.md 14.1): form "word" (meta lines, Price check's verdict line, Explore's row line 2,
 -- the near misses, the tooltip) or "long" (Snipe's verdict line, tooltips, detail strips). x: the judge's facts; rule:
--- the rule in use (rule.src "explore": Explore's boxes, named At most and Min profit).
+-- the rule in use (rule.src "explore": Explore's boxes, named At most and Min profit). listed counts this item + suffix;
+-- a named suffix's long known, flooded, growing and sliding say " (all suffixes)" (docs/V043_SPEC.md G).
 local function worse(a, b, hi)
   if a and b then return hi and math.max(a, b) or math.min(a, b) end
   return a or b
@@ -998,7 +998,7 @@ end
 function QF.gateWords(gate, x, rule, form)
   x, rule = x or NONE, rule or NONE
   local long, ex, s0, s1 = form == "long", rule.src == "explore", x.s0 or NONE, x.s1 or NONE
-  local pool = QF.poolWord(x.pool)
+  local pool, all = QF.poolWord(x.pool), (x.cls and x.cls ~= "none") and " (all suffixes)" or ""
   if gate == "reading" then return long and "reading your last scan: judged when it ends" or "reading your last scan" end
   if gate == "vendor" then return long and ("a vendor pays " .. QF.money(x.vendor or 0, "price") .. ", about this price") or "vendor price" end
   if gate == "suffix" then
@@ -1033,21 +1033,21 @@ function QF.gateWords(gate, x, rule, form)
   end
   if gate == "known" then
     if not long then return "too little data" end
-    return "too few days of supply history"
+    return "too few days of supply history" .. all
   end
   if gate == "listed" then
-    if not long then return "too many listed" end
-    return "too many listed: " .. (x.depth or 0) .. " of this item" .. ((x.cls and x.cls ~= "none") and (", " .. (x.copies or 0)
-      .. " of this suffix") or "")
+    if not long then return "too many copies" end
+    local B = Core.BAR
+    return "too many copies listed: " .. (x.copies or 0) .. " (at most " .. math.min(B.depth - 1, x.copyCap or B.copies) .. ")"
   end
   if gate == "flooded" then
-    return long and ("flooded, %.1fx usual supply"):format(worse(s0.ratio, s1.ratio, true) or 0) or "flooded"
+    return long and ("flooded, %.1fx usual supply"):format(worse(s0.ratio, s1.ratio, true) or 0) .. all or "flooded"
   end
   if gate == "growing" then
-    return long and ("supply growing, %.1fx in 2 days"):format(worse(s0.growth, s1.growth, true) or 0) or "supply growing"
+    return long and ("supply growing, %.1fx in 2 days"):format(worse(s0.growth, s1.growth, true) or 0) .. all or "supply growing"
   end
   if gate == "sliding" then
-    return long and ("prices sliding, " .. math.floor((1 - (worse(x.slide0, x.slide1) or 1)) * 100 + 0.5) .. "% under usual")
+    return long and ("prices sliding, " .. math.floor((1 - (worse(x.slide0, x.slide1) or 1)) * 100 + 0.5) .. "% under usual" .. all)
       or "prices sliding"
   end
   if gate == "yours" then return long and "yours did not sell this week" or "yours did not sell" end

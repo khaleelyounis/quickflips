@@ -261,11 +261,11 @@ local STUBS = {
       f.v, f.ev, f.vary = m.v, m.ev or "Some", m.vary
       f.wm, f.nm, f.wo, f.no, f.ws, f.ns = m.wm or 6, m.wm or 6, m.wo or 0, m.wo or 0, (m.ns or 0) * 3, m.ns or 0
       -- the judge's facts (Data.lua's f.j): the resale is the fair value, a sale at it, one copy listed; m.r, m.newest
-      -- (false: no sale), m.depth, m.copies override
+      -- (false: no sale), m.copies override; m.depth is passed on, and no gate reads it (V043 G)
       if f.v then
         f.r, f.rEv = m.r == nil and f.v or m.r or nil, m.rEv or f.ev -- m.r false: no resale
         f.j = { r = f.r, rEv = f.rEv, newest = m.newest ~= false and (m.newest or f.r) or nil, q = 2, cls = "good",
-          depth = m.depth or 1, copies = m.copies or 1, hk = hk }
+          depth = m.depth, copies = m.copies or 1, hk = hk }
       end
     end
     f.name = fx and fx.sfx == "?" and not (m and m.suffixed) and "0" or fx and fx.sfx -- "?" only on an item with suffixes
@@ -277,7 +277,7 @@ local STUBS = {
       m = { ready = not S.reading, fresh = not S.noScan, s0 = { known = true }, s1 = {} } })
   end,
   gateWords = function(g, x, rule, form) -- Data.lua's (tested in glue_integration_test): the word form, "(long)" after
-    local W = { reading = "reading your last scan", listed = "too many listed", evidence = "too little data",
+    local W = { reading = "reading your last scan", listed = "too many copies", evidence = "too little data",
       known = "too little data", flooded = "flooded", profit = "under your " .. Core.goldText(rule.minProfit or 0) .. " minimum",
       vendor = "vendor price",
       price = (rule.maxPct or 0) > 0 and ("over your " .. math.floor(rule.maxPct * 100 + 0.5) .. "% limit") or "above resale" }
@@ -1682,8 +1682,8 @@ T("detail strip: the placeholder, the ruler, fair value with pips and sources, e
   eq(sentence(entry(107, 9212, 15000, { search = PLATE })), "Not a deal: under your 1g minimum (long).")
   eq(sentence(entry(108, 34500, 39900, { search = PLATE })), "Not a deal: over your 70% limit (long).")
   eq(sentence(entry(109, 46700, 39900, { search = search { name = "O", maxPct = 0 } })), "Not a deal: above resale (long).")
-  local listed = entry(126, 30000, { v = 100000, depth = 27, copies = 3 }, { search = PLATE })
-  eq(listed.v.gate, "listed"); eq(sentence(listed), "Not a deal: too many listed (long).", "a saturation gate")
+  local listed = entry(126, 30000, { v = 100000, copies = 3 }, { search = PLATE })
+  eq(listed.v.gate, "listed"); eq(sentence(listed), "Not a deal: too many copies (long).", "a saturation gate")
   eq(sentence(entry(110, 30000, { v = 100000, ev = "Some" }, { search = search { name = "S", minEv = "Solid", maxPct = 0.7 } })),
     "Not starred: Some evidence; this search asks for Solid.")
   eq(sentence(entry(111, 5000, nil, { search = PLATE })), "No fair value yet: too few prices.")
@@ -2500,12 +2500,12 @@ T("state messages: before any search, A no listings, B none match, C no scan, D 
   local gated = entry(10173, 20000, { v = 40000, r = false }, { name = "Bare Helm", search = s70 })
   gated.v.why, gated.v.gate = "listed", "listed" -- no base, a gate: the card counts the gates
   st.rows = { gated, gated }; st.n = counts({ found = 2, match = 2, priced = 0 }); refresh()
-  eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. 2 with too many listed.", "no base: the gate counts")
+  eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. 2 with too many copies listed.", "no base: the gate counts")
   local ev = entry(10174, 20000, { v = 40000, r = false }, { name = "Bare Boots", search = s70 })
   local kn = entry(10175, 20000, { v = 40000, r = false }, { name = "Bare Belt", search = s70 })
   ev.v.why, ev.v.gate, kn.v.why, kn.v.gate = "evidence", "evidence", "known", "known"
   st.rows = { ev, kn, gated }; st.n = counts({ found = 3, match = 3, priced = 0 }); refresh()
-  eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. 2 with too little data, 1 with too many listed.",
+  eq(text(), "No |A:auctionhouse-icon-favorite:12:12|a deals right now. 2 with too little data, 1 with too many copies listed.",
     "evidence and known count under one word")
   -- under the message, scrolling to the end still shows the last row whole
   local nine, list = {}, snipeTable()
@@ -2651,7 +2651,9 @@ T("one_judge_snipe: a row failing listed stays listed with no star; a grouped ro
   grouped.v = QF.verdict(30000, grouped.f, QF.ruleOf(PLATE))
   draw({ rows = { star, listed, grouped } })
   eq(star.v.star, "full"); eq(listed.v.star, nil); eq(listed.v.gate, "listed"); eq(grouped.v.why, "nosfx")
-  eq(r[2].star.__shown, false); eq(r[2].meta.__text, "Too many listed", "listed, with its word")
+  eq(r[2].star.__shown, false); eq(r[2].meta.__text, "Too many copies", "listed, with its word")
+  local deep = entry(124, 30000, { v = 100000, depth = 40, copies = 1 }, { search = PLATE })
+  eq(deep.v.star, "full", "40 listed over every suffix, 1 of this key: a full star (V043 G)")
   eq(r[3].meta.__text, "Suffix not known yet", "never too little data")
   eq((tipOf(r[1].vchip) or ""):find("% of resale", 1, true) ~= nil, true, "the row's noun: " .. tostring(tipOf(r[1].vchip)))
   draw({ rows = { star, listed, grouped }, filter = "deals" })

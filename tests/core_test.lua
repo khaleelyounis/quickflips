@@ -426,7 +426,7 @@ local function loftyFair() return C.fair({ own = C.ownLayer(LOFTY_H, 20783, {}, 
 -- of a fresh, judgeable scan; om(o) = o with them.
 local MK = { ready = true, fresh = true, s0 = { known = true }, s1 = {} }
 local function jx(r, t)
-  local j = { r = r, rEv = "Some", newest = r, depth = 1, copies = 1, copyCap = 2 }
+  local j = { r = r, rEv = "Some", newest = r, copies = 1, copyCap = 2 }
   for k, v in pairs(t or {}) do j[k] = v end
   return j
 end
@@ -2225,7 +2225,7 @@ end)
 -- v3.1: the one judge (docs/V31_SPEC.md 16.1) ---------------------------------------------------------------------
 local function GX(t) -- a judge's x that passes every gate
   local x = { ready = true, p = 40000, r = 100000, rEv = "Some", V = 100000, profit = 50000, cls = "good", q = 2, vendor = 10000,
-    maxPct = 0.6, minProfit = 10000, fresh = true, s0 = { known = true }, s1 = {}, depth = 1, copies = 1, copyCap = 2 }
+    maxPct = 0.6, minProfit = 10000, fresh = true, s0 = { known = true }, s1 = {}, copies = 1, copyCap = 2 }
   for k, v in pairs(t or {}) do x[k] = v end
   return x
 end
@@ -2298,13 +2298,13 @@ end)
 T("stealGate_order: one gate cleared at a time, C.GATES order; all; V nil with all", function()
   local function bad()
     return GX({ ready = false, p = 20000, vendor = 20000, cls = "horrible", rEv = "Thin", V = 30000, profit = 0, fresh = false,
-      s0 = { known = true, ratio = 2, growth = 2 }, depth = 30, slide0 = 0.5, yoursBad = true })
+      s0 = { known = true, ratio = 2, growth = 2 }, copies = 30, slide0 = 0.5, yoursBad = true })
   end
   local x = bad()
   local fix = { reading = function() x.ready = true end, vendor = function() x.vendor = nil end,
     suffix = function() x.cls = "unknown" end, unknown = function() x.cls = "good" end, evidence = function() x.rEv = "Some" end,
     price = function() x.p = 10000 end, profit = function() x.profit = 50000 end, known = function() x.fresh = true end,
-    listed = function() x.depth = 1 end, flooded = function() x.s0.ratio = nil end, growing = function() x.s0.growth = nil end,
+    listed = function() x.copies = 1 end, flooded = function() x.s0.ratio = nil end, growing = function() x.s0.growth = nil end,
     sliding = function() x.slide0 = nil end, yours = function() x.yoursBad = false end }
   for _, g in ipairs(C.GATES) do eq(C.stealGate(x), g); fix[g]() end
   eq(C.stealGate(x), nil, "all cleared")
@@ -2332,7 +2332,8 @@ T("stealGate_bounds: every bar on both sides", function()
   eq(g({ p = 60000 }), nil, "p = 0.60 V"); eq(g({ p = 60001 }), "price")
   eq(g({ maxPct = 0, p = 100000 }), nil, "At most 0: V itself"); eq(g({ maxPct = 0, p = 100001 }), "price")
   eq(g({ profit = 10000 }), nil, "profit = minProfit"); eq(g({ profit = 9999 }), "profit")
-  eq(g({ depth = 19 }), nil); eq(g({ depth = 20 }), "listed")
+  eq(g({ copies = 19, copyCap = 19 }), nil); eq(g({ copies = 20, copyCap = 25 }), "listed", "20 copies of one key, whatever its cap")
+  eq(g({ depth = 999 }), nil, "every suffix's listings no longer count (V043 G)")
   eq(g({ copies = 2 }), nil); eq(g({ copies = 3 }), "listed", "cap 2"); eq(g({ copies = 5, copyCap = 5 }), nil)
   for _, day in ipairs({ "s0", "s1" }) do
     eq(g({ [day] = { known = true, ratio = 1.2499 } }), nil, day); eq(g({ [day] = { known = true, ratio = 1.25 } }), "flooded", day)
@@ -2371,6 +2372,8 @@ T("copies_suffixless: a 0 key's cap is its 7-day sales, at least 2", function()
   eq(C.stealGate(GX({ copies = 9, copyCap = C.copyCap("0", 5) })), "listed", "9 over a cap of 5")
   eq(C.stealGate(GX({ copies = 5, copyCap = C.copyCap("0", 5) })), nil)
   eq(C.stealGate(GX({ copies = 3, copyCap = C.copyCap("0", 1) })), "listed", "n7 1: cap 2")
+  eq(C.stealGate(GX({ copies = 20, copyCap = C.copyCap("0", 30) })), "listed", "20 copies fail over a cap of 30")
+  eq(C.stealGate(GX({ copies = 19, copyCap = C.copyCap("0", 30) })), nil)
 end)
 
 T("slide_leaves_out: the copy left out of d0's low; d1's low kept unless the copy may be it", function()

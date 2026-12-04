@@ -784,6 +784,7 @@ T("price check: the same value as the Ledger's Fair now and the tooltip", functi
   eq(pc().lookup.box.__text, "Green Iron Leggings", "the box: the name")
   for i = 1, 3 do eq(pc().lookup.boxes[i].__text, "", "price boxes empty") end
   eq(P.good, nil, "six listed by others: no Good buy up to (the one judge)"); eq(P.goodGate, "listed")
+  eq(P.alone, 27900, "the price math alone on V 4g 00s"); eq(pshown(pc().fair.math), false, "goods: no price math line (V043 16)")
   eq(pchip(), "Nothing passes the rule"); ok(pc().head.chip.tipText:find("^No price passes: "), pc().head.chip.tipText)
   local tip = tooltip(GIL)
   ok(tip:find("Fair value=" .. QF.money(P.f.v, "table") .. " · " .. P.f.ev .. " evidence", 1, true), "the tooltip's fair value: " .. tip)
@@ -2863,6 +2864,130 @@ T("risky_scope: one suffix's Risky says all suffixes for the sell-through reason
   QF.db.h.F[tostring(LOFTY)] = h
   QF.db.log = {}
   QF.fire(QF.onLog, {})
+end)
+
+T("price_math_alone: a market gate blocks one suffix: the rule's price math, grey, under the headline; never armed", function()
+  clearLive()
+  pprice("", "", "")
+  local inner, supply, judgeX, letters, dmp = QF.fair, QF.supplyOf, Core.judgeX, G.C_CVar.GetCVarBool, QF.db.opt.defaultMinProfit
+  local tweak, s0, s1 = {}, { known = true }, {}
+  QF.fair = function(...)
+    local f = inner(...)
+    if f.j then for k, v in pairs(tweak) do f.j[k] = v end end
+    return f
+  end
+  QF.supplyOf = function() return s0, s1 end
+  local F, H = pc().fair, pc().head
+  local fine, err = pcall(function()
+    local n0 = sent()
+    tweak.newest, tweak.newestDay, tweak.copies, tweak.yoursBad = 54000, QF.today(), 1, false -- V 5g 40s, under the resale
+    local P = plook()
+    local X, mp = P.good, P.rule.minProfit
+    ok(X and X > 0 and mp > 0, "passing: Good buy up to is the price math")
+    eq(P.alone, X, "QF.goodBuy's 4th return: the same math on V, ungated")
+    eq(pshown(F.math), false, "a good buy: no line"); eq(pshown(F.mathHover), false); eq(F.__h, 44)
+    local function line(reason)
+      return "Price math alone: up to about " .. QF.money(X, "table") .. " for " .. QF.money(mp, "table") .. " profit (blocked: "
+        .. reason .. ")."
+    end
+    local function shows(reason, msg)
+      P = plook()
+      eq(P.good, nil, msg); eq(P.alone, X, msg)
+      eq(F.math.__text, line(reason), msg)
+      eq(pshown(F.math), true, msg); eq(pshown(F.mathHover), true, msg)
+    end
+    -- each market gate, in the Blocked line's words with its scope
+    tweak.copies = 3
+    shows("too many copies listed: 3 (at most 2)", "listed")
+    eq(H.line.__text, "Blocked: too many copies listed: 3 (at most 2).")
+    tweak.copies = 1
+    s0 = { known = true, ratio = 2 }
+    QF.db.opt.defaultMinProfit = mp * 3 -- the rule in use is the matching saved search's, not the default rule
+    shows("flooded (all suffixes)", "flooded")
+    QF.db.opt.defaultMinProfit = dmp
+    eq(H.line.__text, "Blocked: flooded (all suffixes).")
+    eq(F.__h, 60, "one line: F 16 taller"); eq(fxPlace(), "-244 148", "FX under it: 7 rows still fit")
+    eq(F.math.__points[#F.math.__points][5], -38, "under the headline")
+    local gr, gg, gb = QF.ui.rgb("5fe08f")
+    local tc = F.math.__tc
+    eq(tc[1], GREY, "grey, as F.src"); ok(not (tc[1] == gr and tc[2] == gg and tc[3] == gb), "not the good buy green")
+    local h = F.mathHover
+    h.__scripts.OnEnter(h)
+    eq(lastCall("GameTooltip:SetText").args[1], "Good buy up to with the market checks left out: the most you can pay at resale "
+      .. "5g 40s and still meet the rule below. Check listings now does not get Buy ready at it.")
+    s0 = { known = true, growth = 2 }
+    shows("supply growing (all suffixes)", "growing")
+    s0, s1 = { known = true }, { floorR = 0.5 }
+    shows("prices sliding (all suffixes)", "sliding")
+    s0, s1 = { known = false }, {}
+    shows("too little data (all suffixes)", "known")
+    Core.judgeX = function(...) local x = judgeX(...); x.fresh = false; return x end
+    shows("no recent scan", "known with no scan in 3 days: no scope")
+    Core.judgeX = judgeX
+    s0, tweak.yoursBad = { known = true }, true
+    shows("yours did not sell", "yours")
+    tweak.copies, tweak.copyCap, tweak.yoursBad = 999, 30, false
+    shows("too many copies listed: 999 (at most 19)", "the longest reason")
+    eq(F.__h, 60, "107 characters in letters: one line")
+    G.C_CVar.GetCVarBool = function() return false end -- coin icons, as in game: 111 characters, over 716 px
+    shows("too many copies listed: 999 (at most 19)", "the longest reason, coin icons")
+    eq(F.__h, 70, "two lines: F 26 taller"); eq(fxPlace(), "-254 138", "7 rows still fit")
+    G.C_CVar.GetCVarBool = letters
+    -- with a price typed: the page's Good buy up to is the typed one's; the line stays
+    tweak.copyCap = nil
+    tweak.copies = 3
+    pprice("2", "00", "00", true)
+    P = PS()
+    eq(P.v.gate, "listed"); eq(P.goodX.V, 54000)
+    eq(F.math.__text, line("too many copies listed: 3 (at most 2)"), "a typed price")
+    pprice("", "", "")
+    -- with the borrowed line: under it
+    QF.recordLive(LOFTY, "of the Defender", { 26969 }, 1)
+    shows("too many copies listed: 3 (at most 2)", "borrowed")
+    eq(pshown(F.borrow), true)
+    eq(F.math.__points[#F.math.__points][5], -80, "under the borrowed line")
+    eq(F.__h, 102); eq(fxPlace(), "-286 106")
+    eq(#slotTexts(), 4, "FX's slot rule hides the rows past its room: You")
+    clearLive()
+    -- hidden: Any suffix and No suffix, each after a page that showed it (goods: the Ledger's Fair now test)
+    P = plook("Lofty Legguards")
+    eq(P.one, false); eq(pshown(F.math), false, "Any suffix"); eq(pshown(F.mathHover), false)
+    shows("too many copies listed: 3 (at most 2)", "again")
+    P = plook("Plain Boots")
+    eq(P.item.sfx, "0"); eq(pshown(F.math), false, "No suffix")
+    -- hidden: a gate before the market's, a block with no price math, the profit check, a price typed over Good buy up to
+    tweak.cls = "horrible"
+    P = plook()
+    eq(P.goodGate, "suffix"); eq(P.alone, X); eq(pshown(F.math), false, "a bad suffix is not a market gate"); eq(F.__h, 44)
+    tweak.cls = nil
+    tweak.newest = 100 -- V 1s: no price leaves the profit
+    P = plook()
+    eq(P.goodGate, "listed"); eq(P.alone, nil); eq(pshown(F.math), false, "blocked, but no price math")
+    tweak.copies = 1
+    P = plook()
+    eq(P.goodGate, "profit"); eq(pshown(F.math), false, "the profit check itself")
+    tweak.newest = 54000
+    pprice("8", "00", "00", true)
+    eq(PS().v.gate, "price"); eq(PS().good, X); eq(pshown(F.math), false, "the price check: Good buy up to stands")
+    pprice("", "", "")
+    -- Check listings now on a blocked page: Buy is never ready, not even under the price math
+    s0 = { known = true, ratio = 2 }
+    shows("flooded (all suffixes)", "flooded again")
+    eq(sent(), n0, "every repaint above sent nothing")
+    local q = count("C_AuctionHouse.SendSearchQuery")
+    click(pc().check)
+    eq(count("C_AuctionHouse.SendSearchQuery"), q + 1, "one item search")
+    eq(PS().deal.row.min, 0, "armed up to Good buy up to only: none")
+    answer({ res(LOFTY, "of the Defender", X - 1000) })
+    eq(QF.snipe.target, nil, "a copy under the price math: not armed")
+    eq(pc().status.__text, "Checked. Nothing at a price that passes your rule.")
+  end)
+  QF.fair, QF.supplyOf, Core.judgeX, G.C_CVar.GetCVarBool, QF.db.opt.defaultMinProfit = inner, supply, judgeX, letters, dmp
+  QF.snipe.target = nil
+  pprice("", "", "")
+  clearLive()
+  plook()
+  if not fine then error(err, 0) end
 end)
 
 T("price check: refreshes create no frames; the Plate world restored", function()

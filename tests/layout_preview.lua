@@ -1937,6 +1937,10 @@ state("price_one_borrowed", function() -- the only Strength listed: buying it le
   pcEnter("Revenant Chestplate of Strength")
   pcPrice(nil)
 end)
+state("price_one_math_borrowed", function() -- the price math alone under the borrowed line: F 102, FX's 4 rows
+  JOVER = with({ copies = 3, rEv = "Some" })
+  pcPrice(nil)
+end)
 state("price_one_sold", function() -- 7 rows: 12 Defender sales on 6 days (Sold slot 2 cut), one under half the middle listing
   local s = { sale(3, 20000, "of the Defender") }
   for d = 1, 6 do for i = 1, 2 do s[#s + 1] = sale(d, 45000 + d * 1111 + i * 99, "of the Defender") end end
@@ -1968,6 +1972,12 @@ state("price_one_long", function() -- the longest suffix name and Blocked line: 
   local t = { pcPage().head.line, pcPage().fair.src, pcPage().facts.title }
   for i, f in ipairs(t) do t[i] = "\"" .. plain(f.__text or "") .. "\"" end
   note("price_one_long: " .. table.concat(t, ", "))
+end)
+state("price_one_math", function() -- the price math alone at its longest: the widest Good buy up to, 999 copies (2 lines)
+  pcEnter("Revenant Chestplate of the Defender")
+  JOVER = with({ copies = 999, copyCap = 30, r = 1420000 })
+  pcPrice(nil)
+  note("price_one_math: \"" .. plain(pcPage().fair.math.__text or "") .. "\"")
 end)
 state("price_menu", function() -- two-line rows; the longest meta: 24 listed from 999g 99s · 12 sold, middle 999g 99s
   local s, ps = {}, {}

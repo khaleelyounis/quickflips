@@ -939,13 +939,14 @@ function QF.salesDays(house, today)
   return daysMemo[k]
 end
 
--- Good buy up to (7.3): g, or nil and the gate; and the judge's facts x (x.base, x.V, x.r). Nothing without a fair value.
+-- Good buy up to (7.3): g, or nil and the gate; the judge's facts x (x.base, x.V, x.r); and the price math alone,
+-- Core.goodBuy on V with no gate (docs/V043_SPEC.md 16). Nothing without a fair value.
 function QF.goodBuy(f, rule, c, vendor)
   if not f.v then return nil end
   local o = terms(c or QF.ctx(), vendor, f)
   local x = Core.judgeX(f.j, nil, {}, o)
   local g, gate = Core.goodBuyAt(x, rule, o)
-  return g, gate, x
+  return g, gate, x, x.V and Core.goodBuy(x.V, rule, o)
 end
 
 -- The price-free judge's f (the tooltip, Price check with no price): QF.fair at the cheapest listed copy, so that copy is

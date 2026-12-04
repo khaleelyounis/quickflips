@@ -177,7 +177,7 @@ local function model()
   -- the entry's verdict only at the price it was judged at (an Explore gap's row.min is its k-th listing, v its cheapest)
   P.v = it.price and ((P.reused and it.price == (x.vAt or x.row.min) and x.v) or QF.verdict(it.price, P.f, P.rule, P.c, vendor)) or nil
   local gf = it.price and P.f or (it.pet and QF.fairAtLow(it.key, nil, P.c) or QF.fairAtLow(tostring(it.id), it.id, P.c, P.fx))
-  P.good, P.goodGate, P.goodX = QF.goodBuy(gf, P.rule, P.c, vendor)
+  P.good, P.goodGate, P.goodX, P.alone = QF.goodBuy(gf, P.rule, P.c, vendor)
   -- docs/V043_SPEC.md 0: one named gear suffix gets the one-suffix page; gf is the judge's f (no price: QF.fairAtLow)
   P.one, P.gf = P.gear and named(it.sfx), gf
 end
@@ -310,6 +310,12 @@ local function ruleWords()
 end
 
 local ALL = { flooded = true, growing = true, sliding = true, known = true } -- measured over all suffixes (V043 G)
+-- the Blocked line's reason with its scope (docs/V043_SPEC.md 4); the price math alone says it too (16)
+local function blockedWords(g, x, r)
+  if g == "listed" then return QF.gateWords(g, x, r, "long") end
+  local all = (ALL[g] and not (g == "known" and x.fresh == false)) and " (all suffixes)" or ""
+  return QF.gateWords(g, x, r, "word") .. all
+end
 local function verdictLine()
   local v, f, it, r = P.v, P.f, P.item, P.rule
   if v and v.flip and r.vendor then
@@ -323,9 +329,7 @@ local function verdictLine()
     local x, g = P.goodX, P.goodGate
     if not (x and x.base) then return "No good buy: too little data." end
     if P.good then return "Passes every check at resale " .. m(x.base) .. "." end
-    if g == "listed" then return "Blocked: " .. QF.gateWords(g, x, r, "long") .. "." end
-    local all = (ALL[g] and not (g == "known" and x.fresh == false)) and " (all suffixes)" or ""
-    return "Blocked: " .. QF.gateWords(g, x, r, "word") .. all .. "."
+    return "Blocked: " .. blockedWords(g, x, r) .. "."
   end
   if not it.price then
     local base = P.goodX and P.goodX.base
@@ -500,6 +504,21 @@ local function resaleBlock()
     F.borrow:SetText(text)
   end
   local hF = not base and 58 or show and 86 or 44
+  -- the price math alone (docs/V043_SPEC.md 16): a market gate blocks Good buy up to; grey, under the headline or the
+  -- borrowed line, 1 or 2 lines. Buy is never made ready at it: armPrice reads P.good only.
+  local g = P.goodGate
+  local alone = g and Core.GATE_AT[g] > Core.GATE_AT.profit and P.alone
+  F.math:SetShown(alone and true or false)
+  F.mathHover:SetShown(alone and true or false)
+  if alone then
+    local text = "Price math alone: up to about " .. m(alone) .. " for " .. m(P.rule.minProfit or 0) .. " profit (blocked: "
+      .. blockedWords(g, x, P.rule) .. ")."
+    F.math:SetText(text)
+    F.math:SetPoint("TOPLEFT", F, "TOPLEFT", 10, 6 - hF)
+    F.mathTip = "Good buy up to with the market checks left out: the most you can pay at resale " .. m(x.base)
+      .. " and still meet the rule below. Check listings now does not get Buy ready at it."
+    hF = hF + (fits(text, 716) and 16 or 26)
+  end
   F:SetHeight(hF)
   FX:ClearAllPoints()
   FX.h = 208 - hF
@@ -510,6 +529,8 @@ end
 local function fairBlock()
   F.borrow:Hide()
   F.borrowHover:Hide()
+  F.math:Hide()
+  F.mathHover:Hide()
   if P.one then return resaleBlock() end
   local f, it = P.f, P.item
   local has = f.v ~= nil
@@ -1482,6 +1503,8 @@ function ui.buildPrice(p)
   F.none = fs(F, 12, "sec", 10, -40, 716)
   F.borrow = wrap(fs(F, 12, "body", 10, -38, 716), 3) -- docs/V043_SPEC.md 5
   F.borrowHover = hover(F, F.borrow, function() return F.borrowTip end) -- shown with it: it would catch the mouse over FX
+  F.math = wrap(fs(F, 12, "sec", 10, -38, 716), 2) -- docs/V043_SPEC.md 16; placed by resaleBlock
+  F.mathHover = hover(F, F.math, function() return F.mathTip end) -- shown with it, as F.borrowHover
   p.fair = F
 
   -- the suffix on this item (docs/V043_SPEC.md 2): 7 slots, a label on a row's first; placed under F by resaleBlock

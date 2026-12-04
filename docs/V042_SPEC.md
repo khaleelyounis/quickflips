@@ -23,7 +23,7 @@ every real gear key has `itemLevel > 0`, so `id:0:0:0` answered 0 rows ("Sold ou
   suffix.
 - `QF.everyListing(key)`: suffix 0 and (level 0 or not gear). Only such answers fill Sell's `liveItem` and Price
   check's every-suffix words; an exact-key answer is one variant.
-- Limit: an exact-key answer in Price check does not update Listed now (Sell keeps every-listing answers only).
+- Limit (void since 0.4.3, docs/V043_SPEC.md 8): an exact-key answer in Price check does not update Listed now (Sell keeps every-listing answers only). Now every answer is recorded for its suffixes.
 - Limit: the reverse map assumes one id per suffix name (true on the real file: 49 and 49).
 - Limit: the cleared-key (every-variant) answer is read from its first batch only (`onItem` has no
   ITEM_SEARCH_RESULTS_ADDED), sorted across every suffix: a wanted suffix past that batch (many cheaper copies of other

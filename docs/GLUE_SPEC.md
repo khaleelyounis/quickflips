@@ -322,6 +322,7 @@ Implement exactly these names; the other worker relies on them.
   - **Sniper.lua.** `QF.searchesFor(it)`: the saved searches, in order, that `Core.searchFinds` says would return listing `it`, each recorded as `send` records it (no request). `onItem` counts only results of `o.onlySfx` when an entry has one (a part whose name is not learned never matches).
   - **SellUI.lua.** `S.onLive = QF.hooks()`, fired with the itemKey at the end of every item search answer (`ITEM_SEARCH_RESULTS_UPDATED` and `_ADDED`), after `db.live` is written.
   - **UI.lua / LedgerUI.lua.** The tab, the build call; Snipe's detail strip link and the Ledger rows' link read "Price check >" and call `QF.showPrice`.
+  - **0.4.3 (docs/V043_SPEC.md):** with `P.one` (gear, named suffix) PriceUI.lua builds Resale in inset F, the new insets FX ("The suffix on this item") and LS.others / LS.pick, `F.borrow` and the Blocked line, from `QF.itemKeys`, `Core.salesList`, `QF.salesDays` and the price-free judge's `f.j` (`newestDay`, `copies`); the suffix menu rows carry sold counts (`k.outs`). SellUI's answer handler records every answer's suffixes in `db.live`. `listed` counts this key's copies only (`keysOf` has no `depth`). Any suffix, No suffix, goods and pets are unchanged.
 
 ## Tests (pure Lua, no game)
 Write one standalone test script per worker that loads the real addon files into a **mock WoW environment** and asserts the rules. Run each with a Lua 5.1 interpreter (`lua5.1 tests/<file>.lua`) from the repo root; it exits 1 on failure.

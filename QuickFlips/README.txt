@@ -14,7 +14,9 @@ battle pets and miscellaneous items, Uncommon quality or better), then:
 - Explore: steals in your whole last scan, backed by a real sale and checked
   for saturation, to buy right there, and search ideas to add to Snipe,
 - Price check: type any item from your scans, pick its suffix and a price,
-  and see whether it is a good buy; one click checks the live listings,
+  and see whether it is a good buy; with one suffix picked it shows that
+  suffix's resale, listings, sales and what blocks a buy; one click checks
+  the live listings,
 - Sell: shows the items in your bags one at a time with a suggested price
   and posts them,
 - Ledger: books your buys and sales and shows your profit.
@@ -56,6 +58,8 @@ First steps
    costs at most 70% of its resale value (the At most box); the resale rests
    on that item's own copies and sales. Search ideas: Add to Snipe saves one.
 6. Price check: type an item name, pick its suffix, type a price, press Enter.
+   With a suffix picked and no price, it says what the item resells for and
+   why a buy is or is not blocked, for that suffix.
 7. Sell: check the suggested price for the item in view, click Post.
 8. Ledger: open a mailbox now and then. Sales, expired and cancelled auctions
    are booked from your mail; buys and posts are booked when they happen.

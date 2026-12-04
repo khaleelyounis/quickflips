@@ -271,8 +271,8 @@ T("isTrap boundaries: median ROI below 0 over 2+ flips; sell-through below 0.2 o
   local C = ns.Core
   eq(C.isTrap(nil, nil), false)
   eq(C.isTrap({ n = 1, wins = 0, medianROI = -0.5 }, nil), false, "one flip")
-  local yes, why = C.isTrap({ n = 2, wins = 0, medianROI = -0.124 }, nil)
-  eq(yes, true, "two flips"); eq(why, "you lost money on 2 of 2 flips")
+  local yes, why, all = C.isTrap({ n = 2, wins = 0, medianROI = -0.124 }, { str = C.str(0, 5), obs = 5 })
+  eq(yes, true, "two flips"); eq(why, "you lost money on 2 of 2 flips"); eq(all, nil, "the flips reason is per name: no scope")
   yes, why = C.isTrap({ n = 5, wins = 2, medianROI = -0.01 }, nil)
   eq(why, "you lost money on 3 of 5 flips", "the losing count is n - wins")
   eq(C.isTrap({ n = 5, medianROI = 0 }, nil), false, "ROI exactly 0")
@@ -280,6 +280,7 @@ T("isTrap boundaries: median ROI below 0 over 2+ flips; sell-through below 0.2 o
   eq(C.isTrap(nil, { str = C.str(0, 4), obs = 4 }), false, "4 observations")
   yes, why = C.isTrap(nil, { str = C.str(0, 5), obs = 5 })
   eq(yes, true, "5 observations"); eq(why, "only 14% of its listings sold, over 5 scans")
+  eq(select(3, C.isTrap(nil, { str = C.str(0, 5), obs = 5 })), true, "sell-through: measured over all suffixes (V043 9)")
   eq(C.isTrap(nil, { str = C.str(1, 7), obs = 8 }), false, "sell-through exactly 0.2")
   eq(C.isTrap(nil, { str = C.str(1, 8), obs = 9 }), true, "2/11 is below 0.2")
   eq(C.isTrap({ n = 3, medianROI = 0.4 }, { str = 0.9, obs = 20 }), false, "a good item")

@@ -1079,13 +1079,14 @@ function C.fits(q, r)
   return true
 end
 
--- item: the L.byItem row for the name (or nil); st: C.stats. Returns true and the reason, or false.
+-- item: the L.byItem row for the name (or nil); st: C.stats. Returns true and the reason, or false. A third true: the
+-- reason is sell-through, measured over all suffixes (docs/V043_SPEC.md 9).
 function C.isTrap(item, st)
   if item and item.n >= 2 and item.medianROI and item.medianROI < 0 then
     return true, ("you lost money on %d of %d flips"):format(item.n - (item.wins or 0), item.n)
   end
   if st and st.obs and st.obs >= 5 and st.str < 0.2 then
-    return true, ("only %d%% of its listings sold, over %d scans"):format(math.floor(st.str * 100 + 0.5), st.obs)
+    return true, ("only %d%% of its listings sold, over %d scans"):format(math.floor(st.str * 100 + 0.5), st.obs), true
   end
   return false
 end

@@ -788,14 +788,27 @@ local function openMenu()
   local it = P.item
   local rows = { { sfx = "?", label = "Any suffix", meta = "priced on its other suffixes" } }
   local keys, has, seen, listed = QF.itemKeys(it.id), hasSfx(it.id), {}, {}
+  -- every key with listings or counted sales (the seen and sold the value counts), most sold first (docs/V043_SPEC.md 6)
   for name, k in pairs(keys) do
-    if k.prices and #k.prices > 0 and name:sub(1, 1) ~= "?" then listed[#listed + 1] = { name = name, n = k.n, lo = lowest(k.prices) } end
+    if name:sub(1, 1) ~= "?" then
+      local asks = {}
+      for _, o in ipairs(k.outs or NONE) do if o.out == "seen" or o.out == "sold" then asks[#asks + 1] = o.ask end end
+      local n = k.prices and #k.prices > 0 and k.n or 0
+      if n > 0 or #asks > 0 then
+        listed[#listed + 1] = { name = name, n = n, lo = lowest(k.prices), s = #asks, mid = Core.medianRaw(asks) }
+      end
+    end
   end
-  table.sort(listed, function(a, b) if a.n ~= b.n then return a.n > b.n end return a.name < b.name end)
+  table.sort(listed, function(a, b)
+    if a.s ~= b.s then return a.s > b.s end
+    if a.n ~= b.n then return a.n > b.n end
+    return a.name < b.name
+  end)
   if not has then rows[#rows + 1] = { sfx = "0", label = "No suffix" } end
   for _, x in ipairs(listed) do
     seen[x.name] = true
-    local meta = "×" .. x.n .. " from " .. m(x.lo)
+    local meta = (x.n > 0 and (x.n .. " listed from " .. m(x.lo)) or "none listed")
+      .. (x.s > 0 and (" · " .. x.s .. " sold, middle " .. m(math.floor(x.mid))) or "")
     if x.name == "0" and not has then rows[2].meta = meta
     else rows[#rows + 1] = { sfx = x.name, label = x.name == "0" and "No suffix" or x.name, meta = meta } end
   end
@@ -1098,13 +1111,15 @@ function ui.buildPrice(p)
   SG:SetPoint("TOPLEFT", L.box, "BOTTOMLEFT", -6, -2)
   SG:Hide()
   p.suggest = SG
-  SM = ui.makeTable(p, { cols = { {}, { nil, 120 } }, rows = 10, h = 24, cellFont = { FONTS[12][2], "sec" },
+  -- two-line rows: the suffix, then its listed and sold meta (docs/V043_SPEC.md 6)
+  SM = ui.makeTable(p, { two = true, cols = { {} }, rows = 10, h = 32, metaFont = { FONTS[12][2], "sec" },
     items = function() return P.sm end, fill = function(r, e)
       r.name:SetText(e.sfx and e.label or colored(C.gold, e.label))
-      r.cells[2]:SetText(e.meta or "")
+      r.meta:SetText(e.meta or "")
+      r.tags:SetText("")
     end, click = function(e) if e.sfx then pickSfx(e.sfx) end end })
   SM:SetFrameStrata("DIALOG")
-  SM:SetWidth(320)
+  SM:SetWidth(360)
   SM:SetPoint("TOPLEFT", L.sfx, "BOTTOMLEFT", 0, -2)
   SM:Hide()
   p.sfxMenu = SM

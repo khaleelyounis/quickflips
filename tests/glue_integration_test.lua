@@ -1537,7 +1537,7 @@ T("price check: has suffixes comes from the item's keys", function()
   eq(pc().sfxMenu.__shown, true, "the suffix menu opens by itself")
   local sm = PS().sm
   eq(sm[1].label .. " | " .. sm[1].meta, "Any suffix | priced on its other suffixes")
-  eq(sm[2].label .. " | " .. sm[2].meta, "of Magic | ×1 from 6g 21s", "its listed suffixes, most listed first, then A-Z")
+  eq(sm[2].label .. " | " .. sm[2].meta, "of Magic | 1 listed from 6g 21s", "its listed suffixes, most sold, most listed, then A-Z")
   eq(sm[3].label, "of the Beast"); eq(sm[4].label, "of the Champion")
   eq(sm[5].sfx, nil, "a divider"); eq(sm[5].label, "Other suffixes of this type")
   ok(rowOf(sm, "of the Defender") > 5, "the type's other suffixes after it")
@@ -1548,7 +1548,7 @@ T("price check: has suffixes comes from the item's keys", function()
   click(pc().lookup.sfx)
   eq(pc().sfxMenu.__shown, true)
   sm = PS().sm
-  eq(sm[2].label .. " | " .. sm[2].meta, "No suffix | ×3 from 5g 00s"); eq(sm[3].label, "Other suffixes of this type")
+  eq(sm[2].label .. " | " .. sm[2].meta, "No suffix | 3 listed from 5g 00s"); eq(sm[3].label, "Other suffixes of this type")
   ok(rowOf(sm, "of the Defender"), "the plate suffixes under the divider")
   click(pc().lookup.sfx)
   eq(pc().sfxMenu.__shown, false, "a second click closes it")
@@ -2379,6 +2379,41 @@ T("price check (282): goods whose item level the client has not loaded send noth
   PS().item, PS().deal = nil, nil
   clearLive()
   eq(#violations, 0, table.concat(violations, "; "))
+end)
+
+-- One suffix (docs/V043_SPEC.md 1-7, 9) ---------------------------------------------------------------------------
+local function plook(text) QF.fairChanged(); penter(text or "Lofty Legguards of the Defender"); return PS() end
+local DEF = "b" .. SFX_ID["of the Defender"]
+local function sales(list) -- { { day offset, price, suffix group } }: db.sales of Lofty; a scan counts the sales days again
+  local s
+  for _, e in ipairs(list) do s = Core.salesPush(s, QF.today() + e[1], { { p = e[2], g = e[3] or DEF } }) end
+  QF.db.sales.F[tostring(LOFTY)] = s
+  QF.fire(QF.onScanDone)
+end
+
+T("menu_sold_rows: two-line rows with listed and sold; sold-only suffixes; most sold first", function()
+  clearLive()
+  local KN = "b" .. SFX_ID["of the Knight"]
+  sales({ { 0, 30000, KN }, { -1, 31000, KN }, { 0, 40000 }, { 0, 60000, "b" .. SFX_ID["of Magic"] } })
+  pprice("", "", "")
+  plook("Lofty Legguards")
+  local SM = pc().sfxMenu
+  eq(SM.__shown, true); eq(SM.__w, 360); eq(SM.rows[1].__h, 32, "two-line rows")
+  local sm, t = PS().sm, {}
+  for i = 1, 7 do t[i] = sm[i].label .. " | " .. tostring(sm[i].meta) end
+  eq(table.concat(t, "\n"), table.concat({ "Any suffix | priced on its other suffixes",
+    "of the Knight | none listed · 2 sold, middle 3g 05s",
+    "of Magic | 1 listed from 6g 21s · 1 sold, middle 6g 00s",
+    "of the Defender | none listed · 1 sold, middle 4g 00s",
+    "of the Beast | 1 listed from 7g 00s",
+    "of the Champion | 1 listed from 6g 45s",
+    "Other suffixes of this type | nil" }, "\n"), "most sold, then most listed, then A-Z")
+  eq(SM.rows[2].meta.__text, "none listed · 2 sold, middle 3g 05s"); eq(SM.rows[2].tags.__text, "")
+  for _, x in ipairs(sm) do ok(x.label ~= "of the Knight" or x.sfx, "Knight once, above the divider") end
+  click(SM.rows[2])
+  eq(PS().item.sfx, "of the Knight", "a sold-only suffix picks")
+  QF.db.sales.F[tostring(LOFTY)] = nil
+  QF.fire(QF.onScanDone)
 end)
 
 T("price check: refreshes create no frames; the Plate world restored", function()

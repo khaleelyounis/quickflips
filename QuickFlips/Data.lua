@@ -1010,17 +1010,18 @@ end
 -- One gate in words (docs/V31_SPEC.md 14.1): form "word" (meta lines, Price check's verdict line, Explore's row line 2,
 -- the near misses, the tooltip) or "long" (Snipe's verdict line, tooltips, detail strips). x: the judge's facts; rule:
 -- the rule in use (rule.src "explore": Explore's boxes, named At most and Min profit). listed counts this item + suffix;
--- a named suffix's long known, flooded, growing and sliding say " (all suffixes)" (docs/V043_SPEC.md G).
+-- a named suffix's long known, flooded, growing and sliding say " (all suffixes)" (docs/V043_SPEC.md G). mm: the vendor
+-- price's money mode, "price" by default (Price check's hovers pass "table", docs/V043_SPEC.md 17.1).
 local function worse(a, b, hi)
   if a and b then return hi and math.max(a, b) or math.min(a, b) end
   return a or b
 end
-function QF.gateWords(gate, x, rule, form)
+function QF.gateWords(gate, x, rule, form, mm)
   x, rule = x or NONE, rule or NONE
   local long, ex, s0, s1 = form == "long", rule.src == "explore", x.s0 or NONE, x.s1 or NONE
   local pool, all = QF.poolWord(x.pool), (x.cls and x.cls ~= "none") and " (all suffixes)" or ""
   if gate == "reading" then return long and "reading your last scan: judged when it ends" or "reading your last scan" end
-  if gate == "vendor" then return long and ("a vendor pays " .. QF.money(x.vendor or 0, "price") .. ", about this price") or "vendor price" end
+  if gate == "vendor" then return long and ("a vendor pays " .. QF.money(x.vendor or 0, mm or "price") .. ", about this price") or "vendor price" end
   if gate == "suffix" then
     if x.cls == "none" then return long and "no suffix: Uncommon items need a good one" or "no good suffix" end
     if x.cls == "mid" then return long and ("an average suffix for " .. pool .. " (Uncommon items need a good one)") or "average suffix" end

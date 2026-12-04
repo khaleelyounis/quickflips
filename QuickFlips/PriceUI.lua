@@ -390,7 +390,7 @@ local function header()
   elseif f.v then
     local words = (P.one and not it.price) and "No good buy" or "Nothing passes the rule"
     H.chip:set(nil, nil, words)
-    H.chipTip = { words, P.goodGate and { cap(QF.gateWords(P.goodGate, P.goodX, P.rule, "long")) }
+    H.chipTip = { words, P.goodGate and { cap(QF.gateWords(P.goodGate, P.goodX, P.rule, "long", "table")) }
       or { { note = "No price meets the rule below at this resale." } } }
   else
     H.chip:set(nil)
@@ -407,13 +407,15 @@ local function header()
   H.line:SetText(fitLine)
   local whole = fitLine ~= line and line or nil -- a cut line's whole text: after the other lines, before the note
   -- its hover (docs/V043_SPEC.md 17.5): the profit, the cut and the deposit, a gate's reason
-  local profit, lines = v and v.profit, { { l = "Cut", r = pct(QF.db.opt.cut[P.c.house]) }, { l = "Deposit", r = "8 h" } }
+  local profit, lines = v and v.profit, { { l = "Cut", r = pct(QF.db.opt.cut[P.c.house]) }, { l = "Deposit", r = "8 h listing" } }
   if v and v.gate and v.why == v.gate then
     lines[#lines + 1] = { h = "Not a deal" }
-    lines[#lines + 1] = cap(QF.gateWords(v.gate, v.x, P.rule, "long"))
+    lines[#lines + 1] = cap(QF.gateWords(v.gate, v.x, P.rule, "long", "table"))
   end
   lines[#lines + 1] = whole
-  H.lineTip = { { l = "Profit", r = profit and ui.signed(profit) or "needs a price", rc = not profit and "sec" or nil },
+  -- a price typed but no profit (Any suffix, no resale): not "needs a price"
+  H.lineTip = { { l = "Profit", r = profit and ui.signed(profit) or (it.price and "no resale value" or "needs a price"),
+    rc = not profit and "sec" or nil },
     noted(lines, "If it sells at its resale value, after the cut and the deposit.") }
   if P.one and not it.price then -- no profit sentence with no price (docs/V043_SPEC.md 4)
     local g, x, tip = P.goodGate, P.goodX, nil
@@ -422,9 +424,9 @@ local function header()
     elseif g then
       local longs = {}
       if g ~= "profit" and g ~= "vendor" then -- the price-free gates: every other one that fails too, in stealGate's order
-        for _, o in ipairs(Core.stealGate(x, true)) do if o ~= g then longs[#longs + 1] = cap(QF.gateWords(o, x, P.rule, "long")) end end
+        for _, o in ipairs(Core.stealGate(x, true)) do if o ~= g then longs[#longs + 1] = cap(QF.gateWords(o, x, P.rule, "long", "table")) end end
       end
-      tip = { { l = "Blocked", r = count(1 + #longs, "check", "checks") }, { cap(QF.gateWords(g, x, P.rule, "long")) } }
+      tip = { { l = "Blocked", r = count(1 + #longs, "check", "checks") }, { cap(QF.gateWords(g, x, P.rule, "long", "table")) } }
       if #longs > 0 then
         table.insert(tip[2], { h = "Also failing" })
         for _, l in ipairs(longs) do table.insert(tip[2], l) end
@@ -531,8 +533,8 @@ local function resaleTip(base, borrowed)
     local sim, n = t.salesFrom == "similar", t.ns
     if t.salesFrom == "item" and n >= 3 then
       add("sales", "Sales here, middle (" .. n .. ")", math.floor(t.sale))
-    else
-      rest = { l = sim and (n == 1 and "Similar sale (1, not used)" or ("Similar sales, middle (" .. n .. ", not used)"))
+    elseif not (n == 1 and not sim and use == "newest" and not x.newestSim and math.floor(t.sale) == x.newest) then -- not the used sale again
+      rest = { l = sim and (n == 1 and "Similar sale (1, not here)" or ("Similar sales, middle (" .. n .. ", not here)"))
         or (n == 1 and "Sale here (1, needs 3)" or ("Sales here, middle (" .. n .. ", needs 3)")), r = m(math.floor(t.sale)), lc = "sec", rc = "sec" }
     end
   end
@@ -543,7 +545,8 @@ local function resaleTip(base, borrowed)
     if (a.term == use) ~= (b.term == use) then return a.term == use end
     return TERM[a.term] < TERM[b.term]
   end)
-  for _, c in ipairs(cands) do lines[#lines + 1] = c.term == use and used(c.l, c.v) or { l = c.l, r = m(c.v) } end
+  -- the used one at the value Resale took (rounded down to the silver), as the title
+  for _, c in ipairs(cands) do lines[#lines + 1] = c.term == use and used(c.l, Core.floorSilver(c.v)) or { l = c.l, r = m(c.v) } end
   lines[#lines + 1] = rest
   if f.v then
     lines[#lines + 1] = { l = "Fair value", r = m(f.v) }
@@ -941,7 +944,8 @@ local function factsBlock()
     S[#S + 1] = { l = dayOf(Core.day(x[1].t)) .. (x[1].out == "sold" and ", yours" or "") .. x[2], r = m(x[1].ask), lc = left, rc = left }
   end
   if k and k.left then S[#S + 1] = { l = "Middle listing", r = m(math.floor(k.view.m)) } end
-  local tip = { { l = "Sold", r = D == 0 and "none seen yet" or seen == 0 and "none seen" or (seen .. " seen") }, noted(S, (D == 0
+  local tip = { { l = "Sold", r = (D == 0 and "none seen yet" or seen == 0 and "none seen" or (seen .. " seen"))
+    .. (mine > 0 and (", " .. mine .. " yours") or "") }, noted(S, (D == 0
     and "Sales show after two of your scans a few hours apart." or SOLD_TIP) .. (k and k.left and " Sales under half the middle listing are left out." or "")) }
   local days = count(D, "scan day", "scan days")
   add("Sold", (D == 0 and "none seen yet: sales show after two scans a few hours apart"
@@ -1029,12 +1033,12 @@ end
 local function rowTip(r)
   if not r then return nil end
   if r.none then return { l = r.label, r = "none listed" } end
-  return { l = r.label, r = m(r.lo) }, { { l = "Listed", r = tostring(r.n) },
+  return { l = r.label, r = "from " .. m(r.lo) }, { { l = "Listed", r = tostring(r.n) },
     r.scan and { l = "At your scan", r = date("%H:%M", r.t) } or { l = "Checked", r = ui.ago(QF.now() - r.t) } }
 end
 -- Row 4's when there are more: rows 4 on, cheapest first, each label cut to fit; the scan's time and the newest check's age.
 local function moreTip()
-  local t, scan, newest = { { h = "Cheapest first" } }, nil, nil
+  local t, scan, newest = { { h = "Each suffix's cheapest, low to high" } }, nil, nil
   for k = 4, #P.lsRows do
     local x = P.lsRows[k]
     local tail, r = x.none and "" or (", " .. x.n .. " listed" .. (x.scan and "" or ", checked")), x.none and "none listed" or m(x.lo)
@@ -1219,10 +1223,12 @@ local function checkTip()
   if not it then return nil end
   if it.pet then return T, { { note = "Pets can't be checked from here: search them in Blizzard's Buy tab." } } end
   if not QF.ahOpen then return T, { { note = ui.AH_ONLY } } end
-  local min = armPrice()
+  local min, all = armPrice(), every(askOf())
   local t = { { l = "Sends", r = "1 search" },
-    { l = "Searches", r = every(askOf()) and "all suffixes" or it.sfx == "0" and "without a suffix" or (it.sfx .. " only") },
+    { l = "Searches", r = all and "all suffixes" or it.sfx == "0" and "without a suffix" or (it.sfx .. " only") },
     min > 0 and { l = "Buy ready in Snipe up to", r = m(min) } or { l = "Buy", r = "not ready: no price passes your rule", lc = "sec", rc = "sec" } }
+  -- every listing asked, Buy made ready on this suffix's only (dealOf's onlySfx)
+  if min > 0 and all and P.gear and it.sfx ~= "?" then t[4] = { l = "Buy ready for copies", r = of(it.sfx) } end
   return T, noted(t, min > 0 and "One item search; Buy is made ready for the cheapest copy at or under the price." or "One item search.")
 end
 

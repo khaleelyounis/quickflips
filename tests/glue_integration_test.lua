@@ -1448,9 +1448,11 @@ T("price check: the same value as Snipe's row (the Lofty replay)", function()
   ok(pc().head.rule.__text:find("^Plate rule:"), "the row's search: " .. pc().head.rule.__text)
   ok(tipsOf(pc().head):find("This row's search, Plate.", 1, true), "its tooltip")
   eq(PS().v, d.v, "the row's verdict")
-  eq(pc().fair.value.__text, "5g 61s"); eq(pc().fair.ev.__text, "Thin evidence")
-  eq(pc().fair.src.__text, "Mostly other suffixes of this and similar items, scaled to the Defender", "the long sources fit")
-  eq(pc().fair.ruler.mark.__text, "2g 69s 69c · 48%", "the ruler marks the price")
+  -- one suffix (docs/V043_SPEC.md 1): Resale, the judge's evidence (judgeable reads Some), what set it; no ruler
+  eq(pc().fair.lbl.__text, "Resale"); eq(pc().fair.value.__text, "5g 61s"); eq(pc().fair.ev.__text, "Some evidence")
+  eq(pc().fair.src.__text, "estimate: borrowed, no Defender data on this item", "no Defender listed or sold: all borrowed")
+  eq(pc().fair.value.__tc[1], (QF.ui.rgb("c2bcb2")), "a borrowed value in grey")
+  eq(pshown(pc().fair.ruler), false, "one suffix: no ruler")
   local t0 = W.time
   W.time = W.time + 6 * 3600 -- the clock on 6 h, and a newer look at the Defender written without S.onLive
   QF.recordLive(LOFTY, "of the Defender", { 30000 }, 1)
@@ -1741,9 +1743,8 @@ T("price check: the answer repaints live and arms Snipe's Buy on your suffix onl
   eq(QF.snipe.opened.seen.n, 1, "only your suffix counted")
   local LS = pc().listed
   eq(LS.title.__text, "Listed now"); eq(LS.note.__text, "checked just now: 3 listings, 3 suffixes")
-  local r1 = LS.sfxRows[1]
-  eq(plain(r1.name.__text), "of the Defender", "your suffix first"); ok(gold(r1.name), "in gold")
-  eq(r1.cells[1].__text .. " " .. r1.cells[2].__text, "×1 3g 10s")
+  eq(pc().facts.slots[1].val.__text, "1 by others: 3g 10s (checked just now)", "one suffix: its Listed row reads the answer")
+  eq(pshown(LS.sfxRows[1]), false, "no suffix rows")
   eq(pshown(pc().buyLink), true, "Buy it in Snipe >")
   eq(PS().f.key and PS().f.key.n, 1, "the fair value read again, with the answer's Defender")
   local s0 = sent()
@@ -1797,10 +1798,9 @@ T("price check: a two-suffix answer is not a one-suffix answer; an answer that h
   local LS = pc().listed
   eq(LS.note.__text, "the answer held only of the Beast: the other suffixes are from your last scan")
   eq(LS.note.__tc[1], (QF.ui.rgb("e8b45a")), "in the warn colour")
-  local rows = {}
-  for _, r in ipairs(LS.sfxRows) do if r.__shown then rows[#rows + 1] = plain(r.name.__text) .. " " .. tostring(r.cells[2].__text) end end
-  eq(table.concat(rows, ", "), "of the Defender none listed, of the Beast 1g 50s, of Magic 6g 21s, of the Champion 6g 45s",
-    "the others keep their last-scan prices")
+  -- one suffix (docs/V043_SPEC.md 2, 3): the answer had none of the Defender; the others keep their last-scan prices
+  eq(pc().facts.slots[1].val.__text, "none by others (checked just now)", "a newer every-suffix answer without it")
+  ok(LS.others.__text:find("^3 listed across 3 other suffixes, from 1g 50s%. They are "), LS.others.__text)
   eq(QF.snipe.target, nil, "no Buy")
   eq(pc().status.__text, "Checked: only of the Beast came back. Search of the Defender in Blizzard's Buy tab.")
 end) end)
@@ -1864,8 +1864,9 @@ T("price check: how much it moves, how fast it sells, crowding", function()
   pprice("2", "69", "69")
   local T0 = 20782 * 86400 + 20 * 3600
   QF.db.scanAt.F = { [20782] = T0, [20783] = T0 + 3 * 3600 }
-  penter("Lofty Legguards of the Defender")
-  local MV, SP = pc().moves, pc().sells
+  penter("Lofty Legguards") -- the bars, note and trend: Any suffix (one suffix has its own facts, docs/V043_SPEC.md 2)
+  local MV, SP, FX = pc().moves, pc().sells, pc().facts
+  eq(pshown(MV), true); eq(pshown(FX), false, "no suffix facts for Any suffix")
   eq(MV.note.__text, "all suffixes · 3 h apart")
   QF.db.scanAt.F = {}
   penter()
@@ -1876,33 +1877,53 @@ T("price check: how much it moves, how fast it sells, crowding", function()
   eq(x0(MV.bars[1]) .. "-" .. MV.bars[1].bar.__w, "0-128", "the first bar: 24500 to 62100 on 24500..64500")
   eq(x0(MV.bars[2]) .. "-" .. MV.bars[2].bar.__w, "128-8")
   eq(MV.bars[1].range.__text, "2g 45s - 6g 21s")
-  eq(MV.text.__text, "Too few listings of the Defender at your last scan to say.")
+  eq(MV.text.__text, "Pick a suffix to see how its price moves.")
   eq(MV.trend.__shown, false, "2 scan days: no trend line")
   eq(SP.pace.__text, "Not seen yet: sales show after two scans a few hours apart, and your own from the mail.")
-  eq(SP.crowd.__text, "Crowding: 3 listed by others (all suffixes, none of the Defender); usual needs 3 scan days.")
+  eq(SP.crowd.__text, "Crowding: 3 listed by others (all suffixes); usual needs 3 scan days.")
   eq(PS().f.all, 3, "the tooltip's (3 all suffixes)")
+  -- the Defender: MV and SP hidden, its crowding in FX's Competing slot 2
+  local function slots()
+    local t = {}
+    for _, s in ipairs(FX.slots) do if pshown(s.val) then t[#t + 1] = s.lbl.__text .. "|" .. plain(s.val.__text) end end
+    return t
+  end
+  penter("Lofty Legguards of the Defender")
+  eq(pshown(MV), false); eq(pshown(SP), false); eq(pshown(FX), true)
   local hist = QF.db.h.F[tostring(LOFTY)]
   local pts = Core.decode(hist)
   pts[#pts].n = 9 -- the history counts every listing, yours too: never the "now"
   QF.db.h.F[tostring(LOFTY)] = Core.encode(pts)
   penter()
-  eq(SP.crowd.__text, "Crowding: 3 listed by others (all suffixes, none of the Defender); usual needs 3 scan days.")
+  local t = slots()
+  eq(t[4], "|3 by others across all suffixes; usual needs 3 scan days", "Competing slot 2: the snapshot's 3, not the history's 9")
   QF.db.h.F[tostring(LOFTY)] = hist
-  -- two sales of the Defender your scans saw and one of yours
+  -- two sales of the Defender your scans saw and one of yours (and a Beast: every suffix on Any suffix)
   QF.db.sales.F[tostring(LOFTY)] = Core.salesPush(nil, 20783, { { p = 60000, g = "b" .. SFX_ID["of the Defender"] },
     { p = 61000, g = "b" .. SFX_ID["of the Defender"] }, { p = 50000, g = "b" .. SFX_ID["of the Beast"] } })
+  QF.fire(QF.onScanDone) -- db.sales changes at a scan: the house's sales days are counted again
   local name, key = "Lofty Legguards of the Defender", "14928:b" .. SFX_ID["of the Defender"]
   QF.logEvent({ e = "buy", name = name, key = key, amt = 20000, link = resultLink(LOFTY, SFX_ID["of the Defender"], name) })
   QF.logEvent({ e = "post", name = name, key = key, amt = 60000, dep = 0 })
   QF.logEvent({ e = "sold", name = name, amt = 57000 })
   penter()
-  eq(SP.pace.__text, "About 2 a day (3 sales in 2 days: 1 yours, 2 seen at your scans).")
-  eq(plain(pc().listed.history.__text), "Your history: 1 finished flip of it, +" .. plain(QF.money(QF.ledger().flips[1].profit, "signed")):sub(2)
-    .. " in total; last sold for 6g 00s 00c (" .. os.date("%b %d", QF.ledger().flips[1].sellT) .. ").")
+  local D = QF.salesDays("F", QF.today())
+  eq(D, 1, "the fixture's sales: one day")
+  t = slots()
+  eq(t[2], "Sold|2 seen in " .. D .. " scan day, " .. Core.paceText(2, D) .. " · 1 yours in 14 days, about 1 every 14 days")
+  local last = QF.ledger().flips[1]
+  eq(t[#t], "You|1 finished flip of it, +" .. plain(QF.money(last.profit, "signed")):sub(2) .. " in total; last sold for 6g 00s 00c ("
+    .. os.date("%b %d", last.sellT) .. ").", "its history: the You row")
+  eq(pshown(pc().listed.history), false, "no history line with one suffix")
+  penter("Lofty Legguards")
+  eq(SP.pace.__text, "About 2 a day (4 sales in 2 days: 1 yours, 3 seen at your scans).", "Any suffix: every suffix's, no +")
+  eq(plain(pc().listed.history.__text), "Your history: 1 finished flip of it, +" .. plain(QF.money(last.profit, "signed")):sub(2)
+    .. " in total; last sold for 6g 00s 00c (" .. os.date("%b %d", last.sellT) .. ").")
   QF.showPrice(QF.ui.ledgerItem(name))
   eq(PS().item.sfx, "of the Defender", "a Ledger row: its link's suffix"); eq(PS().f.v, (QF.market(key)), "Fair now's value")
   for i = 1, 3 do eq(pc().lookup.boxes[i].__text, "", "no price") end
   QF.db.sales.F[tostring(LOFTY)] = nil
+  QF.fire(QF.onScanDone)
   QF.db.log = {}
   QF.fire(QF.onLog, {})
 end)
@@ -1913,7 +1934,7 @@ T("price check: the trend line from 7 scan days", function()
   for _, d in ipairs({ -12, -11, -10, -9 }) do pts[#pts + 1] = { d = 20783 + d, min = 100, med = 100, n = 3 } end
   for _, d in ipairs({ -5, -4, -3 }) do pts[#pts + 1] = { d = 20783 + d, min = 94, med = 94, n = 3 } end
   QF.db.h.F[tostring(LOFTY)] = Core.encode(pts)
-  penter("Lofty Legguards of the Defender")
+  penter("Lofty Legguards") -- the trend line: Any suffix (one suffix has no MV box)
   local MV = pc().moves
   eq(MV.trend.__shown, true); eq(MV.trend.__text, "Trend: down 6% this week (cheapest, vs 14 days)")
   table.remove(pts, 4)
@@ -1926,7 +1947,7 @@ end)
 T("price check: Listed rows, similar items, a row click", function()
   clearLive()
   pprice("2", "69", "69")
-  penter("Lofty Legguards of the Defender")
+  penter("Lofty Legguards") -- the suffix rows, chips and a row click: Any suffix (one suffix folds them, docs/V043_SPEC.md 3)
   local LS = pc().listed
   local function rows(list)
     local t = {}
@@ -1936,16 +1957,35 @@ T("price check: Listed rows, similar items, a row click", function()
     end
     return table.concat(t, ", ")
   end
-  eq(rows(LS.sfxRows), "of the Defender  none listed, of Magic ×1 6g 21s 111%, of the Champion ×1 6g 45s 115%, of the Beast ×1 7g 00s 125%",
-    "your suffix first (none listed), then by cheapest, % of this suffix's fair")
-  ok(gold(LS.sfxRows[1].name))
+  eq(rows(LS.sfxRows), "of Magic ×1 6g 21s 111%, of the Champion ×1 6g 45s 115%, of the Beast ×1 7g 00s 125%",
+    "by cheapest, % of the fair value")
+  eq(LS.leftHead.__text, "This item"); eq(pshown(LS.others), false); eq(pshown(LS.pick), false); eq(pshown(LS.share), false)
+  eq(LS.typical.__text, "typical"); eq(pshown(LS.leftCols[3]), true, "% of fair")
   eq(LS.note.__text, os.date("%H:%M", QF.db.snap.F.t) .. ", " .. QF.ui.ago(W.time - QF.db.snap.F.t))
+  -- one suffix: the other suffixes in one line, a link to the menu, the similar column's share (3, 7)
+  penter("Lofty Legguards of the Defender")
+  for i, r in ipairs(LS.sfxRows) do eq(pshown(r), false, "row " .. i .. " hidden") end
+  for _, x in ipairs(LS.leftCols) do eq(pshown(x), false, "no left column labels") end
+  eq(LS.leftHead.__text, "Other suffixes"); eq(LS.typical.__text, "middle")
+  eq(LS.others.__text, "3 listed across 3 other suffixes, from 6g 21s. They are 100% of the estimate.", "Magic, Champion, Beast")
+  eq(LS.share.__text, "not in the estimate", "no similar item of the Defender listed")
+  local s1 = sent()
+  pc().sfxMenu:Hide()
+  click(LS.pick)
+  eq(pc().sfxMenu.__shown, true, "Pick another suffix opens the menu"); eq(sent(), s1, "sends nothing")
+  click(LS.pick)
+  eq(pc().sfxMenu.__shown, false, "a second click closes it")
+  LS.pick.__scripts.OnEnter(LS.pick)
+  eq(lastCall("GameTooltip:SetText").args[1], "Opens the suffix menu. Sends nothing.")
   eq(LS.simNone.__text, 'Nothing with "of the Defender" listed within 3 levels at your last scan.'); eq(LS.simRows[1].__shown, false)
   eq(LS.rightHead.__text, "Similar items of the Defender · req. 47-53")
+  ok(tipsOf(LS):find("Similar items: other items of this type within 3 levels with this suffix, at your last scan; up to 4 "
+    .. "show. They are not in the estimate; the newest sale", 1, true), "the similar column's hover")
+  penter("Lofty Legguards")
   -- more suffixes than rows: the 4th says +N more and lists them in its tooltip
   for _, s in ipairs({ "of the Bear", "of the Owl" }) do QF.recordLive(LOFTY, s, { 80000 }, 1) end
   penter()
-  eq(plain(LS.sfxRows[4].name.__text), "+3 more")
+  eq(plain(LS.sfxRows[4].name.__text), "+2 more")
   ok(not LS.sfxRows[4].itemOf(LS.sfxRows[4]), "+N more: no item to Shift-click")
   LS.sfxRows[4].__scripts.OnEnter(LS.sfxRows[4])
   eq(count("GameTooltip:AddLine") > 0, true)
@@ -1953,7 +1993,7 @@ T("price check: Listed rows, similar items, a row click", function()
   penter()
   -- a row click picks that suffix (sends nothing); its similar items: Core.sellNearby's g3 lines of it
   local s0, reads = sent(), count("C_Item.GetItemInfo")
-  click(LS.sfxRows[3])
+  click(LS.sfxRows[2])
   eq(PS().item.sfx, "of the Champion"); eq(PS().item.entry, nil); eq(sent(), s0, "sends nothing")
   eq(count("C_Item.GetItemInfo"), reads, "no item read for the similar names")
   local fx = QF.factsFor(LOFTY)
@@ -2007,8 +2047,8 @@ T("price check: Listed rows, similar items, a row click", function()
   -- 280: a right-click on Price check's own rows picks in place, as a left click; 281: Shift on a row puts its item's
   -- name and suffix (289) in Blizzard's search box and leaves Price check as it is
   local function right(r) within("click", r, r.__scripts.OnClick, r, "RightButton", false) end
-  penter("Lofty Legguards of the Defender")
-  right(LS.sfxRows[3])
+  penter("Lofty Legguards")
+  right(LS.sfxRows[2])
   eq(PS().item.sfx, "of the Champion", "right-click on a Listed row: that suffix")
   local sim = LS.simRows[1].item.id
   right(LS.simRows[1])
@@ -2021,6 +2061,7 @@ T("price check: Listed rows, similar items, a row click", function()
   eq(ah.__search, QF.db.names[sim] .. " of the Champion", "Shift: the similar item with the suffix checked (289)")
   eq(lastCall("GameTooltip:SetText").args[1], "Press Search in Blizzard's Buy tab")
   eq(PS().item.id, LOFTY, "Shift: Price check stays on its item"); eq(PS().item.sfx, "of the Champion")
+  penter("Lofty Legguards") -- the Listed rows: Any suffix
   local listed = {}
   for i = 1, 3 do
     local x = LS.sfxRows[i].item
@@ -2029,7 +2070,7 @@ T("price check: Listed rows, similar items, a row click", function()
   ok(listed["of the Champion"] and listed["of the Beast"], "Listed rows of two suffixes")
   click(LS.sfxRows[listed["of the Beast"]])
   eq(ah.__search, QF.db.names[LOFTY] .. " of the Beast", "Shift on a Listed row: the item checked with that row's suffix")
-  eq(PS().item.sfx, "of the Champion", "Shift: the suffix checked is unchanged")
+  eq(PS().item.sfx, "?", "Shift: the suffix checked is unchanged")
   local beast = LS.sfxRows[listed["of the Beast"]].item
   beast.name = "?b99999" -- a suffix part not learned yet reads "?...": Shift puts the base name
   click(LS.sfxRows[listed["of the Beast"]])
@@ -2154,7 +2195,8 @@ T("price check: a goods row's hover; a commodity is refused; the history line wi
   QF.db.snap.F.i[tostring(GOODS)] = nil
   QF.fairChanged()
   pprice("", "", "")
-  penter("Lofty Legguards of the Defender")
+  penter("Lofty Legguards") -- the ruler and the history line: Any suffix (docs/V043_SPEC.md 1, 2)
+  eq(pshown(pc().fair.ruler), true)
   eq(plain(pc().fair.ruler.title.__text), "Fair value 5g 61s", "no price: the ruler says Fair value, in table money")
   local snap = QF.db.snap
   QF.db.snap = {}
@@ -2163,6 +2205,10 @@ T("price check: a goods row's hover; a commodity is refused; the history line wi
   eq(pc().listed.none.__shown, true, "no scan in 3 days")
   eq(pshown(pc().listed.history), true, "the history line needs no scan")
   eq(plain(pc().listed.history.__text), "Your history: no finished flips of this item yet.")
+  penter("Lofty Legguards of the Defender")
+  local you = pc().facts.slots[5]
+  eq(you.lbl.__text .. "|" .. plain(you.val.__text), "You|no finished flips of this item yet.", "one suffix: the You row, no scan needed")
+  eq(pc().facts.slots[1].val.__text, "none by others: no scan in the last 3 days")
   QF.db.snap = snap
   QF.fairChanged()
   penter("xyz")
@@ -2209,24 +2255,41 @@ T("one_judge_price: Good buy up to = At most % of V; a gate: no good buy with it
     return f
   end
   local function look() QF.fairChanged(); pprice("", "", ""); penter("Lofty Legguards of the Defender"); return PS() end
-  tweak.newest = 54000 -- a newer sale under the resale: V = min(R, newest)
+  tweak.newest, tweak.newestDay = 54000, QF.today() -- a newer sale under the resale: V = min(R, newest)
   local P = look()
   ok(P.rule.maxPct > 0, "the matching saved search's rule: " .. pc().head.rule.__text)
   ok(P.goodX.r > 54000); eq(P.goodX.V, 54000, "V = min(R, newest)"); eq(P.goodX.base, 54000)
   eq(P.good, Core.floorSilver(math.floor(P.rule.maxPct * 54000)), "At most % of V, not of the resale or fair value")
-  eq(pc().head.line.__text, "Resale 5g 40s: good buy up to " .. QF.money(P.good, "table") .. ".")
-  tweak.copies = 5 -- five others' copies of the Defender: gate listed (cap 2)
+  -- one suffix, no price (docs/V043_SPEC.md 4): the chip gives the answer, the line what it passed on
+  eq(pchip(), "Good buy up to " .. QF.money(P.good, "table"))
+  eq(pc().head.line.__text, "Passes every check at resale 5g 40s.")
+  eq(pc().head.lineTip, "Good buy up to " .. QF.money(P.good, "table") .. ": the most you can pay and still meet the rule below.")
+  tweak.copies = 3 -- three copies of the Defender, yours too (others: none listed): gate listed (cap 2)
   P = look()
   eq(P.good, nil); eq(P.goodGate, "listed")
   local long = QF.gateWords("listed", P.goodX, P.rule, "long")
-  eq(pc().head.line.__text, "Resale 5g 40s: no good buy: too many copies.", "the word form on the line")
+  eq(pc().head.line.__text, "Blocked: too many copies listed: 3 (at most 2).", "this key's copies, yours too (G)")
+  eq(pchip(), "No good buy")
   eq(pc().head.chip.tipText, "No price passes: " .. long .. ".")
-  eq(plain(pc().fair.ruler.title.__text), "Fair value 5g 61s", "the ruler stays on fair value")
+  eq(pc().head.lineTip, "Too many copies listed: 3 (at most 2).", "the long form, no profit sentence")
+  local supply = QF.supplyOf
+  QF.supplyOf = function() return { known = true }, { floorR = 0.5 } end -- and prices sliding: also failing, in the hover
+  P = look()
+  eq(pc().head.line.__text, "Blocked: too many copies listed: 3 (at most 2).", "the first gate on the line")
+  eq(pc().head.lineTip, "Too many copies listed: 3 (at most 2).\nAlso failing: prices sliding, 50% under usual (all suffixes).")
+  tweak.copies = 1
+  P = look()
+  eq(pc().head.line.__text, "Blocked: prices sliding (all suffixes).", "a measure over every suffix says so")
+  QF.supplyOf = supply
+  eq(pshown(pc().fair.ruler), false, "one suffix: no ruler")
+  tweak.copies = 3
   pprice("2", "00", "00", true)
   eq(PS().v.gate, "listed"); eq(PS().v.star, nil)
   eq(pc().head.line.__text, "Not a deal: too many copies.")
   eq(plain(pc().head.good.__text), "No good buy: too many copies", "the header's Good buy up to, with the word")
   ok(pc().head.lineTip:find("\nNot a deal: " .. long .. ".", 1, true), "the long form on hover: " .. pc().head.lineTip)
+  ok(pc().head.lineTip:find("^The profit if it sells at its resale value"), "a typed price: the header as 0.4.2")
+  ok(pchip():find("%% · "), "the chip: % of resale")
   QF.fair = inner
   pprice("", "", "")
   QF.fairChanged()
@@ -2382,7 +2445,41 @@ T("price check (282): goods whose item level the client has not loaded send noth
 end)
 
 -- One suffix (docs/V043_SPEC.md 1-7, 9) ---------------------------------------------------------------------------
+-- hooked(fn, body): every QF.fair result passes through fn(f, price) while body runs (over judgeable's facts)
+local function hooked(fn, body)
+  local inner = QF.fair
+  QF.fair = function(hk, id, c, price, fx)
+    local f = inner(hk, id, c, price, fx)
+    fn(f, price)
+    return f
+  end
+  local fine, err = pcall(body)
+  QF.fair = inner
+  QF.fairChanged()
+  if not fine then error(err, 0) end
+end
 local function plook(text) QF.fairChanged(); penter(text or "Lofty Legguards of the Defender"); return PS() end
+local function hoverText(parent) -- every hover of parent's children: titles and lines
+  local t = {}
+  for _, f in ipairs(frames) do
+    if f.__parent == parent and f.__scripts.OnEnter then
+      local n = #calls
+      f.__scripts.OnEnter(f)
+      for i = n + 1, #calls do
+        local c = calls[i]
+        if c.name == "GameTooltip:SetText" or c.name == "GameTooltip:AddLine" then t[#t + 1] = c.args[1] end
+      end
+    end
+  end
+  return table.concat(t, "\n")
+end
+local function fxPlace() local FXf = pc().facts; local p = FXf.__points[#FXf.__points]; return p[3] .. " " .. FXf.__h end
+local function slotTexts()
+  local t = {}
+  for _, s in ipairs(pc().facts.slots) do if pshown(s.val) then t[#t + 1] = s.lbl.__text .. "|" .. plain(s.val.__text) end end
+  return t
+end
+local GREY, WHITE = (QF.ui.rgb("c2bcb2")), (QF.ui.rgb("ffffff"))
 local DEF = "b" .. SFX_ID["of the Defender"]
 local function sales(list) -- { { day offset, price, suffix group } }: db.sales of Lofty; a scan counts the sales days again
   local s
@@ -2390,6 +2487,201 @@ local function sales(list) -- { { day offset, price, suffix group } }: db.sales 
   QF.db.sales.F[tostring(LOFTY)] = s
   QF.fire(QF.onScanDone)
 end
+
+T("one_suffix_headline: Resale and what set it; the hover's candidates; Fair value only in the hover; F's and FX's heights", function()
+  clearLive()
+  pprice("", "", "")
+  local F = pc().fair
+  -- nothing of the Defender listed or sold: the estimate is all borrowed, grey; no listing set aside, so no borrowed line
+  local P = plook()
+  eq(F.lbl.__text, "Resale"); eq(F.value.__text, "5g 61s"); eq(F.ev.__text, "Some evidence", "the judge's resale evidence")
+  eq(F.src.__text, "estimate: borrowed, no Defender data on this item"); eq(F.value.__tc[1], GREY)
+  eq(pshown(F.ruler), false); eq(pshown(F.none), false); eq(pshown(F.borrow), false)
+  eq(F.__h, 44); eq(fxPlace(), "-228 164", "FX under a 44-tall F")
+  local tip = hoverText(F)
+  ok(tip:find("Resale 5g 61s\nThe lowest of:\nestimate 5g 61s (used)\nFair value 5g 61s (Thin evidence).\nEstimate: Mostly other "
+    .. "suffixes of this and similar items", 1, true), "nothing set aside: the short Fair value line: " .. tip)
+  ok(not tip:find("Fair value: what this item usually sells for", 1, true), "Fair value only in the Resale hover")
+  -- two Defenders listed: without the cheapest (the one you'd buy) the next copy sets it; one sale too few to cap it
+  QF.recordLive(LOFTY, "of the Defender", { 26969, 50000 }, 2)
+  sales({ { 0, 52000 } })
+  P = plook()
+  eq(P.gf.rTerm, "next"); eq(F.src.__text, "next Defender listed at 5g 00s"); eq(F.value.__tc[1], WHITE, "white again")
+  eq(F.value.__text, QF.money(P.goodX.base, "table"))
+  tip = hoverText(F)
+  ok(tip:find("1 sale, middle 5g 20s 00c: not used (it takes 3 of this item + suffix)\nnext Defender listed, 5g 00s 00c, less 1s (used)\n"
+    .. "estimate " .. QF.money(P.gf.rIn.fair, "table") .. "\nFair value " .. QF.money(P.f.v, "table") .. " (" .. P.f.ev
+    .. " evidence) counts every copy; this estimate leaves out the cheapest, the one you'd buy.", 1, true), "(used) on the term only: " .. tip)
+  hooked(function(f) if f.rIn then f.rIn.mine = f.rIn.next end end, function()
+    plook()
+    eq(F.src.__text, "next Defender listed at 5g 00s (yours)")
+  end)
+  -- three sales of it under the next copy: they set it
+  sales({ { 0, 45000 }, { 0, 45000 }, { -1, 46000 } })
+  P = plook()
+  eq(P.gf.rTerm, "sales"); eq(F.src.__text, "from 3 Defender sales")
+  ok(hoverText(F):find("3 Defender sales, middle 4g 50s 00c (used)\n", 1, true))
+  hooked(function(f) if f.j then f.j.rEv = "Solid" end end, function()
+    plook()
+    eq(F.ev.__text, "Solid evidence", "the pips and words from the judge's rEv")
+  end)
+  -- the estimate's own share of this item + suffix
+  local function share(s2, want, grey)
+    hooked(function(f) f.rTerm, f.s2 = "fair", s2 end, function()
+      plook()
+      eq(F.src.__text, want, "s2 " .. s2); eq(F.value.__tc[1], grey and GREY or WHITE, "s2 " .. s2 .. " colour")
+    end)
+  end
+  share(1, "estimate from this item of the Defender")
+  share(0.995, "estimate from this item of the Defender")
+  share(0.5, "estimate: 50% this item of the Defender, the rest borrowed")
+  share(0.005, "estimate: 1% this item of the Defender, the rest borrowed")
+  share(0.004, "estimate: borrowed, no Defender data on this item", true)
+  -- a newer sale under the resale sets it, before any term: its day (on a similar item: said so)
+  hooked(function(f) if f.j then f.j.newest, f.j.newestDay, f.j.newestSim = 30000, QF.today() - 1, true end end, function()
+    P = plook()
+    eq(P.goodX.V, 30000)
+    eq(F.src.__text, "last Defender sale on a similar item (" .. os.date("%b %d", (QF.today() - 1) * 86400 + 43200) .. ")")
+    ok(hoverText(F):find("Then the last Defender sale, on a similar item, on " .. os.date("%b %d", (QF.today() - 1) * 86400 + 43200)
+      .. ", 3g 00s 00c, is lower: Resale is 3g 00s.", 1, true))
+  end)
+  judgeable(false) -- the real newest sale and its day (Core.saleEvidence, gearFair's f.j)
+  local fine, err = pcall(function()
+    clearLive()
+    QF.recordLive(LOFTY, "of the Defender", { 50000, 60000 }, 2)
+    sales({ { -2, 30000 } })
+    P = plook()
+    ok(P.goodX.V < P.goodX.r, "the sale is under the resale")
+    eq(F.src.__text, "last Defender sale (" .. os.date("%b %d", (QF.today() - 2) * 86400 + 43200) .. ")")
+  end)
+  judgeable(true)
+  if not fine then error(err, 0) end
+  -- no resale: 58 tall, what to do
+  hooked(function(f) f.v = nil end, function()
+    plook()
+    eq(F.value.__text, "No resale value"); eq(pshown(F.none), true); eq(pshown(F.pips), false)
+    eq(F.src.__text, "Nothing of the Defender in 3 days")
+    eq(F.__h, 58); eq(fxPlace(), "-242 150")
+  end)
+  -- Any suffix keeps 0.4.2's block
+  plook("Lofty Legguards")
+  eq(F.lbl.__text, "Fair value"); eq(F.__h, 110); eq(pshown(F.ruler), true); eq(pshown(pc().facts), false)
+  eq(F.value.__tc[1], WHITE)
+  QF.db.sales.F[tostring(LOFTY)] = nil
+  QF.fire(QF.onScanDone)
+  clearLive()
+end)
+
+T("one_suffix_borrowed: the lone listing you'd buy leaves nothing of the suffix: the value is borrowed, and the page says so", function()
+  clearLive()
+  pprice("", "", "")
+  local F = pc().fair
+  QF.recordLive(LOFTY, "of the Defender", { 26969 }, 1)
+  local P = plook()
+  eq(P.gf.own, nil); ok(P.f.own, "the fair value counts the listing")
+  eq(pshown(F.borrow), true)
+  eq(F.borrow.__text, "Judged as if you buy the only one listed (2g 69s). Nothing of the Defender is left to price it by, so this "
+    .. "value is borrowed: " .. QF.fairSources(P.gf, true):gsub("^%u", string.lower) .. ".")
+  eq(F.src.__text, "estimate: borrowed, no Defender data on this item"); eq(F.value.__tc[1], GREY)
+  eq(F.__h, 86); eq(fxPlace(), "-270 122", "FX under an 86-tall F")
+  local t = slotTexts()
+  eq(#t, 5, "Listed, Sold, Competing x2, You: " .. table.concat(t, "; "))
+  pprice("2", "69", "69", true)
+  eq(pshown(F.borrow), false, "a price typed: the page's own value")
+  pprice("", "", "")
+  hooked(function(f, price) if price == 26969 then f.v = nil end end, function()
+    plook()
+    eq(pshown(F.borrow), false, "no value without it: no line"); eq(F.value.__text, "No resale value")
+  end)
+  clearLive()
+  plook()
+  eq(PS().f.own, nil); eq(pshown(F.borrow), false, "nothing of it listed: nothing set aside")
+end)
+
+T("one_suffix_facts: Listed, Sold, Competing and You for the Defender", function()
+  clearLive()
+  pprice("", "", "")
+  local t0, snap = W.time, QF.db.snap.F
+  -- Listed at the scan, its time; another day: the date too
+  W.time = snap.t + 3600
+  plook("Lofty Legguards of Magic")
+  eq(slotTexts()[1], "Listed|1 by others: 6g 21s (" .. os.date("%H:%M", snap.t) .. " scan)")
+  plook("Lofty Legguards of the Defender")
+  eq(slotTexts()[1], "Listed|none by others (" .. os.date("%H:%M", snap.t) .. " scan)")
+  W.time = snap.t + 86400
+  plook()
+  eq(slotTexts()[1], "Listed|none by others (" .. os.date("%b %d %H:%M", snap.t) .. " scan)")
+  W.time = snap.t + 3600
+  -- an exact check's answer stays (8): checked; one that found none, from Sell's lows
+  plook()
+  click(pc().check)
+  answer({ res(LOFTY, "of the Defender", 40000), res(LOFTY, "of the Defender", 30000) })
+  QF.snipe.target = nil
+  eq(slotTexts()[1], "Listed|2 by others: 3g 00s, 4g 00s (checked just now)")
+  click(pc().check)
+  answer({})
+  eq(slotTexts()[1], "Listed|none by others (checked just now)", "a newer check found none")
+  W.time = W.time + 120
+  QF.fire(QF.onLog, {})
+  eq(slotTexts()[1], "Listed|none by others (checked 2 min ago)")
+  plook()
+  eq(slotTexts()[1], "Listed|2 by others: 3g 00s, 4g 00s (checked 2 min ago)", "a new pick forgets it: the answer kept")
+  -- yours (the snapshot's own listings: copies less the others'), and more than the prices kept
+  hooked(function(f) if f.j then f.j.copies = 3 end; if f.rIn then f.rIn.mine = 45000 end end, function()
+    plook()
+    eq(slotTexts()[1], "Listed|2 by others: 3g 00s, 4g 00s (checked 2 min ago) · 1 of yours from 4g 50s")
+  end)
+  QF.recordLive(LOFTY, "of the Defender", { 30000, 31000 }, 12)
+  plook()
+  eq(slotTexts()[1], "Listed|12 by others: 3g 00s, 3g 10s +10 more (checked just now)")
+  local many = {}
+  for i = 1, 10 do many[i] = 9999900 - i end
+  QF.recordLive(LOFTY, "of the Defender", many, 40)
+  plook()
+  local l = pc().facts.slots[1].val.__text
+  ok(l:find(" more %(checked just now%)$") and #plain(l) * 6.6 <= 630, "as many prices as fit 630 px: " .. l)
+  clearLive()
+  -- Sold: the house's sales days (not db.h's), yours over 14 days; a sale at half the middle listing counts, under it not
+  QF.recordLive(LOFTY, "of the Defender", { 40000, 60000 }, 2)
+  sales({ { -2, 24900 }, { 0, 30000 }, { 0, 30000 }, { 0, 25000 } })
+  QF.db.sales.F["10168"] = Core.salesPush(nil, QF.today() - 4, { { p = 10000, g = "0" } })
+  QF.fire(QF.onScanDone)
+  local name, key = "Lofty Legguards of the Defender", "14928:" .. DEF
+  QF.logEvent({ e = "buy", name = name, key = key, amt = 20000, link = resultLink(LOFTY, SFX_ID["of the Defender"], name) })
+  QF.logEvent({ e = "post", name = name, key = key, amt = 57000, dep = 0 })
+  QF.logEvent({ e = "sold", name = name, amt = 55000 })
+  plook()
+  local D, span = QF.salesDays("F", QF.today()), 0
+  for _, p in ipairs(Core.decode(QF.db.h.F[tostring(LOFTY)])) do if p.d > QF.today() - 14 then span = math.max(span, QF.today() - p.d + 1) end end
+  eq(D, 3); ok(span ~= D, "db.h's span differs: " .. span)
+  local day0, day2 = os.date("%b %d", QF.today() * 86400 + 43200), os.date("%b %d", (QF.today() - 2) * 86400 + 43200)
+  local last = QF.ledger().flips[#QF.ledger().flips]
+  local want = { "Listed|2 by others: 4g 00s, 6g 00s (checked just now)",
+    "Sold|4 seen in 3 scan days, about 1 a day · 1 yours in 14 days, about 1 every 14 days",
+    "|5g 70s 00c (yours), 3g 00s 00c ×2, 2g 50s 00c (" .. day0 .. ")",
+    "|Left out: 2g 49s 00c (" .. day2 .. "), under half the middle listing (5g 00s 00c)",
+    "Competing|2 of the Defender by others, cheapest 4g 00s",
+    "|3 by others across all suffixes; usual needs 3 scan days",
+    "You|1 finished flip of it, +" .. plain(QF.money(last.profit, "signed")):sub(2) .. " in total; last sold for 5g 70s 00c ("
+      .. os.date("%b %d", last.sellT) .. ")." }
+  eq(table.concat(slotTexts(), "\n"), table.concat(want, "\n"))
+  local tip = hoverText(pc().facts)
+  ok(tip:find(day2 .. ": 2g 49s 00c, left out", 1, true) and tip:find("Seen sales are paced over the days your scans saw sales", 1, true),
+    "Sold's hover: every sale with its day: " .. tip)
+  ok(tip:find("Others' listings of this item + suffix only. Your own count toward too many copies.", 1, true))
+  ok(tip:find("Flooded and supply growing in the header are measured the same way, all suffixes together.", 1, true))
+  -- the similar column's share is the judge's (gf, the cheapest copy left out), not the page's fair value's
+  hooked(function(f, price) f.s1 = price and 0.17 or 0.14 end, function()
+    plook()
+    eq(pc().listed.share.__text, "17% of the estimate")
+  end)
+  QF.db.sales.F[tostring(LOFTY)], QF.db.sales.F["10168"] = nil, nil
+  QF.fire(QF.onScanDone)
+  QF.db.log = {}
+  QF.fire(QF.onLog, {})
+  W.time = t0
+  clearLive()
+end)
 
 T("menu_sold_rows: two-line rows with listed and sold; sold-only suffixes; most sold first", function()
   clearLive()
@@ -2414,6 +2706,31 @@ T("menu_sold_rows: two-line rows with listed and sold; sold-only suffixes; most 
   eq(PS().item.sfx, "of the Knight", "a sold-only suffix picks")
   QF.db.sales.F[tostring(LOFTY)] = nil
   QF.fire(QF.onScanDone)
+end)
+
+T("risky_scope: one suffix's Risky says all suffixes for the sell-through reason only", function()
+  local h = QF.db.h.F[tostring(LOFTY)]
+  local pts = Core.decode(h)
+  for _, p in ipairs(pts) do p.early, p.late = 0, 0 end
+  pts[#pts].late = 6 -- 6 listings gone at their time, none early: sell-through 1/8
+  QF.db.h.F[tostring(LOFTY)] = Core.encode(pts)
+  pprice("", "", "")
+  local H = pc().head
+  plook()
+  eq(H.risky.__shown, true); eq(H.risky.tipText, "Risky: only 13% of its listings sold, over 6 scans (all suffixes)")
+  plook("Lofty Legguards")
+  eq(H.risky.tipText, "Risky: only 13% of its listings sold, over 6 scans", "Any suffix: no scope words")
+  local name, key = "Lofty Legguards of the Defender", "14928:" .. DEF
+  for _ = 1, 2 do
+    QF.logEvent({ e = "buy", name = name, key = key, amt = 50000, link = resultLink(LOFTY, SFX_ID["of the Defender"], name) })
+    QF.logEvent({ e = "post", name = name, key = key, amt = 40000, dep = 0 })
+    QF.logEvent({ e = "sold", name = name, amt = 40000 })
+  end
+  plook()
+  eq(H.risky.tipText, "Risky: you lost money on 2 of 2 flips", "the flips reason is this name's: no scope")
+  QF.db.h.F[tostring(LOFTY)] = h
+  QF.db.log = {}
+  QF.fire(QF.onLog, {})
 end)
 
 T("price check: refreshes create no frames; the Plate world restored", function()

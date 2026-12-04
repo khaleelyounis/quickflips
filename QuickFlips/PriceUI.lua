@@ -1053,7 +1053,8 @@ local function refresh()
   local q = ITEM_QUALITY_COLORS[P.fx.q]
   L.box:SetTextColor(q and q.r or 1, q and q.g or 1, q and q.b or 1)
   L.sfx:SetShown(P.gear)
-  L.sfx:SetText(it.sfx == "?" and "Any suffix" or it.sfx == "0" and "No suffix" or it.sfx)
+  -- centred clear of its arrow: 132 of its 168 px ("of Shadow Protection" is cut, whole in its hover)
+  L.sfx:SetText((cut(it.sfx == "?" and "Any suffix" or it.sfx == "0" and "No suffix" or it.sfx, 132, 14)))
   header()
   fairBlock()
   -- one suffix: its facts in place of the moves and pace boxes (docs/V043_SPEC.md 2)
@@ -1338,7 +1339,11 @@ function ui.buildPrice(p)
   L.arrow:SetTexCoord(unpack(ui.ARROW_DOWN))
   L.arrow:SetSize(10, 8)
   L.arrow:SetPoint("RIGHT", -8, 0)
-  ui.tip(L.sfx, function() return "Pick the suffix you want to judge: fair value is priced on that suffix first. Sends nothing." end)
+  ui.tip(L.sfx, function()
+    local s = P.item and P.item.sfx or ""
+    return (select(2, cut(s, 132, 14)) and (s .. ". ") or "")
+      .. "Pick the suffix you want to judge: fair value is priced on that suffix first. Sends nothing."
+  end)
 
   L.priceLbl = fs(p, 12, "gold")
   L.priceLbl:SetText("Price")

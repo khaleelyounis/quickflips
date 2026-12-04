@@ -539,7 +539,7 @@ GameTooltip is UIParent's: the panel's Size (`panel:SetScale`, UI.lua:2621) does
 100%, 115% and 130%: no line over about 330 px. Estimate: PriceUI's `chars()` (a coin icon counts 2) at 6.6 px a
 character (12 px lines) and 7.7 (the 14 px title). A double line: `chars(l) + chars(r) <= 46` (304 px plus the gap of
 about 20); a title pair `<= 40` (308 px). Strings (W) and notes wrap. Measured over all 24,943 one-suffix pages of the
-Dec 03 copy with the labels below: widest double line 46 ("Last sale, similar item, Dec 03" | "12s 15c  used"), widest
+Dec 03 copy with the labels below: widest double line 46 ("Last sale, similar item, Dec 03" | "12s 00c  used"), widest
 title 20, most Resale lines 15 (`.workflow/scratch/qf-043tips/out3/proto.txt`). Cut rule: only names are cut, with
 PriceUI's `cut()` and "...": a saved search's name, a suffix or item name inside a label. Money, counts, percents and
 dates never are. The lint checks it (17.7).
@@ -559,8 +559,10 @@ header; `W` white wrapped string; `N` grey note; `G` gap. "used" = `C.plus` both
 ```
 T  Resale | m(x.base)                  right grey when fromWords() says borrowed (the page value's grey), else white
 H  Lowest of these
-D  <candidate> | m(value)              each eligible candidate, low to high; the one that sets Resale: used
-D  <sales not used> | m(floor(t.sale)) grey, after the candidates, when t.ns and not eligible
+D  <candidate> | m(value)              each eligible candidate, low to high; the one that sets Resale: used, at the
+                                       value Resale took (floorSilver: the title's value, also under 1g)
+D  <sales not used> | m(floor(t.sale)) grey, after the candidates, when t.ns and not eligible (not when it is the one
+                                       sale here and the used row is that sale: "Last sale here" at its price)
 D  Fair value | m(P.f.v)               when P.f.v
 D  Evidence | P.f.ev
 H  Estimate built from
@@ -575,17 +577,20 @@ N  Resale is the lowest of these, rounded down to the silver.[ Fair value counts
   `| m(x.newest)`, day `dayOf(x.newestDay)`.
 - Used: the Last sale when `x.V < x.r`, else `gf.rTerm`'s. Order: value low to high; on a tie the used one first, then
   Last sale, Estimate, Sales, Next. The used row is always first (Core.resale takes the lowest, ties to the earlier).
-- Not used: `t.salesFrom == "similar"`: `Similar sale (1, not used)` / `Similar sales, middle (n, not used)`; this item
-  under 3: `Sale here (1, needs 3)` / `Sales here, middle (2, needs 3)`.
+- Not used: `t.salesFrom == "similar"`: `Similar sale (1, not here)` / `Similar sales, middle (n, not here)`
+  (the reason, in the hover's own word: "here" is this item + suffix, and only its own sales can be a candidate; "not
+  this item" would pass 46 with coin icons, 49 on 10,286 Dec 03 hovers); this item under 3: `Sale here (1, needs 3)` / `Sales
+  here, middle (2, needs 3)`. Review (2026-12-04): `Sale here (1, needs 3)` is left out when the used row is `Last sale
+  here` at the same price (the same sale twice).
 - No resale (`x.base` nil): no hover (P.resaleTip nil), as today.
 - "here" is this item + suffix, as fairSources' "You sold 1 here".
 - Examples (Dec 03 copy). Wild Leather Helmet of the Tiger: `T Resale | 3g 35s`; `Sales here, middle (3) | 3g 35s  used`;
   `Estimate | 3g 90s`; `Next listing, less 1s | 6g 24s`; `Fair value | 4g 00s`; `Evidence | Solid`; built from `This item
   | 80%`, `Similar items (5, req. 37-43) | 17%`, `Other suffixes | 3%`, `Others sold 3 here, lowest | 3g 35s`; the note
   with both sentences. Stout Battlehammer of Shadow Protection: `T Resale | 12s 00c`; `Last sale, similar item, Dec 03 |
-  12s 15c  used`; `Estimate | 28s 00c`; `Next listing, less 1s | 38s 38c`; grey `Sale here (1, needs 3) | 19s 68c`.
+  12s 00c  used`; `Estimate | 28s 00c`; `Next listing, less 1s | 38s 38c`; grey `Sale here (1, needs 3) | 19s 68c`.
   Templar Pauldrons of the Defender: `Next listing (yours), less 1s | 3g 33s  used` ... `Kept under your unsold post |
-  3g 35s`. Sage's Sash of Magic: grey `Similar sales, middle (2, not used) | 1g 31s`. Monk's Staff of Fire Protection
+  3g 35s`. Sage's Sash of Magic: grey `Similar sales, middle (2, not here) | 1g 31s`. Monk's Staff of Fire Protection
   (borrowed): right `1g 92s` grey; `Estimate | 1g 92s  used`; built from `Similar items (1, req. 39) | 100%`, `Similar
   items' middle | 1g 92s`.
 - The user's page (Dec 04, live data): `T Resale | 3g 04s`; `H Lowest of these`; `Last sale, similar item, Dec 04 |
@@ -629,7 +634,8 @@ gate: `T <chip text>` ("No good buy" / "Nothing passes the rule"); `W cap(QF.gat
 **Verdict / Blocked line (H.line 1479; H.lineTip 387-404).** One suffix, no price: good: as the chip's good buy. A gate:
 `T Blocked | <n> check(s)` (1 + the other failing gates); `W cap(long of the gate the line names)`; when others fail: `H
 Also failing`, then `W cap(long)` each in `Core.stealGate(x, true)` order. Every other state: `T Profit | ui.signed(v.profit)`
-(no price or no profit: right `needs a price`, grey); `D Cut | pct(cut)`; `D Deposit | 8 h`; a gate (`v.gate == v.why`):
+(no price: right `needs a price`, grey; a price but no profit, as on Any suffix: `no resale value`, grey); `D Cut |
+pct(cut)`; `D Deposit | 8 h listing`; a gate (`v.gate == v.why`):
 `H Not a deal`, `W cap(long)`, G; `N If it sells at its resale value, after the cut and the deposit.` In every state a
 cut line's whole text is a W after the other lines and before any note (as today, last of the text). One suffix with no
 price and neither a good buy nor a gate: no hover (as today). Dropped: "Also failing:" and "; " joins (header and rows); the
@@ -671,7 +677,8 @@ first`; `W` every known price, `m()`, joined ", " (", +N more" when k.n is over 
 `D Yours listed | n`; `D Your cheapest | m(gf.rIn.mine)`. G when the header shows; `N Others' listings of this item +
 suffix only. Your own count toward too many copies.` Dropped: the line's prices "4g 43s, 6g 25s" repeated over the
 exact list (one list, `m()`).
-**FX Sold (slots 1-3, one hover; 801-828).** `T Sold | <seen> seen` / `none seen` / `none seen yet` (D = 0); `D Days your
+**FX Sold (slots 1-3, one hover; 801-828).** `T Sold | <seen> seen` / `none seen` / `none seen yet` (D = 0), then
+`, <mine> yours` when mine > 0 ("none seen, 1 yours": the rows below list yours); `D Days your
 scans saw sales | D` (D > 0); `D Pace | paceText(seen, D)` (seen > 0); `D Yours in 14 days | mine`; `D Your pace |
 paceText(mine, 14)` (mine > 0); `H Each sale, newest first` (same day: dearest first); `D Dec 03[, yours][, left out] |
 m(ask)`, left out grey; `D Middle listing | m(floor(k.view.m))` when k.left; G; `N` "A sale is a listing gone between
@@ -704,8 +711,9 @@ scan days (it needs 3).`
 `D Same type, within | <simX> levels`; `D Rows shown | up to 4`; `N Same suffix, at your last scan. The newest sale of
 this suffix on one of them sets Resale when it is lower.` Pick another suffix (1614): `T Pick another suffix`; `D Sends
 | nothing`; `N Opens the suffix menu.`
-Listed rows (1628-1635): `T <label> | m(lo)` (none: `T <label> | none listed`); `D Listed | n`; `D At your scan | HH:MM`
-or `D Checked | 5 min ago`; then the hint. Row 4 with more: `T More rows | <#rows - 3>`; `H Cheapest first`; `D <label>,
+Listed rows (1628-1635): `T <label> | from m(lo)` (none: `T <label> | none listed`); `D Listed | n`; `D At your scan |
+HH:MM` or `D Checked | 5 min ago`; then the hint. Row 4 with more: `T More rows | <#rows - 3>`; `H Each suffix's
+cheapest, low to high`; `D <label>,
 <n> listed[, checked] | m(lo)`, the label cut to fit; `D At your scan | HH:MM` and/or `D Checked | <newest check's ago>`.
 Dropped: each checked row's own age in that list (the newest shows). Row chips (vchip, 1626): Price check's own tip
 `T <band> | <pct>% of fair value`.
@@ -716,7 +724,9 @@ P.f.v); the hint. Row 4 with more: `T More similar items | <#sims - 3>` (no hint
 **Footer.** Check listings now (1681, checkTip 1068-1078): `T Check listings now`; pets: `N Pets can't be checked from
 here: search them in Blizzard's Buy tab.`; AH closed: `N` `ui.AH_ONLY`. Else `D Sends | 1 search`; `D Searches | all
 suffixes` / `<it.sfx> only` / `without a suffix`; `D Buy ready in Snipe up to | m(min)` (min > 0) or `D Buy | not ready:
-no price passes your rule` (grey); `N One item search; Buy is made ready for the cheapest copy at or under the price.`
+no price passes your rule` (grey); when every listing is asked (`Searches | all suffixes`) but Buy is made ready on
+one suffix (gear, not Any suffix; dealOf's onlySfx) and min > 0: `D Buy ready for copies | of(it.sfx)` ("of the
+Defender", "without a suffix"); `N One item search; Buy is made ready for the cheapest copy at or under the price.`
 (min 0: `N One item search.`) Dropped: the item's name (the page's title). Buy it in Snipe (1687): `T Buy it in Snipe`;
 `D Sends | nothing`; `D Buy | 1 purchase`; `N Opens Snipe with Buy ready for this listing.`
 
@@ -726,7 +736,8 @@ the status line, the suggestion and suffix menu rows, the empty state.
 ### 17.6 Rules of 316 not followed, and why
 - Gate reasons stay one wrapped phrase (`QF.gateWords` long: "too many copies listed: 24 (at most 2)", "flooded, 1.8x
   usual supply (all suffixes)"): the words are shared with Explore and Snipe; splitting the measure from its bar would
-  fork them.
+  fork them. Their money is the page's: Price check passes `QF.gateWords(g, x, rule, "long", "table")` ("a vendor
+  pays 3g 91s, about this price"); Explore and Snipe keep `"price"` ("3g 91s 39c").
 - Counts sit in a label's brackets ("Sales here, middle (3)", "Similar items (9, req. 45-57)"): the count qualifies the
   row's value, it is not a second value; the user's own target reads that way.
 - The suffix name is out of Resale's labels ("Sales here", not "Champion sales"): width (46).
@@ -785,3 +796,19 @@ the Dec 03 copy have none).
 ### 17.9 Limits
 - Limit: the tooltip's width is the game's; the 46-character budget is the estimate's, checked by the lint, not drawn.
 - Limit: a checked Listed row past the 3rd loses its own age in "More rows": the newest check's shows.
+
+### 17.10 Review fixes (2026-12-04, before release)
+Two reviews of the build (spec and tests; real data, `.workflow/scratch/qf-043tips/real_hovers.md`). Each fix above in
+place; in short: Check listings now names the suffix Buy is made ready on when it asks every listing; the vendor's
+price in Price check's gate hovers has no copper from 1g; a Listed row's title says `from` its cheapest and More rows'
+header says what its prices are; Profit with a price typed but no resale says `no resale value`; Resale's used row is
+the value Resale took (no copper against a whole-silver title under 1g); similar items' sales say why they are not used
+(`not here`); the one sale here is not shown twice; `Deposit | 8 h listing`; Sold's title counts yours.
+- Tests: `hover_rows` (new: Any suffix's profit with a price; the vendor's money, the shared words unchanged; More
+  rows' newest check; a No suffix similar row against P.f.v, not gf.v; a bar row over 46 drops its time; Fair value's
+  `none`; the moves sentence's range); `one_suffix_facts` (a scan's `At your scan`, yours listed, Competing's
+  Cheapest, the left-out row grey both sides, `Last sold` at the ask, others' sales in the estimate's rows, no Pace with
+  none seen, the flooded `Now` in warn); `hover_resale_order` (a 0.4% layer left out, a tie with the main layer first,
+  the cheaper of two unsold posts); `hover_money` (the used row equals the title under 1g; a row not used keeps its
+  copper); the similar heading's hover pinned to its value; the 282 test's every-listing Buy row.
+- Mutants: N52 (copper dropped under 1g) moves to the rows not used: the used row is whole silver by design.

@@ -1,4 +1,4 @@
-# QuickFlips 0.4.3 spec (ledger 296-307)
+# QuickFlips 0.4.3 spec (ledger 296-307, 309)
 
 Price check for one item and suffix. Amends `docs/V2_PHASE4_SPEC.md` (the Price check page), `docs/V31_SPEC.md` 5.2 (the
 `depth` fact), 6.1 (gate 9, `listed`) and 14.1 (gate words), and `docs/V042_SPEC.md` 1 (its first Limit). Everything
@@ -6,7 +6,7 @@ else stands. Line numbers are the 0.4.2 tree (689dc51).
 
 Decisions (2026-12-04): build all nine changes of the Price check review; Fair value shows only in the hover on Resale,
 and as the grey headline when the suffix has no data of its own; the `listed` gate counts only the judged key (G). The
-plain price math when a check blocks (ledger 309) is a follow-up on this build, not part of this spec.
+plain price math when a check blocks (ledger 309, "add it") is 16, a follow-up on this build.
 
 ## 0. Scope and rules (306)
 - **One suffix:** `P.one = P.gear and named(it.sfx)`, set in `model()` (PriceUI.lua:128-159). Changes 1-5, 7 and 9 apply
@@ -321,6 +321,16 @@ Run `tests/run.lua` and every `tests/glue_*_test.lua` from the clone root (588 p
     a seen sale at your price; a share of 0.005), one_suffix_headline (0.99), one_judge_price (known, and known with no
     recent scan), Listed rows (LS.others leaves out its own suffix; a similar row's "% of Resale"), menu_sold_rows (an
     expiry is not a sale).
+  - new `price_math_alone` (16), on the Defender with V 5g 40s (a sale under the resale) and X = the passing page's Good
+    buy up to: the line with X, the rule's min profit and the Blocked line's words for listed, flooded, growing, sliding,
+    known, known with no recent scan, yours and 999 copies; `P.alone == X`; F 60 and FX "-244 148"; 999 copies in coin
+    icons (111 characters): F 70, FX "-254 138"; y -38, and -80 under the borrowed line (F 102, FX "-286 106", 4 rows);
+    `C.sec`, not `C.plus`; the hover; a typed price; the min profit is the rule's with the default rule's at 3 times it.
+    Hidden: a good buy (no hover either), Any suffix and No suffix each after a page that showed it, a bad suffix (`suffix`
+    with X > 0), `listed` with V too low (`P.alone` nil), `profit`, a typed price over the limit (Good buy up to stands).
+    `sent()` unchanged over every repaint; Check listings now on a flooded page: one search, `row.min` 0, a Defender at X
+    - 10s comes back and Buy is not armed, "Checked. Nothing at a price that passes your rule.".
+  - "the same value as the Ledger's Fair now" (goods, `listed`): `P.alone` 27900 and no line.
 
 ## 12. Mutation gate
 In a throwaway copy; each mutant must fail at least one test (named):
@@ -346,8 +356,24 @@ In a throwaway copy; each mutant must fail at least one test (named):
 20. H.line listed uses `k.n` in place of `x.copies` (one_judge_price with yours).
 21. `LS.share` from `P.f.s1` (one_suffix_facts with differing shares).
 22. "(used)" on the sales line always (one_suffix_headline next case).
+23. `QF.goodBuy`'s 4th return on `x.r` in place of `x.V` (price_math_alone: X on V 5g 40s, not the resale).
+24. The market test dropped: any `P.goodGate` shows the line (price_math_alone: a bad suffix).
+25. `> GATE_AT.profit` -> `> GATE_AT.known` (price_math_alone: known, known with no recent scan).
+26. The line's reason in the long form for every gate (price_math_alone: "flooded, 2.0x usual supply (all suffixes)").
+27. `blockedWords` without the `x.fresh == false` exception (price_math_alone and one_judge_price: "no recent scan").
+28. Min profit from `QF.defaultRule()` in place of `P.rule` (price_math_alone with the default at 3 times the rule's).
+29. F.math built in `"plus"` (price_math_alone colour).
+30. `armPrice()` on `P.good or P.alone` (price_math_alone: Check listings now arms the Defender under X).
+31. F not grown with the line (price_math_alone F 60).
+32. Two lines grow F by 16 (price_math_alone coin icons: F 70).
+33. The line's y fixed at -38 (price_math_alone under the borrowed line: -80).
+34. `fairBlock` keeps F.math shown (no `F.math:Hide()`) (price_math_alone: Any suffix after a page that showed it).
+35. `F.mathHover` shown in every one-suffix state (price_math_alone: a good buy has no hover).
+36. `P.alone or 0` (no X needed) (price_math_alone: listed with V too low).
 A mutant no test can see (for example dropping `not it.price` from the borrowed condition: with a price `P.gf` is `P.f`)
-is listed as equivalent, not counted.
+is listed as equivalent, not counted. Equivalent for 16: `> GATE_AT.profit` -> `>=` (`profit` as P.goodGate means
+Core.goodBuy found no price, so `P.alone` is nil too); `GATE_AT.price` in place of `GATE_AT.profit` (judgeX has no price,
+so `price` is never P.goodGate); adding `not P.good` (a gate means no Good buy up to).
 
 ## 13. Layout lint
 `tests/layout_preview.lua <outDir>`: every font string fits its width at 100% or is cut with its text in a hover; at 115%
@@ -361,6 +387,10 @@ and 130% everything stays inside 760 x 620 and nothing overlaps.
   Sold slot 2), price_one_checked (exact answer: "checked just now"), price_one_checked_none, price_one_long (the longest
   suffix name in the fixture in F.src, FX.title and LS.others; "Blocked: too many copies listed: 999 (at most 19)."),
   price_menu (two-line rows, the longest meta).
+- Price math alone (16): price_gate (a typed price), price_noprice_gate (sliding) and price_one_long (999 copies) now
+  show the line. New: price_one_math (999 copies and a resale of 142g: "Price math alone: up to about 99g 39s for 1g 00s
+  profit (blocked: too many copies listed: 999 (at most 19))." on 2 lines, F 70), price_one_math_borrowed (the borrowed
+  page with 3 copies: the line at -80, F 102, FX 106 with 4 rows). Each at 100%, 115% and 130%.
 - Snipe and Explore: snipe_gate_long with `copies = 999` ("too many copies listed: 999 (at most 2)"); explore_left_v31
   and explore_steals_none_left with "too many copies" and "with too many copies listed".
 
@@ -374,6 +404,8 @@ and 130% everything stays inside 760 x 620 and nothing overlaps.
   + suffix only (more good buys: 3 to 6 stars on the measured scan); Risky's scope.
 - docs/V043_TEST.md: the in-game checklist (a sold suffix, a borrowed suffix, Check listings now on one suffix, the menu,
   Explore's left-out words, a goods item unchanged). The TOC version moves at release (308), not in the build.
+- Price math alone (16): README.md's Price check section (one sentence on the one-suffix page), CHANGELOG.md 0.4.3 (one
+  bullet), docs/V043_TEST.md (one numbered check); QuickFlips/README.txt only if its Price check line needs it.
 
 ## 15. Limits
 - Limit: flooded, supply growing, prices sliding and supply history are measured over all suffixes: no per-suffix
@@ -388,3 +420,53 @@ and 130% everything stays inside 760 x 620 and nothing overlaps.
 - Limit: a suffix whose only sales were left out (rule 157) and that is not listed shows in the menu's "Other suffixes"
   list, or not at all.
 - Limit: `C.BAR.depth` keeps its name; it now bars 20 copies of one key.
+- Limit: the price math alone (16) with the borrowed line too makes F 102 or 112 tall and FX 106 or 96: FX's slot rule
+  keeps 4 rows (Listed, Sold, Competing's first two) and hides the rest until the block clears.
+- Limit: the price math alone has no vendor bar (Good buy up to's own last check, not a market gate): an X at or under
+  1.25 x the vendor price still shows.
+
+## 16. Price math alone (309)
+User 2026-12-04, "add it": when a market check blocks a named suffix, the page still shows what the rule's price math
+alone would pay. Amends 1 (F's heights; FX follows) and 4 (the Blocked words, now one local shared by both).
+- **X.** `QF.goodBuy` (Data.lua:925) gains a 4th return, `x.V and Core.goodBuy(x.V, rule, o)` (Core.lua:780-784): Good
+  buy up to on V with no gate and no vendor bar. `model()` (PriceUI.lua:158) keeps it as `P.alone` beside `P.good`,
+  `P.goodGate` and `P.goodX`, from the same `gf` (`QF.fairAtLow` with no price, `P.f` with one). Nothing new is sent.
+- **Shows** when all hold:
+  - `P.one` (the line is part of `resaleBlock`, which only `P.one` reaches);
+  - `P.goodGate` is a market gate, one after `profit` in `Core.GATES`: `known` (both forms), `listed`, `flooded`,
+    `growing`, `sliding`, `yours` (so `P.good` is nil);
+  - `P.alone` (Core.goodBuy returns a price only when it is over 0).
+  - With or without a typed price: both read the page's own `P.goodGate` and `P.alone`. With a price the header keeps
+    "Not a deal: ..." and the chip its % of resale; the line still says what the math alone allows.
+- **Never shows:** Any suffix, No suffix, goods and pets (`P.one` false); a good buy; `reading`, `vendor`, `suffix`,
+  `unknown`, `evidence` (before the market's, or Good buy up to's vendor bar); `profit` (Core.goodBuy found no price, so
+  `P.alone` is nil too); a market gate with `P.alone` nil (V too low for the rule's profit). `price` is never
+  `P.goodGate` (the judge runs with no price), so a typed price over the limit keeps its Good buy up to and no line.
+- **Text** (`F.math`): `"Price math alone: up to about " .. m(P.alone) .. " for " .. m(P.rule.minProfit or 0) .. "
+  profit (blocked: " .. blockedWords(P.goodGate, P.goodX, P.rule) .. ")."` `P.rule` is the rule H.rule names (the row's
+  search, the first matching search, else the default rule). `blockedWords` is the Blocked line's reason (4): `listed`
+  the long form ("too many copies listed: 5 (at most 2)"); `flooded`, `growing`, `sliding`, and `known` unless
+  `x.fresh == false`: the word form and `" (all suffixes)"`; any other the word form ("no recent scan", "yours did not
+  sell"). The Blocked line is `"Blocked: " .. blockedWords(...) .. "."`, as before.
+  - Real examples (the Dec 03 copy, Default rule: at most 70%, 1g profit): Wild Leather Helmet of the Tiger "Price math
+    alone: up to about 2g 12s for 1g 00s profit (blocked: flooded (all suffixes))." (Resale 3g 35s); Glowstar Rod of
+    Healing "Price math alone: up to about 12g 59s for 1g 00s profit (blocked: too many copies listed: 5 (at most 2))."
+    (2 lines); Umbral Wand of Shadow Wrath "... up to about 7g 11s for 1g 00s profit (blocked: too many copies listed: 4
+    (at most 2))."; Monk's Staff of Fire Protection: none (`suffix`).
+- **Place.** `F.math` = `wrap(fs(F, 12, "sec", 10, -38, 716), 2)` and its hover frame `F.mathHover`, built once in
+  ui.buildPrice; the hover frame is shown and hidden with it (as F.borrowHover). `fairBlock` hides both on every
+  refresh; `resaleBlock` shows them. `F.math` sits at `(10, 6 - hF)`, hF being F's height before it: -38 under the
+  headline, -80 under the borrowed line (5). F then grows by 16 (one line) or 26 (two: `fits(text, 716)` false):
+  44 -> 60 or 70, 86 -> 102 or 112. FX follows (`208 - hF` tall at `184 + hF`): 148 or 138, both still 7 rows (the 7th
+  ends at 131, room 142 or 132). No resale: never (the `evidence` gate fails first).
+- **Width.** 716 px, 2 lines at most (1432 px, 217 characters), never cut. Longest: X "99g 99s", min profit "99g 99s" and
+  "too many copies listed: 999 (at most 19)": 113 characters with coin icons, 746 px, 2 lines. Fit is the layout lint's
+  at 100%; 115% and 130% placement inside 760 x 620 (13).
+- **Colour.** `C.sec` (grey, as F.src and H.rule), set once at build; never the good buy green `C.plus`.
+- **Hover.** `"Good buy up to with the market checks left out: the most you can pay at resale " .. m(x.base) .. " and
+  still meet the rule below. Check listings now does not get Buy ready at it."`
+- **Buy.** It never arms Buy: `armPrice()` (PriceUI.lua:162) reads `P.good` only, so Check listings now on a blocked page
+  sends `row.min = 0` and no verdict, and Sniper's onItem (Sniper.lua:527) arms only a copy whose own verdict is a star,
+  which the market gate stops. The status reads "Checked. Nothing at a price that passes your rule."; Check listings
+  now's tip stays "No price passes your rule, so Buy will not be ready.". One click is still one search.
+- Tests (11), mutants 23-36 (12), lint states (13), docs (14), Limits (15).

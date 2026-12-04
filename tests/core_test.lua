@@ -2237,12 +2237,13 @@ T("saleEvidence_distinct: one per (day, price) within each list; from; newest; n
   eq(n, 1, "a sweep of 3 identical counts 1"); eq(newest, 500); eq(n7, 1)
   n = C.saleEvidence({ { o(100, 500) }, { o(100, 500) } }, 90, 95); eq(n, 2, "the same (day, price) in two lists: 2")
   eq((C.saleEvidence({ { o(89, 500) } }, 90, 95)), 0, "day from - 1 left out"); eq((C.saleEvidence({ { o(90, 500) } }, 90, 95)), 1, "from kept")
-  local at
-  n, newest, n7, at = C.saleEvidence({ { o(98, 100), o(99, 700, "sold"), o(99, 900) }, { o(99, 650), o(97, 50) }, { o(99, 800) } }, 90, 99)
+  local at, nd
+  n, newest, n7, at, nd = C.saleEvidence({ { o(98, 100), o(99, 700, "sold"), o(99, 900) }, { o(99, 650), o(97, 50) }, { o(99, 800) } }, 90, 99)
   eq(n, 6); eq(newest, 650, "the lowest on the newest day, across lists"); eq(at, 2); eq(n7, 2, "n7: the own key's only")
+  eq(nd, 99, "nd: the newest sale's day")
   eq(select(2, C.saleEvidence({ { o(99, 700), o(98, 600) } }, 90, 95)), 700, "the newest day, not the lowest price")
   eq((C.saleEvidence({ { o(99, 700, "expired"), o(99, 600, "cancel") } }, 90, 95)), 0, "expiries and cancels are no sales")
-  eq(select(2, C.saleEvidence({ {} }, 90, 95)), nil, "no sale: no newest")
+  eq(select(2, C.saleEvidence({ {} }, 90, 95)), nil, "no sale: no newest"); eq(select(5, C.saleEvidence({ {} }, 90, 95)), nil, "nor its day")
 end)
 
 T("verdict_V: V = min(R, newest) to the silver; no sale, a thin R: evidence; minev; nosfx; no rank 2", function()

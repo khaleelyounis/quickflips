@@ -797,8 +797,8 @@ C.GATE_AT = {}
 for i, g in ipairs(C.GATES) do C.GATE_AT[g] = i end
 
 -- Real sales in lists (arrays of outs { out, t, ask }) on days >= from: seen or sold, one per (day, price) within each
--- list. n over all lists; newest = the lowest price on the newest day (at: the list it came from); n7 = lists[1]'s
--- (the own key's) on days >= from7.
+-- list. n over all lists; newest = the lowest price on the newest day (at: the list it came from, nd: that day); n7 =
+-- lists[1]'s (the own key's) on days >= from7.
 function C.saleEvidence(lists, from, from7)
   local n, n7, nd, newest, at = 0, 0, nil, nil, nil
   for i, outs in ipairs(lists) do
@@ -813,7 +813,7 @@ function C.saleEvidence(lists, from, from7)
       end
     end
   end
-  return n, newest, n7, at
+  return n, newest, n7, at, nd
 end
 
 -- S-copies' cap (5.2): a suffix-less key (all of the item) may hold its 7-day sales' worth, at least 2; others 2.

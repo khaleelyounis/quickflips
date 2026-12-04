@@ -2659,5 +2659,17 @@ T("listed_this_key: the listed gate counts the judged key's copies, not the item
   done()
 end)
 
+T("newestDay: f.j.newestDay is the newest counted sale's day (V043 1)", function()
+  local _, QF, judged, done = suffixWorld()
+  local today = QF.today()
+  QF.db.sales.F["60001"] = (today - 3) .. ":30500:b12722," .. (today - 1) .. ":30400:b12722," .. (today - 1) .. ":15000:b12722,"
+    .. today .. ":14999:b12722" -- the last is under half the Bear's view: left out (rule 157)
+  local f = judged("of the Bear", 2, 25)
+  eq(f.j.newestDay, today - 1, "the newest kept sale's day, not the left-out one's"); eq(f.j.newest, 15000)
+  QF.db.sales.F["60001"] = nil
+  eq(judged("of the Bear", 2, 25).j.newestDay, nil, "no sale: no day")
+  done()
+end)
+
 print(("%d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

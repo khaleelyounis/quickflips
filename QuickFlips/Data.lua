@@ -848,9 +848,9 @@ local function gearFair(id, c, price, fx, g)
       local kk = s ~= "0" and items[i][s]
       if kk and kk.outs then lists[#lists + 1] = kk.outs end
     end
-    local n14, newest, n7, at = Core.saleEvidence(lists, c.today - 13, c.today - 6)
+    local n14, newest, n7, at, nd = Core.saleEvidence(lists, c.today - 13, c.today - 6)
     f.j = { r = f.r, rEv = f.rEv, cls = QF.sfxClassOf(c.house, fx.class, fx.sub, s), q = fx.q, pool = Core.sfxPool(fx.class, fx.sub),
-      newest = newest, newestSim = at ~= nil and at > 1, n14 = n14, n7 = n7,
+      newest = newest, newestSim = at ~= nil and at > 1, newestDay = nd, n14 = n14, n7 = n7,
       copies = (ok and ok.n or 0) + (own.mineN[s] or 0), copyCap = Core.copyCap(s, n7), lo1 = own.lo1, lo2 = own.lo2,
       yoursBad = yoursBad(ok and ok.outs, c), hk = tostring(id) }
   end

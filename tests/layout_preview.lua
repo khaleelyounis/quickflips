@@ -1889,10 +1889,10 @@ local function pcFacts(j, pct)
   local x = pcPage().P.goodX
   if pct and x and x.base then pcPrice(math.floor(x.base * pct / 100) * 100) end
 end
-local GOOD = { r = 48900, newest = SOLD, copies = 1, depth = 1, cls = "good", yoursBad = false }
+local GOOD = { r = 48900, newest = SOLD, copies = 1, cls = "good", yoursBad = false }
 local function with(t) local j = {}; for k, v in pairs(GOOD) do j[k] = v end; for k, v in pairs(t) do j[k] = v end; return j end
 state("price_good_resale", function() pcFacts(GOOD, 0.5) end)
-state("price_gate", function() pcFacts(with({ copies = 3, depth = 3 }), 0.5) end)
+state("price_gate", function() pcFacts(with({ copies = 3 }), 0.5) end)
 state("price_noprice_gate", function() -- prices sliding: its low now half its usual low
   local m, hk = QF.sup.F, tostring(REV)
   m.s[hk] = {}
@@ -1923,6 +1923,63 @@ state("price_one_suffix", function()
   pcCheck({ hit(REV, "of the Knight", 41000) }, REV)
 end)
 QF.pruneLive(function() return false end); QF.sell.liveItem = {}; QF.fairChanged()
+-- one suffix (docs/V043_SPEC.md 1-8): the house's sales of the Revenant Chestplate ("day:price:group", db.sales); a scan
+-- counts the sales days again (its supply and suffix classes kept: the mock has no login job to read them again)
+local function pcSales(list)
+  QF.db.sales.F[tostring(REV)] = list and table.concat(list, ",") or nil
+  local sup, sfc = QF.sup.F, QF.sfc.F
+  QF.fire(QF.onScanDone)
+  QF.sup.F, QF.sfc.F = sup, sfc
+end
+local function sale(d, p, sfx) return ("%d:%d:%s"):format(QF.today() - d, p, NB.SFX[sfx]) end
+state("price_one_borrowed", function() -- the only Strength listed: buying it leaves nothing of the suffix; a sale left out
+  pcSales({ sale(1, 10000, "of Strength") })
+  pcEnter("Revenant Chestplate of Strength")
+  pcPrice(nil)
+end)
+state("price_one_sold", function() -- 7 rows: 12 Defender sales on 6 days (Sold slot 2 cut), one under half the middle listing
+  local s = { sale(3, 20000, "of the Defender") }
+  for d = 1, 6 do for i = 1, 2 do s[#s + 1] = sale(d, 45000 + d * 1111 + i * 99, "of the Defender") end end
+  pcSales(s)
+  pcEnter("Revenant Chestplate of the Defender")
+end)
+pcSales(nil)
+QF.db.sfxId[12754] = "of the Defender"
+local function pcExact(results) -- Check listings now on one suffix: the exact key's answer (8)
+  click(pcPage().check)
+  local k = QF.snipe.itemKey
+  if not (k and k.itemSuffix ~= 0) then return "the check did not send the exact key" end
+  SEARCH = results
+  NOW = NOW + 5
+  fire("ITEM_SEARCH_RESULTS_UPDATED", k)
+  SEARCH = {}
+end
+state("price_one_checked", function()
+  pcEnter("Revenant Chestplate of the Defender")
+  return pcExact({ hit(REV, "of the Defender", 30000), hit(REV, "of the Defender", 35000) })
+end)
+state("price_one_checked_none", function() return pcExact({}) end)
+QF.db.sfxId[12754] = nil
+QF.pruneLive(function() return false end); QF.fairChanged()
+state("price_one_long", function() -- the longest suffix name and Blocked line: it fits 386 px at 14 px
+  pcEnter("Revenant Chestplate of Shadow Protection")
+  JOVER = with({ copies = 999, copyCap = 30, rEv = "Some" })
+  pcPrice(nil)
+  local t = { pcPage().head.line, pcPage().fair.src, pcPage().facts.title }
+  for i, f in ipairs(t) do t[i] = "\"" .. plain(f.__text or "") .. "\"" end
+  note("price_one_long: " .. table.concat(t, ", "))
+end)
+state("price_menu", function() -- two-line rows; the longest meta: 24 listed from 999g 99s · 12 sold, middle 999g 99s
+  local s, ps = {}, {}
+  for i = 1, 12 do s[i] = sale(1, 9999900, "of Shadow Protection") end
+  for i = 1, 10 do ps[i] = 9999900 end
+  pcSales(s)
+  QF.recordLive(REV, "of Shadow Protection", ps, 24)
+  pcEnter("Revenant Chestplate")
+end)
+pcPage().sfxMenu:Hide()
+pcSales(nil)
+QF.pruneLive(function() return false end); QF.fairChanged()
 state("price_nofair", function() -- a gear item no scan saw: no fair value, what to do
   QF.db.items[9301] = "4:4:7:2:20:25::"
   QF.db.names[9301] = "Bulwark Legplates"
@@ -1977,7 +2034,8 @@ state("price_trend", function() -- 8 scan days: the trend line under the bars
   local pts = {}
   for k = 1, 8 do pts[k] = ("%d:%d:%d:6"):format(scanDay - 12 + (k > 4 and k + 3 or k), k > 4 and 47000 or 50000, 52000) end
   QF.db.h.F["14920"] = table.concat(pts, ";")
-  pcEnter("Jade Legplates of the Champion")
+  pcEnter("Jade Legplates") -- Any suffix: one suffix has no moves box (docs/V043_SPEC.md 2)
+  pcPage().sfxMenu:Hide()
   pcPrice(30000)
 end)
 QF.db.h.F["14920"] = NB.h[14920]

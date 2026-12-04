@@ -78,6 +78,7 @@ function M.UnlockHighlight(f) f.__locked = false end
 function M.SetColorTexture(f, ...) f.__color = { ... } end
 function M.SetTextColor(f, ...) f.__tc = { ... } end
 function M.SetWidth(f, w) f.__w = w end
+function M.SetMaxLines(f, n) f.__maxLines = n end
 function M.SetSize(f, w, h) f.__w, f.__h = w, h or w end
 function M.GetStringHeight(f) return f.__text and f.__text ~= "" and 24 or 0 end
 function M.IsOwned(f, owner) return W.tipOwner == owner end
@@ -2728,6 +2729,24 @@ T("one_suffix_facts: Listed, Sold, Competing and You for the Defender", function
   QF.snipe.target = nil
   eq(slotTexts()[1], "Listed|2 by others: 3g 00s, 4g 00s (checked just now)", "the newer exact answer stands")
   clearLive()
+  -- the suffix's id not learned: Check listings now asks every listing (QF.searchKey); that none is Sell's answer for the
+  -- item, which no pick forgets: it stays until the next scan or a reload (8)
+  local learned = {}
+  for k, name in pairs(QF.db.sfxId) do if name == "of the Defender" then learned[k] = name; QF.db.sfxId[k] = nil end end
+  QF.recordLive(LOFTY, "of the Defender", { 30000 }, 1)
+  W.time = W.time + 60
+  plook()
+  click(pc().check)
+  eq(PS().deal.sell, true, "every listing asked")
+  answer({ res(LOFTY, "of Magic", 62100) })
+  QF.snipe.target = nil
+  eq(slotTexts()[1], "Listed|none by others (checked just now)")
+  W.time = W.time + 60
+  plook("Lofty Legguards of Magic")
+  plook()
+  eq(slotTexts()[1], "Listed|none by others (checked 1 min ago)", "an every-listing none outlasts a pick")
+  for k, name in pairs(learned) do QF.db.sfxId[k] = name end
+  clearLive()
   -- Sold: the house's sales days (not db.h's), yours over 14 days; a sale at half the middle listing counts, under it not
   QF.recordLive(LOFTY, "of the Defender", { 40000, 60000 }, 2)
   sales({ { -2, 24900 }, { 0, 30000 }, { 0, 30000 }, { 0, 25000 } })
@@ -2870,6 +2889,7 @@ T("price_math_alone: a market gate blocks one suffix: the rule's price math, gre
   clearLive()
   pprice("", "", "")
   local inner, supply, judgeX, letters, dmp = QF.fair, QF.supplyOf, Core.judgeX, G.C_CVar.GetCVarBool, QF.db.opt.defaultMinProfit
+  local sources = QF.fairSources
   local tweak, s0, s1 = {}, { known = true }, {}
   QF.fair = function(...)
     local f = inner(...)
@@ -2914,7 +2934,7 @@ T("price_math_alone: a market gate blocks one suffix: the rule's price math, gre
     local h = F.mathHover
     h.__scripts.OnEnter(h)
     eq(lastCall("GameTooltip:SetText").args[1], "Good buy up to with the market checks left out: the most you can pay at resale "
-      .. "5g 40s and still meet the rule below. Check listings now does not get Buy ready at it.")
+      .. "5g 40s and still meet the rule above. Check listings now does not get Buy ready at it.")
     s0 = { known = true, growth = 2 }
     shows("supply growing (all suffixes)", "growing")
     s0, s1 = { known = true }, { floorR = 0.5 }
@@ -2940,14 +2960,25 @@ T("price_math_alone: a market gate blocks one suffix: the rule's price math, gre
     P = PS()
     eq(P.v.gate, "listed"); eq(P.goodX.V, 54000)
     eq(F.math.__text, line("too many copies listed: 3 (at most 2)"), "a typed price")
+    pprice("8", "00", "00", true) -- over the limit: the header says so, the market gate still blocks Good buy up to
+    eq(PS().v.gate, "price"); eq(PS().goodGate, "listed")
+    eq(F.math.__text, line("too many copies listed: 3 (at most 2)"), "a typed price over the limit")
+    eq(pshown(F.math), true, "a typed price over the limit")
     pprice("", "", "")
     -- with the borrowed line: under it
     QF.recordLive(LOFTY, "of the Defender", { 26969 }, 1)
     shows("too many copies listed: 3 (at most 2)", "borrowed")
     eq(pshown(F.borrow), true)
-    eq(F.math.__points[#F.math.__points][5], -80, "under the borrowed line")
-    eq(F.__h, 102); eq(fxPlace(), "-286 106")
-    eq(#slotTexts(), 4, "FX's slot rule hides the rows past its room: You")
+    eq(F.borrow.__maxLines, 2, "the borrowed line in 2 lines")
+    ok(#plain(F.borrow.__text) * 6.6 <= 1400, "fits 2 x 700 px: " .. F.borrow.__text)
+    eq(F.math.__points[#F.math.__points][5], -66, "under the borrowed line")
+    eq(F.__h, 88); eq(fxPlace(), "-272 120")
+    eq(#slotTexts(), 5, "FX keeps its You row"); ok(slotOf("You|"), "the You row")
+    QF.fairSources = function() return ("mostly similar items "):rep(7) end -- the whole text over 2 x 700 px, under 3
+    plook()
+    local b = F.borrow.__text
+    ok(b:find("%.%.%.$") and #plain(b) * 6.6 <= 1400 and F.borrowTip, "cut to 2 lines, the whole text in its hover: " .. b)
+    QF.fairSources = sources
     clearLive()
     -- hidden: Any suffix and No suffix, each after a page that showed it (goods: the Ledger's Fair now test)
     P = plook("Lofty Legguards")
@@ -2959,7 +2990,13 @@ T("price_math_alone: a market gate blocks one suffix: the rule's price math, gre
     tweak.cls = "horrible"
     P = plook()
     eq(P.goodGate, "suffix"); eq(P.alone, X); eq(pshown(F.math), false, "a bad suffix is not a market gate"); eq(F.__h, 44)
-    tweak.cls = nil
+    tweak.cls, tweak.q = "unknown", 2
+    P = plook()
+    eq(P.goodGate, "unknown"); eq(P.alone, X); eq(pshown(F.math), false, "too little suffix data is not a market gate")
+    tweak.cls, tweak.q, tweak.rEv = nil, nil, "Thin"
+    P = plook()
+    eq(P.goodGate, "evidence"); eq(P.alone, X); eq(pshown(F.math), false, "thin evidence is not a market gate")
+    tweak.rEv = nil
     tweak.newest = 100 -- V 1s: no price leaves the profit
     P = plook()
     eq(P.goodGate, "listed"); eq(P.alone, nil); eq(pshown(F.math), false, "blocked, but no price math")
@@ -2983,6 +3020,7 @@ T("price_math_alone: a market gate blocks one suffix: the rule's price math, gre
     eq(pc().status.__text, "Checked. Nothing at a price that passes your rule.")
   end)
   QF.fair, QF.supplyOf, Core.judgeX, G.C_CVar.GetCVarBool, QF.db.opt.defaultMinProfit = inner, supply, judgeX, letters, dmp
+  QF.fairSources = sources
   QF.snipe.target = nil
   pprice("", "", "")
   clearLive()

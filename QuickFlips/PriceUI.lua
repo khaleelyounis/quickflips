@@ -490,24 +490,27 @@ local function resaleBlock()
   w = math.floor(w)
   F.src:SetPoint("TOPLEFT", F, "TOPLEFT", w, -3)
   F.src:SetWidth(726 - w)
-  -- the borrowed line (5): no price, and the copy you'd buy was the only data of this key, its only copy by others
+  -- the price math alone (docs/V043_SPEC.md 16): a market gate blocks Good buy up to; grey, under the headline or the
+  -- borrowed line, 1 or 2 lines. Buy is never made ready at it: armPrice reads P.good only.
+  local g = P.goodGate
+  local alone = g and Core.GATE_AT[g] > Core.GATE_AT.profit and P.alone
+  -- the borrowed line (5): no price, and the copy you'd buy was the only data of this key, its only copy by others;
+  -- 2 lines with the price math alone under it (16), so FX keeps its You row
   local show = not it.price and gf.v and gf.own == nil and f.own ~= nil and f.key.n == 1
   F.borrow:SetShown(show and true or false)
   F.borrowHover:SetShown(show and true or false)
   F.borrowTip = nil
   if show then
+    local px = alone and 1400 or 2100 -- 2 or 3 x 700 px
     local head = "Judged as if you buy the only one listed" .. (gf.j.copies > 1 and " by others" or "") .. " (" .. m(f.rIn.next)
       .. "). Nothing " .. it.sfx .. " is left to price it by, so the estimate is borrowed: "
     local text = head .. (QF.fairSources(gf, true):gsub("^%u", string.lower)) .. "."
-    if not fits(text, 2100) then text = head .. QF.fairSources(gf) .. "." end -- 3 x 700 px
-    if not fits(text, 2100) then F.borrowTip = text; text = (cut(text, 2100)) end
+    if not fits(text, px) then text = head .. QF.fairSources(gf) .. "." end
+    if not fits(text, px) then F.borrowTip = text; text = (cut(text, px)) end
+    F.borrow:SetMaxLines(alone and 2 or 3)
     F.borrow:SetText(text)
   end
-  local hF = not base and 58 or show and 86 or 44
-  -- the price math alone (docs/V043_SPEC.md 16): a market gate blocks Good buy up to; grey, under the headline or the
-  -- borrowed line, 1 or 2 lines. Buy is never made ready at it: armPrice reads P.good only.
-  local g = P.goodGate
-  local alone = g and Core.GATE_AT[g] > Core.GATE_AT.profit and P.alone
+  local hF = not base and 58 or show and (alone and 72 or 86) or 44
   F.math:SetShown(alone and true or false)
   F.mathHover:SetShown(alone and true or false)
   if alone then
@@ -516,7 +519,7 @@ local function resaleBlock()
     F.math:SetText(text)
     F.math:SetPoint("TOPLEFT", F, "TOPLEFT", 10, 6 - hF)
     F.mathTip = "Good buy up to with the market checks left out: the most you can pay at resale " .. m(x.base)
-      .. " and still meet the rule below. Check listings now does not get Buy ready at it."
+      .. " and still meet the rule above. Check listings now does not get Buy ready at it."
     hF = hF + (fits(text, 716) and 16 or 26)
   end
   F:SetHeight(hF)
@@ -839,7 +842,8 @@ local function factsBlock()
   add(nil, w, { CROWD_TIP, "Flooded and supply growing in the header also count all suffixes, as a share of all listings, so they can "
     .. "disagree with this count." }, warn)
   add("You", history())
-  -- the slots: rows in order; a slot past the inset's bottom is hidden (never in the spec's states)
+  -- the slots: rows in order; a slot past the inset's bottom is hidden (docs/V043_SPEC.md 15: a 6th row under the
+  -- borrowed line and the price math alone)
   local room = FX.h - 6
   for i, s in ipairs(FX.slots) do
     local r = rows[i]

@@ -1937,7 +1937,7 @@ state("price_one_borrowed", function() -- the only Strength listed: buying it le
   pcEnter("Revenant Chestplate of Strength")
   pcPrice(nil)
 end)
-state("price_one_math_borrowed", function() -- the price math alone under the borrowed line: F 102, FX's 4 rows
+state("price_one_math_borrowed", function() -- the price math alone under the borrowed line (2 lines): F 88, FX's 5 rows
   JOVER = with({ copies = 3, rEv = "Some" })
   pcPrice(nil)
 end)

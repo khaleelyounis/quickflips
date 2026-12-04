@@ -1972,6 +1972,9 @@ T("price check: Listed rows, similar items, a row click", function()
   QF.recordLive(LOFTY, "of the Defender", { 50000, 60000 }, 2)
   penter("Lofty Legguards of the Defender")
   ok(LS.others.__text:find("^3 listed across 3 other suffixes, from 6g 21s%. "), "its own suffix is not another: " .. LS.others.__text)
+  QF.recordLive(LOFTY, "of Magic", { 62100, 70000 }, 2)
+  penter("Lofty Legguards of the Defender")
+  ok(LS.others.__text:find("^4 listed across 3 other suffixes, from 6g 21s%. "), "listings, not suffixes: " .. LS.others.__text)
   clearLive()
   local inner = QF.fair -- a similar row's hover: against Resale (here a newer sale under it), not the fair value
   QF.fair = function(...) local f = inner(...); if f.j then f.j.newest, f.j.newestDay = 30000, QF.today() end; return f end
@@ -2299,6 +2302,12 @@ T("one_judge_price: Good buy up to = At most % of V; a gate: no good buy with it
   tweak.copies = 1
   P = look()
   eq(pc().head.line.__text, "Blocked: prices sliding (all suffixes).", "a measure over every suffix says so")
+  QF.supplyOf = function() return { known = true, ratio = 2 }, {} end
+  P = look()
+  eq(pc().head.line.__text, "Blocked: flooded (all suffixes).")
+  QF.supplyOf = function() return { known = true, growth = 2 }, {} end
+  P = look()
+  eq(pc().head.line.__text, "Blocked: supply growing (all suffixes).")
   QF.supplyOf = function() return { known = false }, {} end
   P = look()
   eq(pc().head.line.__text, "Blocked: too little data (all suffixes).", "known: supply history of every suffix")
@@ -2545,6 +2554,15 @@ T("one_suffix_headline: Resale and what set it; the hover's candidates; Fair val
     plook()
     eq(F.src.__text, "next Defender listed at 5g 00s (yours)")
   end)
+  hooked(function(f) if f.rIn then f.rIn.mine = f.rIn.next + 10000 end end, function()
+    plook()
+    eq(F.src.__text, "next Defender listed at 5g 00s", "yours is not the next copy: no (yours)")
+  end)
+  -- two sales of it: still too few
+  sales({ { 0, 52000 }, { -1, 52000 } })
+  plook()
+  ok(hoverText(F):find("2 sales, middle 5g 20s 00c: too few to set Resale on its own (it takes 3 of this item + suffix)", 1, true),
+    hoverText(F))
   -- three sales of it under the next copy: they set it
   sales({ { 0, 45000 }, { 0, 45000 }, { -1, 46000 } })
   P = plook()
@@ -2671,6 +2689,14 @@ T("one_suffix_facts: Listed, Sold, Competing and You for the Defender", function
   eq(slotTexts()[1], "Listed|none by others (checked 2 min ago)")
   plook()
   eq(slotTexts()[1], "Listed|2 by others: 3g 00s, 4g 00s (checked 2 min ago)", "a new pick forgets it: the answer kept")
+  click(pc().check)
+  answer({})
+  QF.snipe.target = nil
+  W.time = W.time + 60
+  QF.recordLive(LOFTY, "of the Defender", { 30000, 40000 }, 2)
+  QF.fire(QF.onLog, {})
+  eq(slotTexts()[1], "Listed|2 by others: 3g 00s, 4g 00s (checked just now)", "a newer answer than the none check stands (8)")
+  W.time = W.time + 120
   -- yours (the snapshot's own listings: copies less the others'), and more than the prices kept
   hooked(function(f) if f.j then f.j.copies = 3 end; if f.rIn then f.rIn.mine = 45000 end end, function()
     plook()
@@ -2753,10 +2779,19 @@ T("one_suffix_facts: Listed, Sold, Competing and You for the Defender", function
   eq(slotOf("|Left out"), "|Left out: 12g 49s 00c (" .. day1 .. ") · 2g 49s 00c (" .. day2 .. "), under half the middle listing (...",
     "cut before the price, not inside it")
   ok(hoverText(pc().facts):find("under half the middle listing (30g 00s 00c)", 1, true), "the whole row in its hover")
-  -- the similar column's share is the judge's (gf, the cheapest copy left out), not the page's fair value's
-  hooked(function(f, price) f.s1 = price and 0.17 or 0.14 end, function()
-    plook()
+  -- a sale 10 days old still counts: 14 days (2)
+  sales({ { -10, 300000 } })
+  plook()
+  local day10 = os.date("%b %d", (QF.today() - 10) * 86400 + 43200)
+  ok(hoverText(pc().facts):find(day10 .. ": 30g 00s 00c\n", 1, true), "counted 10 days back: " .. hoverText(pc().facts))
+  -- the similar column's, other suffixes' and Resale hover's shares are the judge's (gf, the cheapest copy left out),
+  -- not the page's fair value's (1, 3, 7)
+  hooked(function(f, price) f.s0, f.s1 = price and 0.8 or 0.83, price and 0.17 or 0.14 end, function()
+    local P = plook()
     eq(pc().listed.share.__text, "17% of the estimate")
+    ok(pc().listed.others.__text:find("They are 80% of the estimate.", 1, true), pc().listed.others.__text)
+    local est = "\nEstimate: " .. QF.fairSources(P.gf, true)
+    ok(est ~= "\nEstimate: " .. QF.fairSources(P.f, true) and hoverText(pc().fair):find(est, 1, true), "gf's sources: " .. est)
   end)
   hooked(function(f) f.s1 = 0.005 end, function()
     plook()

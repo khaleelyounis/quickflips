@@ -680,7 +680,8 @@ exact list (one list, `m()`).
 **FX Sold (slots 1-3, one hover; 801-828).** `T Sold | <seen> seen` / `none seen` / `none seen yet` (D = 0), then
 `, <mine> yours` when mine > 0 ("none seen, 1 yours": the rows below list yours); `D Days your
 scans saw sales | D` (D > 0); `D Pace | paceText(seen, D)` (seen > 0); `D Yours in 14 days | mine`; `D Your pace |
-paceText(mine, 14)` (mine > 0); `H Each sale, newest first` (same day: dearest first); `D Dec 03[, yours][, left out] |
+paceText(mine, 14)` (mine > 0); `H Each sale, newest first` (by day; one day dearest first and yours first at one
+price, as the row's saleGroups); `D Dec 03[, yours][, left out] |
 m(ask)`, left out grey; `D Middle listing | m(floor(k.view.m))` when k.left; G; `N` "A sale is a listing gone between
 two of your scans a few hours apart; yours come from the mail, so the real number is higher." (D = 0: "Sales show after
 two of your scans a few hours apart.") and, when k.left, " Sales under half the middle listing are left out." Dropped:
@@ -742,6 +743,9 @@ the status line, the suggestion and suffix menu rows, the empty state.
   row's value, it is not a second value; the user's own target reads that way.
 - The suffix name is out of Resale's labels ("Sales here", not "Champion sales"): width (46).
 - Under 1g keeps copper and 100g or more whole gold: the page's own money (`"table"`).
+- A cut verdict line's whole text (17.5, Verdict / Blocked line) is echoed as it is, a W: the line's own words, so it
+  may carry copper from 1g and two amounts in one line ("Vendor flip: a vendor pays 1g 27s 94c (+17s 94c)."). Rewording
+  it would make the hover disagree with the line it completes.
 
 ### 17.7 Tests (from 598)
 - `glue_sniper_ui_test.lua` new `tip_lines` (the helper on a bare frame): a string: one `SetText(s, 1, 1, 1, 1, true)`;
@@ -790,8 +794,9 @@ from `gf.v` (hover_resale_order). 66. The "counts every copy" sentence with a ty
 name not cut (hover_width). 68. Zone tables shifted by one (zone hover rows). 69. "Also failing" before the first gate
 (2316). 70. `Buy ready in Snipe up to` with min 0 (1680). 71. `You hold | 0` shown (one_suffix_facts You). 72. The
 shared vchip's tip turned to pairs (sniper_ui 3183). 73. Risky `Measured over` on the flips reason (3025).
-Equivalent, not counted: the tie order among unused candidates of equal value other than the used one (the fixtures and
-the Dec 03 copy have none).
+The tie order among candidates not used is 17.5's (after the used one: Last sale, Estimate, Sales, Next) and counts: the
+Dec 03 copy has 24 such ties (Priest's Mace of the Whale, Short Bastard Sword of the Tiger). hover_resale_order pins it
+(a Last sale used, then Estimate, Sales and Next at one value).
 
 ### 17.9 Limits
 - Limit: the tooltip's width is the game's; the 46-character budget is the estimate's, checked by the lint, not drawn.
@@ -812,3 +817,35 @@ the value Resale took (no copper against a whole-silver title under 1g); similar
   the cheaper of two unsold posts); `hover_money` (the used row equals the title under 1g; a row not used keeps its
   copper); the similar heading's hover pinned to its value; the 282 test's every-listing Buy row.
 - Mutants: N52 (copper dropped under 1g) moves to the rows not used: the used row is whole silver by design.
+
+### 17.11 Second review fixes (2026-12-04, ledger 321-323)
+A fresh verify of 17.10 (`.workflow/scratch/qf-043tips/verify.md`) found the Sold hover against 17.5 and 18 mutants that
+no test failed.
+- Sold's hover listed same-day sales by exact time (seen sales are dated at noon, yours at the mail's time), so 38 Dec 03
+  hovers did not read as their row. Now by day newest first, each day dearest first and yours first at one price, as
+  saleGroups. (A seen sale counted and one left out never share a price on one key: left out is under half its middle.)
+- Tests: `one_suffix_facts` (the Sold hover in the row's order, yours white; Listed's and Competing's `none by others`
+  titles; Competing's few `Now` white; `Last sold` whole silver); `hover_resale_order` (an unused tie: Estimate, Sales,
+  Next; Similar items' middle without copper); `hover_rows` (More rows low to high; a similar row's `Cheapest`; the bars'
+  title and gold header; Fair value's `Built from` and its gap; a typed price's `Not a deal` vendor money; `needs a price`
+  and `no resale value` grey; a No suffix line cut: its whole text after Cut and Deposit, before the note);
+  `hover_check_ready` (`Buy | not ready` grey); `one_judge_price` (`Also failing` a gold header); `price_math_alone` (a cut
+  Blocked line with Also failing: the whole text still last).
+- Mutants: the 18 (a_cp_W58b, VN01, VN02, VN05, VN11-VN15, VN21, VN22, VN24, VN26, VN28, VN30, VN33, VN50, VN51),
+  VN34 and the Sold order before the fix each fail a named test (`.workflow/scratch/qf-043tips/c2_fix.md`).
+- Self-sweep: 518 new mutants over the hover code in 25 batches, each in a throwaway copy against every suite and the
+  layout lint; a batch with a survivor that was not equivalent got its pin and one more batch, until batch 25 had none.
+  497 fail a named test or the lint; 21 are equivalent, each with its reason in c2_fix.md and a real-data diff of 0 of
+  732,370 Dec 03 hovers (K15, a width estimate landing exactly on its edge, is equivalent on that data only).
+- Its pins: new `hover_facts` (the goods' rows and their answer row, the other layer's `Scaled to` and `lists at`, the
+  moves, pace and crowding hovers exact, `Cut` at the house's cut, the item box's hover and Hide, Your history over
+  every suffix (not a longer name; a tie's first sale), Listed rows `none listed` / an unnamed suffix / a 4th row, a
+  similar row's name); the rule hover (`Also matching | none` on a saved search, Default at most read when shown, a
+  row's search note grey); Check listings now (no item: no hover; `Searches | all suffixes`; `Buy ready for copies |
+  without a suffix`); the chip (`NN% of resale`, Good buy up to's note); `one_suffix_facts` (`Competing, this suffix |
+  none by others`, `Checked | just now` under a minute, a new pick's Listed); `hover_stale` (one sale's Pace; no
+  left-out sentence with none left out); `price_math_alone` (the borrowed copy at its next listing, priced layers);
+  `hover_resale_order` (a similar layer's count and range, a 1% layer kept, priced and unpriced layers, others' and your
+  sales, Next at the Estimate's price: both rows, Fair value with a price typed); `hover_rows` (More rows' labels, a
+  vendor flip without Not a deal, a cut line's whole text, Fair value's colours, the bars' keepDays edge and today's
+  scan time, a no-scan chip).

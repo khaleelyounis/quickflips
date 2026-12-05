@@ -1,4 +1,4 @@
-QuickFlips 0.4.2
+QuickFlips 0.4.3
 ================
 
 Newest version: https://github.com/khaleelyounis/quickflips/releases/latest/download/QuickFlips.zip

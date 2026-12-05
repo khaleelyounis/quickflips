@@ -932,7 +932,13 @@ local function factsBlock()
   end
   for _, o in ipairs(counted) do all[#all + 1] = { o, "" } end
   for _, o in ipairs(k and k.left or NONE) do all[#all + 1] = { o, ", left out" } end
-  table.sort(all, function(a, b) if a[1].t ~= b[1].t then return a[1].t > b[1].t end return a[1].ask > b[1].ask end)
+  -- by day newest first, each day dearest first, yours first at one price: as saleGroups (the row)
+  table.sort(all, function(a, b)
+    local da, db = Core.day(a[1].t), Core.day(b[1].t)
+    if da ~= db then return da > db end
+    if a[1].ask ~= b[1].ask then return a[1].ask > b[1].ask end
+    return a[1].out == "sold" and b[1].out ~= "sold"
+  end)
   -- the hover of Sold's rows (docs/V043_SPEC.md 17.5): the counts and paces, each sale newest first, the left-out grey
   local S = {}
   if D > 0 then S[#S + 1] = { l = "Days your scans saw sales", r = tostring(D) } end

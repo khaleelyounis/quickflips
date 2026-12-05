@@ -500,7 +500,7 @@ alone would pay. Amends 1 (F's heights; FX follows) and 4 (the Blocked words, no
 User 2026-12-04 (the Resale hover on a one-suffix page): "this form of compacted text is so hard to decipher, can't we
 clean these tooltips up and make it more readble?" Every Price check hover in every state gets a label-and-value layout.
 Tooltips outside Price check (Explore, Snipe, Sell, Ledger, the item tooltip) look exactly as today. Inventory of today's
-hovers with real text: `.workflow/scratch/qf-043tips/inventory.md` (33 hovers; E 2, O 22, A 23, N 24, G 22, Pt 21; no
+hovers with real text (33 hovers; E 2, O 22, A 23, N 24, G 22, Pt 21; no
 hover is added or removed). Hovers read saved data only: nothing is sent when one shows.
 
 ### 17.1 The rules (316)
@@ -540,7 +540,7 @@ GameTooltip is UIParent's: the panel's Size (`panel:SetScale`, UI.lua:2621) does
 character (12 px lines) and 7.7 (the 14 px title). A double line: `chars(l) + chars(r) <= 46` (304 px plus the gap of
 about 20); a title pair `<= 40` (308 px). Strings (W) and notes wrap. Measured over all 24,943 one-suffix pages of the
 Dec 03 copy with the labels below: widest double line 46 ("Last sale, similar item, Dec 03" | "12s 00c  used"), widest
-title 20, most Resale lines 15 (`.workflow/scratch/qf-043tips/out3/proto.txt`). Cut rule: only names are cut, with
+title 20, most Resale lines 15. Cut rule: only names are cut, with
 PriceUI's `cut()` and "...": a saved search's name, a suffix or item name inside a label. Money, counts, percents and
 dates never are. The lint checks it (17.7).
 
@@ -803,7 +803,7 @@ Dec 03 copy has 24 such ties (Priest's Mace of the Whale, Short Bastard Sword of
 - Limit: a checked Listed row past the 3rd loses its own age in "More rows": the newest check's shows.
 
 ### 17.10 Review fixes (2026-12-04, before release)
-Two reviews of the build (spec and tests; real data, `.workflow/scratch/qf-043tips/real_hovers.md`). Each fix above in
+Two reviews of the build (spec and tests; real data). Each fix above in
 place; in short: Check listings now names the suffix Buy is made ready on when it asks every listing; the vendor's
 price in Price check's gate hovers has no copper from 1g; a Listed row's title says `from` its cheapest and More rows'
 header says what its prices are; Profit with a price typed but no resale says `no resale value`; Resale's used row is
@@ -819,7 +819,7 @@ the value Resale took (no copper against a whole-silver title under 1g); similar
 - Mutants: N52 (copper dropped under 1g) moves to the rows not used: the used row is whole silver by design.
 
 ### 17.11 Second review fixes (2026-12-04, ledger 321-323)
-A fresh verify of 17.10 (`.workflow/scratch/qf-043tips/verify.md`) found the Sold hover against 17.5 and 18 mutants that
+A fresh verify of 17.10 found the Sold hover against 17.5 and 18 mutants that
 no test failed.
 - Sold's hover listed same-day sales by exact time (seen sales are dated at noon, yours at the mail's time), so 38 Dec 03
   hovers did not read as their row. Now by day newest first, each day dearest first and yours first at one price, as
@@ -832,7 +832,7 @@ no test failed.
   `hover_check_ready` (`Buy | not ready` grey); `one_judge_price` (`Also failing` a gold header); `price_math_alone` (a cut
   Blocked line with Also failing: the whole text still last).
 - Mutants: the 18 (a_cp_W58b, VN01, VN02, VN05, VN11-VN15, VN21, VN22, VN24, VN26, VN28, VN30, VN33, VN50, VN51),
-  VN34 and the Sold order before the fix each fail a named test (`.workflow/scratch/qf-043tips/c2_fix.md`).
+  VN34 and the Sold order before the fix each fail a named test.
 - Self-sweep: 518 new mutants over the hover code in 25 batches, each in a throwaway copy against every suite and the
   layout lint; a batch with a survivor that was not equivalent got its pin and one more batch, until batch 25 had none.
   497 fail a named test or the lint; 21 are equivalent, each with its reason in c2_fix.md and a real-data diff of 0 of

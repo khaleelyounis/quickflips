@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.3 - 2026-12-04
+## 0.4.3 - 2026-12-05
 
 - Price check for one suffix: pick a suffix of a gear item and the page is about that suffix. Resale is the headline, with its evidence and where it comes from (the suffix's last sale, its own sales, its next copy listed, or an estimate that says when it is borrowed); the Fair value shows in its hover. A new section, The suffix on this item, gives who else lists it and at what prices (and when that was seen or checked), the sales seen and yours with their pace, the sales left out for being under half the middle listing, how many of that suffix others list and how crowded the item is, and your own history with it. Other suffixes shrink to one line (how many are listed, from what price, their share of the estimate) with Pick another suffix. Any suffix, No suffix, goods and pets look as before.
 - With no price typed, the verdict names what stands in the way, with its scope: "Blocked: too many copies listed: 5 (at most 2).", "Blocked: flooded (all suffixes).", or "Passes every check at resale ..."; its hover lists any other failing check. A lone listing with nothing else of its suffix to price it by says the estimate is borrowed.
